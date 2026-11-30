@@ -150,6 +150,51 @@ failing or stalled log sink neither changes nor delays the result. Write each
 record to durable storage from the callback if you need it to survive a crash;
 `result.attempts` holds the same records once `runImage()` settles.
 
+### Tracing image calls
+
+Enable `trace: true` on `createImageTool()` and configure `observability.sinks`
+on the agent to place an `image.run` span beneath the tool span and an
+`image.attempt` span beneath it for each provider call:
+
+```ts
+const imageTool = createImageTool({ chain, trace: true })
+```
+
+Image tool tracing is off by default. A custom tool can opt in by passing its
+context to `runImage()`:
+
+```ts
+const result = await runImage({ chain, request, trace: { context } })
+```
+
+For a standalone call, pass v2 sinks and optionally a run ID:
+
+```ts
+const result = await runImage({
+  chain,
+  request,
+  trace: { observability: { sinks: [sink] }, runId: 'image-job-1' },
+})
+```
+
+Traced results include `identity`; it is absent when no trace runtime is
+available. The application owns the sink and can flush or shut it down. Spans
+record the provider, model, attempt numbers, outcome, error type, and detected
+output format and dimensions. They omit prompts, image bytes, adapter params,
+and error messages. An attempt span includes time spent in `validate`, as the
+attempt record does. The Run Viewer and `@open-multi-agent/otel` accept the
+new `image` and `image_attempt` span kinds. Existing `onTrace` callbacks retain
+their event types and do not receive image events; use a v2 sink for these spans.
+
+Before enabling image tracing, upgrade every trace store and collector that
+reads these records to a version that accepts both new span kinds. The core
+1.26.0 store rejects a whole batch containing either kind; older stores that
+do not recognize them do the same. Such a `FileTraceStore` cannot reopen a
+file after image spans have been written to it, so preserve a backup from
+before the upgrade if rollback is required.
+Standalone calls and custom tools opt in by passing `trace`; calls without
+that option and image tools without `trace: true` keep the existing span kinds.
+
 ## Built-in adapters
 
 | Adapter | Endpoint | Credentials | Notes |
@@ -273,6 +318,7 @@ attempt count, and reference, never the bytes, so it is safe to trace.
 | `name`, `description` | Default `generate_image` and a description matching the schema. |
 | `consequential` | Marks the tool as having side effects; see [tool configuration](tool-configuration.md). |
 | `maxRetriesPerModel`, `backoffBaseMs`, `maxRetryAfterMs`, `attemptTimeoutMs`, `validate`, `onAttempt` | Passed to `runImage()` unchanged. |
+| `trace` | Opt into image spans under the tool span. Default false; see [tracing image calls](#tracing-image-calls). |
 
 A chain that fails returns an error `ToolResult` with the error type and
 message, so the model can react, and the attempt records still reach
@@ -287,6 +333,6 @@ require approval before a billable generation.
 - Cost: attempt records carry whatever usage the provider reports, but
   `runImage()` does not price images and they do not count against a run's
   token or cost budget.
-- Trace spans: attempts are reported through `onAttempt` and
-  `result.attempts`, not as `onTrace` spans.
+- Legacy tracing: `onTrace` does not receive image events; image spans use
+  the opt-in v2 tracing described above.
 - Storage: `runImage()` returns bytes. Where they go is up to the application.
