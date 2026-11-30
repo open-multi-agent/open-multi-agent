@@ -28,7 +28,7 @@ export type { Message }
 // Internal event bus
 // ---------------------------------------------------------------------------
 
-type EventHandler = (data: unknown) => void
+type EventHandler = (data: unknown) => void | Promise<void>
 
 /** Minimal synchronous event emitter. */
 class EventBus {
@@ -51,10 +51,20 @@ class EventBus {
     const map = this.listeners.get(event)
     if (!map) return
     for (const handler of map.values()) {
-      handler(data)
+      try {
+        const result = handler(data) as unknown
+        if (result && typeof (result as Promise<unknown>).catch === 'function') {
+          ;(result as Promise<unknown>).catch(noop)
+        }
+      } catch {
+        // Team events are best-effort observations. One broken listener must
+        // not block the remaining listeners or fail the operation being observed.
+      }
     }
   }
 }
+
+function noop() {}
 
 // ---------------------------------------------------------------------------
 // Team
@@ -363,11 +373,15 @@ export class Team {
    * - `'broadcast'`    — emitted on broadcast messages.
    *
    * `data` is typed as `unknown`; cast to {@link OrchestratorEvent} for
-   * structured access.
+   * structured access. Handlers may return a promise; event publication does
+   * not wait for asynchronous handlers to settle.
    *
    * @returns An unsubscribe function.
    */
-  on(event: string, handler: (data: unknown) => void): () => void {
+  on(
+    event: string,
+    handler: (data: unknown) => void | Promise<void>,
+  ): () => void {
     return this.events.on(event, handler)
   }
 
