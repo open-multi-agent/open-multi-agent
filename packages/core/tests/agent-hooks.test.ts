@@ -4,7 +4,15 @@ import { Agent } from '../src/agent/agent.js'
 import { AgentRunner } from '../src/agent/runner.js'
 import { ToolRegistry } from '../src/tool/framework.js'
 import { ToolExecutor } from '../src/tool/executor.js'
-import type { AgentConfig, AgentRunResult, LLMAdapter, LLMMessage, LLMResponse, StreamEvent } from '../src/types.js'
+import type {
+  AgentConfig,
+  AgentRunResult,
+  LLMAdapter,
+  LLMMessage,
+  LLMResponse,
+  StreamEvent,
+  TraceEvent,
+} from '../src/types.js'
 
 // ---------------------------------------------------------------------------
 // Mock helpers
@@ -230,6 +238,71 @@ describe('Agent hooks — beforeRun / afterRun', () => {
     expect(beforeSpy).toHaveBeenCalledOnce()
     expect(afterSpy).toHaveBeenCalledOnce()
     expect(beforeSpy.mock.calls[0]![0].prompt).toBe('hello')
+  })
+
+  it('forwards per-turn trace options while preserving conversation history', async () => {
+    const beforeSpy = vi.fn((ctx) => ctx)
+    const afterSpy = vi.fn((result) => result)
+    const { agent, calls } = buildMockAgent({
+      ...baseConfig,
+      beforeRun: beforeSpy,
+      afterRun: afterSpy,
+    }, 'reply')
+    const firstTraces: TraceEvent[] = []
+    const secondTraces: TraceEvent[] = []
+
+    await agent.prompt('turn 1', {
+      onTrace: event => { firstTraces.push(event) },
+      runId: 'prompt-run-1',
+      taskId: 'prompt-task-1',
+    })
+    await agent.prompt('turn 2', {
+      onTrace: event => { secondTraces.push(event) },
+      runId: 'prompt-run-2',
+      taskId: 'prompt-task-2',
+    })
+
+    expect(firstTraces.length).toBeGreaterThan(0)
+    expect(firstTraces.every(event => event.runId === 'prompt-run-1')).toBe(true)
+    expect(secondTraces.length).toBeGreaterThan(0)
+    expect(secondTraces.every(event => event.runId === 'prompt-run-2')).toBe(true)
+    expect(calls[1]).toEqual([
+      { role: 'user', content: [{ type: 'text', text: 'turn 1' }] },
+      { role: 'assistant', content: [{ type: 'text', text: 'reply' }] },
+      { role: 'user', content: [{ type: 'text', text: 'turn 2' }] },
+    ])
+    expect(beforeSpy).toHaveBeenCalledTimes(2)
+    expect(afterSpy).toHaveBeenCalledTimes(2)
+  })
+
+  it('applies abortSignal to one prompt turn and can continue sequentially', async () => {
+    const { agent, calls } = buildMockAgent(baseConfig, 'reply')
+    const controller = new AbortController()
+    controller.abort()
+
+    const cancelled = await agent.prompt('cancel this turn', {
+      abortSignal: controller.signal,
+      runId: 'cancelled-prompt-run',
+    })
+
+    expect(cancelled.status?.code).toBe('cancelled')
+    expect(cancelled.identity?.runId).toBe('cancelled-prompt-run')
+    expect(calls).toHaveLength(0)
+
+    const resumed = await agent.prompt('continue', { runId: 'resumed-prompt-run' })
+
+    expect(resumed.success).toBe(true)
+    expect(resumed.identity?.runId).toBe('resumed-prompt-run')
+    expect(calls).toHaveLength(1)
+    expect(calls[0]).toEqual([
+      { role: 'user', content: [{ type: 'text', text: 'cancel this turn' }] },
+      { role: 'user', content: [{ type: 'text', text: 'continue' }] },
+    ])
+    expect(agent.getHistory()).toEqual([
+      { role: 'user', content: [{ type: 'text', text: 'cancel this turn' }] },
+      { role: 'user', content: [{ type: 'text', text: 'continue' }] },
+      { role: 'assistant', content: [{ type: 'text', text: 'reply' }] },
+    ])
   })
 
   // -----------------------------------------------------------------------
