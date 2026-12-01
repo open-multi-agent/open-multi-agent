@@ -151,12 +151,12 @@ An approval gate for a patch that already passed validation. Omitting it means t
 ### `Team.on()`
 
 ```ts
-(event: string, handler: (data: unknown) => void | Promise<void>) => () => void
+(event: string, handler: (data: unknown) => void) => () => void
 ```
 
 Subscribes an observer to the built-in `task:ready`, `task:complete`, `task:failed`, `all:complete`, `message`, and `broadcast` events, or to a custom event published through `Team.emit()`. The return value unsubscribes that handler. Event data is deliberately `unknown`; task and message events carry an `OrchestratorEvent`, `all:complete` carries `undefined`, and custom event payloads are application-defined.
 
-Team event handlers are best-effort observations. A synchronous throw or rejected promise from one handler is swallowed so later handlers still receive the event and the task or message operation being observed keeps its own result. Handlers are invoked in registration order, but returned promises are observed only for rejection and are not awaited, so asynchronous handlers add no backpressure and their completion order is not guaranteed. Use a control-flow hook such as an approval gate when application code needs a callback result to affect execution.
+Team event handlers are best-effort observations. An `async` handler is accepted. A synchronous throw or rejected promise from one handler is swallowed so later handlers still receive the event and the task or message operation being observed keeps its own result. Handlers are invoked in registration order, but returned promises are observed only for rejection and are not awaited, so asynchronous handlers add no backpressure and their completion order is not guaranteed. Use a control-flow hook such as an approval gate when application code needs a callback result to affect execution.
 
 This isolation is specific to the team event bus. `onProgress` below still propagates callback errors from its call site.
 

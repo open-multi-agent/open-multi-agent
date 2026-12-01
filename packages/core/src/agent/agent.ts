@@ -103,6 +103,21 @@ function addUsage(a: TokenUsage, b: TokenUsage): TokenUsage {
 // ---------------------------------------------------------------------------
 
 /**
+ * Per-turn options accepted by {@link Agent.prompt}. Orchestrator-internal
+ * resume, journal, checkpoint, and approval-ledger fields are excluded:
+ * `resumeState` would replace the persistent history with checkpoint messages.
+ */
+type PromptRunOptions = Omit<
+  Partial<RunOptions>,
+  | 'resumeState'
+  | 'journal'
+  | 'onCheckpoint'
+  | 'onApprovalRequest'
+  | 'onApprovalPrepare'
+  | 'onApprovalConsumed'
+>
+
+/**
  * High-level wrapper around {@link AgentRunner} that manages conversation
  * history, state transitions, and tool lifecycle.
  */
@@ -338,7 +353,7 @@ export class Agent {
    */
   async prompt(
     input: AgentPromptInput,
-    runOptions?: Partial<RunOptions>,
+    runOptions?: PromptRunOptions,
   ): Promise<AgentRunResult> {
     const { message: userMessage } = prepareAgentPromptInput(input, this.config.backend)
     this.messageHistory.push(userMessage)

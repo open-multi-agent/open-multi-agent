@@ -28,7 +28,9 @@ export type { Message }
 // Internal event bus
 // ---------------------------------------------------------------------------
 
-type EventHandler = (data: unknown) => void | Promise<void>
+// `void` (not `void | Promise<void>`) keeps expression-bodied handlers such as
+// `(d) => events.push(d)` assignable; async functions are still accepted.
+type EventHandler = (data: unknown) => void
 
 /** Minimal synchronous event emitter. */
 class EventBus {
@@ -380,7 +382,7 @@ export class Team {
    */
   on(
     event: string,
-    handler: (data: unknown) => void | Promise<void>,
+    handler: (data: unknown) => void,
   ): () => void {
     return this.events.on(event, handler)
   }
