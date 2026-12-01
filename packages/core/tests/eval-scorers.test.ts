@@ -159,6 +159,16 @@ describe('reference rule scorers', () => {
     })))).resolves.toMatchObject({ score: 1, pass: true })
   })
 
+  it.each([
+    { answer: 42, score: 1, pass: true },
+    { answer: 41, score: 0, pass: false },
+  ])('scores structured output with an async refinement (answer: $answer)', async ({ answer, score, pass }) => {
+    const schema = z.object({ answer: z.number() }).refine(async (value) => value.answer === 42)
+    const scorer = structuredOutputComplianceScorer(schema)
+    const result = agentResult('ok', { structured: { answer } })
+    expect(await scorer.score(context({ result }))).toMatchObject({ score, pass })
+  })
+
   it('applies hard token and cost ceilings and exposes unavailable data', async () => {
     const scorer = costBudgetScorer({ maxTokens: 7, maxCostAmount: 0.5 })
     await expect(Promise.resolve(scorer.score(context({
@@ -221,6 +231,31 @@ describe('reference structure scorers', () => {
         dependency_tasks: 2,
         complete_dependency_tasks: 1,
         missing_dependency_links: 1,
+      },
+    })
+  })
+
+  it.each([
+    { dependencies: ['missing-1', 'missing-2'], missingLinks: 2 },
+    { dependencies: ['failed-task', 'missing-1'], missingLinks: 1 },
+  ])('counts $missingLinks missing dependency links for $dependencies', async ({ dependencies, missingLinks }) => {
+    const trace = storedRun([
+      span('failed-task', 'task', { status: 'error' }),
+      span('dependent-task', 'task', {
+        links: dependencies.map((spanId) => ({
+          traceId: '1'.repeat(32),
+          spanId,
+          relation: 'depends_on',
+        })),
+      }),
+    ])
+
+    expect(await dependencyUtilizationScorer().score(context({ trace }))).toMatchObject({
+      score: 0,
+      details: {
+        dependency_tasks: 1,
+        complete_dependency_tasks: 0,
+        missing_dependency_links: missingLinks,
       },
     })
   })

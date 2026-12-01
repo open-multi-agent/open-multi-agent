@@ -291,6 +291,22 @@ describe('AnthropicAdapter', () => {
       expect(mockCreate.mock.calls[0][0].system).toBe('You are helpful.')
     })
 
+    it('enables automatic prompt caching and counts cached tokens as input', async () => {
+      mockCreate.mockResolvedValue(makeAnthropicResponse({
+        usage: {
+          input_tokens: 10,
+          output_tokens: 5,
+          cache_creation_input_tokens: 200,
+          cache_read_input_tokens: 1000,
+        },
+      }))
+
+      const response = await adapter.chat([textMsg('user', 'Hi')], chatOpts())
+
+      expect(mockCreate.mock.calls[0][0].cache_control).toEqual({ type: 'ephemeral' })
+      expect(response.usage).toEqual({ input_tokens: 1210, output_tokens: 5 })
+    })
+
     it('converts tools to Anthropic format', async () => {
       mockCreate.mockResolvedValue(makeAnthropicResponse())
       const tool = toolDef('search', 'Search the web')
