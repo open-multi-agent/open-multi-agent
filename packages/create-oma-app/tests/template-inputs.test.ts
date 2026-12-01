@@ -123,6 +123,26 @@ describe('security input helpers', () => {
     expect(redactSecrets(`git clone https://x:${prefix}_abcdefghijklmnopqrstuvwxyz@github.com/o/r`)).toBe('git clone https://x:[REDACTED github-token]@github.com/o/r')
   })
 
+  it.each([
+    ['environment reads', 'const GROQ_API_KEY = process.env.GROQ_API_KEY'],
+    ['import.meta.env reads', 'const apiKey = import.meta.env.VITE_API_KEY'],
+    ['config member access', 'defaultApiKey: config.defaultApiKey,'],
+    ['indexed type references', "readonly defaultApiKey: OrchestratorConfig['defaultApiKey']"],
+    ['function calls', "const clientSecret = loadSecretFromVault('stripe')"],
+  ])('keeps %s that only reference a secret', (_name, text) => {
+    expect(redactSecrets(text)).toBe(text)
+  })
+
+  it.each([
+    ['plain .env values', 'PASSWORD=supersecretvalue'],
+    ['values that start like a config root', 'API_KEY=processsupersecretvalue'],
+    ['dotted tokens', 'ACCESS_TOKEN=eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.supersecretvalue'],
+  ])('still redacts %s', (_name, text) => {
+    const redacted = redactSecrets(text)
+    expect(redacted).not.toContain('supersecretvalue')
+    expect(redacted).toContain('[REDACTED generic-secret]')
+  })
+
   it('keeps ordinary code that only looks like a secret', () => {
     const text = 'const secretary = "Jane Example Doe"\nif (password === expectedPassword) next()\nfunction f(password: string, apiKey?: string) {}\nconst passwordHash = await bcrypt.hash(password, 10)'
     expect(redactSecrets(text)).toBe(text)

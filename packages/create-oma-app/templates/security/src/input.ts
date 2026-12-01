@@ -11,10 +11,15 @@ const TEXT_EXTENSIONS = new Set(['.js', '.jsx', '.ts', '.tsx', '.mjs', '.cjs', '
 // A complete key runs to its END line (the body has no code punctuation); a cut-off key runs to its last base64 line.
 const PRIVATE_KEY = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----(?:(?:(?!-----BEGIN)[^(){};])*?-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----|(?:(?:\s|\\[rn]|["',])*[A-Za-z0-9+/=]{20,})*)/g
 
+// An unquoted value that reads a secret from somewhere else is code, not a hardcoded secret:
+// a member access on a well-known config or environment root, or an identifier chain that is called or indexed.
+const CODE_REFERENCE_ROOTS = ['process', 'import\\.meta', 'os', 'this', 'self', 'config', 'cfg', 'options', 'opts', 'props', 'settings', 'env', 'ctx', 'context', 'args', 'params', 'req', 'request']
+const CODE_REFERENCE = String.raw`(?:${CODE_REFERENCE_ROOTS.join('|')})\.[A-Za-z_$]|[A-Za-z_$][\w$.]*[(\[]`
+
 const SECRET_PATTERNS = [
   { type: 'private-key', regex: PRIVATE_KEY },
   { type: 'github-token', regex: /\b(?:gh[pousr]|github_pat)_[A-Za-z0-9_]{20,}\b/g },
-  { type: 'generic-secret', regex: /(?<![\w-])[\w-]*(?:api[_-]?key|secret|password|access[_-]?token)(?:[_-]?(?:access[_-]?)?key)?["']?\s*[:=]\s*(?:"(?:[^"\\\n]|\\.){8,}"|'(?:[^'\\\n]|\\.){8,}'|["']?[A-Za-z0-9_./+\-=]{8,})/gi },
+  { type: 'generic-secret', regex: new RegExp(String.raw`(?<![\w-])[\w-]*(?:api[_-]?key|secret|password|access[_-]?token)(?:[_-]?(?:access[_-]?)?key)?["']?\s*[:=]\s*(?:"(?:[^"\\\n]|\\.){8,}"|'(?:[^'\\\n]|\\.){8,}'|(?!${CODE_REFERENCE})["']?[A-Za-z0-9_./+\-=]{8,})`, 'gi') },
 ] as const
 
 export interface SecretSignal {
