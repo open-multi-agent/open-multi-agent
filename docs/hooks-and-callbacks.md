@@ -17,6 +17,7 @@ OMA has no single "middleware" concept. Instead, function-typed fields are sprea
 | `onProgress` | `OrchestratorConfig` | all three | **Not isolated**: propagates from the call site | [observability](observability.md#progress-events) |
 | `onTrace` | `OrchestratorConfig` | all three | Swallowed, including async rejections | [observability](observability.md#trace-spans) |
 | `onAgentStream` | `OrchestratorConfig` | task execution (`runTasks()`, `runTeam()`) | Swallowed by `AgentPool` | [streaming](streaming.md) |
+| `Team.on()` | `Team` instance | team task, message, broadcast, and custom events | Swallowed, including async rejections | below |
 | `estimateCost` | `OrchestratorConfig` | all three | Propagates; an invalid return also throws | [budgets and limits](budgets-and-limits.md#estimatecost) |
 | `recovery.onTaskOutcome` | `OrchestratorConfig`, `RunTasksOptions` | `runTasks()`, `runTeam()` | Swallowed; no patch is applied, run continues | [adaptive recovery](adaptive-recovery.md) |
 | `recovery.replanner` | same | same | Same as `onTaskOutcome` (it is adapted into one) | [adaptive recovery](adaptive-recovery.md#configure-a-replanner) |
@@ -146,6 +147,18 @@ See [adaptive recovery](adaptive-recovery.md).
 An approval gate for a patch that already passed validation. Omitting it means the policy owns approval. Returning `false` records `decision: 'rejected'`; throwing is caught, reported as `kind: 'recovery_approval_failed'`, and treated as a rejection. Either way the run continues on the unpatched plan.
 
 ## Observation
+
+### `Team.on()`
+
+```ts
+(event: string, handler: (data: unknown) => void | Promise<void>) => () => void
+```
+
+Subscribes an observer to the built-in `task:ready`, `task:complete`, `task:failed`, `all:complete`, `message`, and `broadcast` events, or to a custom event published through `Team.emit()`. The return value unsubscribes that handler. Event data is deliberately `unknown`; task and message events carry an `OrchestratorEvent`, `all:complete` carries `undefined`, and custom event payloads are application-defined.
+
+Team event handlers are best-effort observations. A synchronous throw or rejected promise from one handler is swallowed so later handlers still receive the event and the task or message operation being observed keeps its own result. Handlers are invoked in registration order, but returned promises are observed only for rejection and are not awaited, so asynchronous handlers add no backpressure and their completion order is not guaranteed. Use a control-flow hook such as an approval gate when application code needs a callback result to affect execution.
+
+This isolation is specific to the team event bus. `onProgress` below still propagates callback errors from its call site.
 
 ### `onProgress`
 
