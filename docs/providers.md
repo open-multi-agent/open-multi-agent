@@ -195,6 +195,13 @@ that do not start with `claude-`, such as a non-Claude model behind an
 Anthropic-compatible `baseURL`, keep them. Explicit provider-native values in
 `extraBody` are still forwarded.
 
+Anthropic requests turn on automatic prompt caching
+(`cache_control: { type: 'ephemeral' }`), so each turn of an agent loop reads
+the tools, system prompt, and earlier history from cache. Reported
+`input_tokens` still counts cache reads and writes, so token budgets are
+unchanged. To turn it off, for example behind an Anthropic-compatible `baseURL`
+that rejects the field, pass `extraBody: { cache_control: undefined }`.
+
 Bedrock uses that same Claude generation rule. It recognises a foundation-model
 id (`anthropic.claude-…`), a geo inference profile (`us.anthropic.claude-…`,
 `global.anthropic.claude-…`, and the other regional prefixes), and an ARN whose
