@@ -86,7 +86,8 @@ content-block list to `prompt()` does not replace that history and cannot insert
 assistant turns; use `run(messages)` for a caller-owned complete conversation.
 `runTeam()` goals and `runTasks()` task descriptions remain text-only.
 
-`prompt()` accepts the same per-call `Partial<RunOptions>` as `run()`, so each
+`prompt()` accepts the same per-call `Partial<RunOptions>` as `run()`, minus the
+orchestrator-internal resume, journal, checkpoint, and approval-ledger fields, so each
 turn can carry its own `abortSignal`, trace correlation (`runId`, `taskId`, and
 parent span fields), and observation callbacks while the Agent continues to own
 the conversation history. Those options apply only to that turn and are not
