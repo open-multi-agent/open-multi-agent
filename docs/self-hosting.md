@@ -24,7 +24,7 @@ install that never uses ACP never resolves the ACP SDK. Provider adapter
 modules are dynamically imported too, so the two bundled provider SDKs load
 only when an adapter that needs them is constructed.
 
-The supported runtime is Node.js 20 or newer. OpenTelemetry lives in the
+The supported runtime is Node.js 22 or newer. OpenTelemetry lives in the
 separate `@open-multi-agent/otel` package and is never pulled in by the core
 import.
 

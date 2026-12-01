@@ -27,7 +27,7 @@
  *
  * Prerequisites:
  *   ANTHROPIC_API_KEY env var must be set.
- *   Requires Node.js >= 20.
+ *   Requires Node.js >= 22.
  *
  * Fixtures:
  *   Every file under examples/fixtures/market-data-integrity-verify-loop/ is

@@ -7,10 +7,9 @@ To restrict connections opened by enforceable built-in LLM adapters, see the
 does not claim to sandbox tools, subprocesses, MCP servers, or application-owned
 exporters.
 
-The supported runtime is Node.js 20 or newer; Node.js 22 or 24 is recommended.
-Node.js 20 is upstream-EOL and retained only as a migration compatibility
-window. OMA will remove Node.js 20 support in its next major release, no earlier
-than 2026-10-31. Core uses OpenAI SDK v6 for OpenAI and OpenAI-compatible Chat
+The supported runtime is Node.js 22 or newer. Projects that still need Node.js
+20 can stay on `@open-multi-agent/core` 1.26.x, the last release line that
+supports it. Core uses OpenAI SDK v7 for OpenAI and OpenAI-compatible Chat
 Completions endpoints.
 
 ```typescript
