@@ -118,12 +118,15 @@ describe('public structured Agent input', () => {
       beforeRun: (ctx) => ({ ...ctx, prompt: 'hook-rewritten turn' }),
     }, calls)
 
-    const prompt = agent.prompt(blocks)
+    const prompt = agent.prompt(blocks, { runId: 'structured-prompt-run' })
     ;(restoredHistory[0]!.content[0] as { text: string }).text = 'mutated history'
     ;(blocks[0] as { source: { data: string } }).source.data = 'mutated image'
     blocks.splice(0, blocks.length)
     const result = await prompt
-    expect(result).toMatchObject({ success: true })
+    expect(result).toMatchObject({
+      success: true,
+      identity: { runId: 'structured-prompt-run' },
+    })
 
     expect(calls[0]).toEqual([
       ...expectedRestoredHistory,

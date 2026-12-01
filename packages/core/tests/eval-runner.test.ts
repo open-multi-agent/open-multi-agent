@@ -176,6 +176,26 @@ describe('runEvalSet', () => {
     ]))
   })
 
+  it('isolates rejected progress callbacks from evaluation results and the process', async () => {
+    const set = defineEvalSet({
+      name: 'progress', version: '1', cases: [{ id: 'a', input: 'a', expected: 'a' }],
+    })
+    const progress: EvalProgressEvent[] = []
+    const onProgress = async (event: EvalProgressEvent) => {
+      if (event.type === 'case_start') throw new Error('progress observer failed')
+      progress.push(event)
+    }
+
+    const report = await runEvalSet(set, async (input) => ({ output: input }), {
+      scorers: [exact], onProgress,
+    })
+
+    expect(report.records).toEqual([expect.objectContaining({ status: 'scored', score: 1 })])
+    expect(progress).toContainEqual(expect.objectContaining({ type: 'case_done' }))
+    // Give Node a turn to report any unhandled rejection to Vitest.
+    await new Promise<void>((resolve) => setImmediate(resolve))
+  })
+
   it('turns scorer timeouts into scorer_error and continues to later scorers', async () => {
     const slow = defineScorer({
       name: 'slow', timeoutMs: 5,
@@ -285,6 +305,36 @@ describe('runEvalSet', () => {
     expect(getRun).toHaveBeenCalledWith('trace-run')
     expect(received).toBe(stored)
     expect(report.records[0]?.runRef).toEqual(runIdentity)
+  })
+
+  it.each([
+    { lookup: 'missing', error: undefined, warnings: undefined },
+    {
+      lookup: 'failed',
+      error: new Error('trace store unavailable'),
+      warnings: ['Trace for case "a" repeat 1 could not be loaded.'],
+    },
+  ])('keeps scores when the trace lookup is $lookup', async ({ error, warnings }) => {
+    const getRun = vi.fn(async () => {
+      if (error !== undefined) throw error
+      return undefined
+    })
+    const traceStore = { getRun } as unknown as TraceStore
+    const set = defineEvalSet({
+      name: 'trace-lookup',
+      version: '1',
+      cases: [{ id: 'a', input: 'a', expected: 'a' }],
+    })
+
+    const report = await runEvalSet(set, async (input) => ({
+      output: input, result: agentResult(),
+    }), { scorers: [exact], traceStore })
+
+    expect(getRun).toHaveBeenCalledWith('run-1')
+    expect(report.records).toHaveLength(1)
+    expect(report.records[0]).toMatchObject({ status: 'scored', score: 1 })
+    expect(report.aggregates[0]).toMatchObject({ scoredCount: 1, avg: 1 })
+    expect(report.warnings).toEqual(warnings)
   })
 
   it('leaves trace undefined without a TraceStore', async () => {
