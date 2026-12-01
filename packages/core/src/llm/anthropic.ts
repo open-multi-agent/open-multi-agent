@@ -359,7 +359,7 @@ function toAnthropicThinkingParam(
   thinking: ThinkingConfig | undefined,
   maxTokens: number,
   model: string,
-): ThinkingConfigParam | { type: 'adaptive' } | undefined {
+): ThinkingConfigParam | undefined {
   if (thinking === undefined || !thinking.enabled) return undefined
   if (thinking.budgetTokens === undefined && !requiresBudgetThinking(model)) {
     return { type: 'adaptive' }
@@ -405,6 +405,29 @@ function totalInputTokens(usage: Anthropic.Messages.Usage): number {
     + (usage.cache_read_input_tokens ?? 0)
 }
 
+/**
+ * Messages API version this adapter speaks. SDK 1.x defaults to
+ * `2026-10-21`, which rejects `temperature`, `top_p`, and `top_k` on every
+ * model. The adapter still forwards those for models that accept them (see
+ * `acceptsSamplingParams`) and for Anthropic-compatible `baseURL`s, so it
+ * pins the version it was built against.
+ */
+const ANTHROPIC_API_VERSION = '2023-06-01'
+
+/**
+ * Headers that keep the SDK 1.x wire format identical to what earlier OMA
+ * releases sent: the pinned API version, and an API key in `X-Api-Key`
+ * rather than `Authorization: Bearer`, which some Anthropic-compatible
+ * gateways do not accept. Without an API key the SDK's own credential
+ * handling (for example `ANTHROPIC_AUTH_TOKEN`) is left alone.
+ */
+function anthropicCompatHeaders(apiKey: string | undefined): Record<string, string | null> {
+  return {
+    'anthropic-version': ANTHROPIC_API_VERSION,
+    ...(apiKey ? { 'X-Api-Key': apiKey, Authorization: null } : {}),
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Adapter implementation
 // ---------------------------------------------------------------------------
@@ -425,9 +448,11 @@ export class AnthropicAdapter implements LLMAdapter {
   readonly #client: Anthropic
 
   constructor(apiKey?: string, baseURL?: string, egressPolicy?: EgressPolicy) {
+    const resolvedApiKey = apiKey ?? process.env['ANTHROPIC_API_KEY']
     this.#client = new Anthropic({
-      apiKey: apiKey ?? process.env['ANTHROPIC_API_KEY'],
+      apiKey: resolvedApiKey,
       baseURL,
+      defaultHeaders: anthropicCompatHeaders(resolvedApiKey),
       ...(egressPolicy !== undefined
         ? { fetch: createEgressFetch(egressPolicy, this.name) }
         : {}),
@@ -472,7 +497,8 @@ export class AnthropicAdapter implements LLMAdapter {
         system: options.systemPrompt,
         tools: options.tools ? toAnthropicTools(options.tools) : undefined,
         thinking: toAnthropicThinkingParam(options.thinking, effectiveMaxTokens, options.model),
-        // Cast covers arbitrary `extraBody` keys not declared by the SDK.
+        // Cast covers arbitrary `extraBody` keys and the sampling params,
+        // which SDK 1.x no longer declares (see ANTHROPIC_API_VERSION).
       } as MessageCreateParamsNonStreaming,
       {
         signal: options.abortSignal,

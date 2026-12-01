@@ -72,6 +72,35 @@ describe('AnthropicAdapter', () => {
     })
   })
 
+  it('pins API version 2023-06-01 and sends the API key as X-Api-Key', () => {
+    new AnthropicAdapter('sk-ant-test')
+    const init = AnthropicMock.mock.calls.at(-1)?.[0] as {
+      apiKey?: string
+      defaultHeaders?: Record<string, string | null>
+    }
+
+    expect(init.apiKey).toBe('sk-ant-test')
+    expect(init.defaultHeaders).toEqual({
+      'anthropic-version': '2023-06-01',
+      'X-Api-Key': 'sk-ant-test',
+      Authorization: null,
+    })
+  })
+
+  it('leaves auth headers to the SDK when no API key is available', () => {
+    vi.stubEnv('ANTHROPIC_API_KEY', '')
+    try {
+      new AnthropicAdapter()
+    } finally {
+      vi.unstubAllEnvs()
+    }
+    const init = AnthropicMock.mock.calls.at(-1)?.[0] as {
+      defaultHeaders?: Record<string, string | null>
+    }
+
+    expect(init.defaultHeaders).toEqual({ 'anthropic-version': '2023-06-01' })
+  })
+
   describe.each(['chat', 'stream'] as const)('%s sampling parameters', (method) => {
     async function send(model: string, extraBody?: Record<string, unknown>) {
       mockCreate.mockResolvedValue(makeAnthropicResponse())

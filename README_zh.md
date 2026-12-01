@@ -54,6 +54,8 @@ npm create oma-app@latest my-oma
 npm install @open-multi-agent/core
 ```
 
+如需通过 `provider: 'anthropic'` 使用 Claude，还需执行 `npm install @anthropic-ai/sdk`。
+
 ```typescript
 import { OpenMultiAgent } from '@open-multi-agent/core'
 

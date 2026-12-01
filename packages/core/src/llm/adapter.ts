@@ -41,6 +41,45 @@ import {
 } from './egress.js'
 
 /**
+ * Import an adapter module whose provider SDK is an optional peer dependency.
+ * When the SDK itself is not installed, throws an error that names the package
+ * and the install command; any other load failure is rethrown unchanged.
+ *
+ * @internal Exported for tests.
+ */
+export async function importProviderModule<T>(
+  provider: SupportedProvider,
+  packageName: string,
+  load: () => Promise<T>,
+): Promise<T> {
+  try {
+    return await load()
+  } catch (err) {
+    if (isMissingPackageError(err, packageName)) {
+      throw new Error(
+        `The '${provider}' provider requires the optional peer dependency '${packageName}', ` +
+          `which is not installed. Install it with: npm install ${packageName}`,
+        { cause: err },
+      )
+    }
+    throw err
+  }
+}
+
+/**
+ * True when `err` is Node's module-resolution failure for `packageName`
+ * itself. A missing transitive dependency of the SDK reports a different
+ * package name and is not matched.
+ */
+function isMissingPackageError(err: unknown, packageName: string): boolean {
+  if (!(err instanceof Error)) return false
+  const code = (err as NodeJS.ErrnoException).code
+  if (code !== 'ERR_MODULE_NOT_FOUND' && code !== 'MODULE_NOT_FOUND') return false
+  const escaped = packageName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  return new RegExp(`['"]${escaped}(?:/[^'"]*)?['"]`).test(err.message)
+}
+
+/**
  * The set of LLM providers supported out of the box.
  * Additional providers can be integrated by implementing {@link LLMAdapter}
  * directly and bypassing this factory, or via {@link AISdkAdapter} from
@@ -176,7 +215,11 @@ export async function createAdapter(
   const policyBaseURL = prepareProviderBaseURL(provider, baseURL, policy, apiKey)
   switch (provider) {
     case 'anthropic': {
-      const { AnthropicAdapter } = await import('./anthropic.js')
+      const { AnthropicAdapter } = await importProviderModule(
+        'anthropic',
+        '@anthropic-ai/sdk',
+        () => import('./anthropic.js'),
+      )
       return new AnthropicAdapter(apiKey, policyBaseURL, policy)
     }
     case 'copilot': {

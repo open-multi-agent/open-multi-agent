@@ -57,6 +57,8 @@ Or add OMA to an existing backend:
 npm install @open-multi-agent/core
 ```
 
+For Claude through `provider: 'anthropic'`, also run `npm install @anthropic-ai/sdk`.
+
 ```typescript
 import { OpenMultiAgent } from '@open-multi-agent/core'
 

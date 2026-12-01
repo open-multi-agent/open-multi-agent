@@ -9,20 +9,18 @@ that is said explicitly.
 
 ## Runtime footprint
 
-Core's runtime dependencies are:
+Core's only runtime dependency is `openai`, which backs the OpenAI adapter and
+every OpenAI-compatible provider, including local servers. `zod` is a required
+peer dependency for tool input schemas and structured output validation.
 
-| Package | Purpose |
-|---|---|
-| `@anthropic-ai/sdk` | Anthropic provider adapter |
-| `openai` | OpenAI adapter and every OpenAI-compatible provider, including local servers |
-| `zod` | Tool input schemas and structured output validation |
-
-Everything else is a peer dependency and optional: the ACP SDK, the MCP SDK,
-the Google GenAI SDK, the AWS Bedrock client, and the Vercel AI SDK. Each is
+Everything else is a peer dependency and optional: the Anthropic SDK, the ACP
+SDK, the MCP SDK, the Google GenAI SDK, the AWS Bedrock client, and the Vercel
+AI SDK. Each is
 loaded through a dynamic `import()` at the moment a feature needs it, so an
 install that never uses ACP never resolves the ACP SDK. Provider adapter
-modules are dynamically imported too, so the two bundled provider SDKs load
-only when an adapter that needs them is constructed.
+modules are dynamically imported too, so a provider SDK loads only when an
+adapter that needs it is constructed, and a missing optional one fails with the
+`npm install` command to run.
 
 The supported runtime is Node.js 20 or newer. OpenTelemetry lives in the
 separate `@open-multi-agent/otel` package and is never pulled in by the core

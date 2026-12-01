@@ -61,6 +61,8 @@ To add OMA to an existing backend:
 npm install @open-multi-agent/core
 ```
 
+For Claude through `provider: 'anthropic'`, also run `npm install @anthropic-ai/sdk`.
+
 ```typescript
 import { OpenMultiAgent, type AgentConfig } from '@open-multi-agent/core'
 
@@ -194,12 +196,12 @@ Change `provider`, `model`, and credentials; the agent shape stays the same.
 
 | Route | Use |
 |---|---|
-| Built in | Anthropic, OpenAI, Azure OpenAI, Copilot, Grok, NVIDIA, Venice, DeepSeek, Doubao, Hunyuan, MiniMax, MiMo, Qiniu |
-| Optional peers | Gemini (`@google/genai`) and Bedrock (`@aws-sdk/client-bedrock-runtime`) |
+| Built in | OpenAI, Azure OpenAI, Copilot, Grok, NVIDIA, Venice, DeepSeek, Doubao, Hunyuan, MiniMax, MiMo, Qiniu |
+| Optional peers | Anthropic (`@anthropic-ai/sdk`), Gemini (`@google/genai`), and Bedrock (`@aws-sdk/client-bedrock-runtime`) |
 | OpenAI-compatible | Set `provider: 'openai'` + `baseURL` for Ollama, vLLM, LM Studio, OpenRouter, Groq, Mistral, Kimi, Qwen, or Zhipu |
 | AI SDK | Use `AISdkAdapter` with `ai` and your selected `@ai-sdk/*` provider (AI SDK 7 needs Node.js 22+) |
 
-Optional integrations load only when used: core directly installs only `@anthropic-ai/sdk` and `openai`; `zod` is a required peer that accepts Zod 3.25+ or Zod 4.6.6+; other SDKs are lazy-loading opt-in peers, and OpenTelemetry lives entirely in `@open-multi-agent/otel`. Dependency changes are weighed on demonstrated value plus security, size, maintenance, and compatibility cost, not a fixed count.
+Optional integrations load only when used: core's only runtime dependency is `openai`; `zod` is a required peer that accepts Zod 3.25+ or Zod 4.6.6+; other SDKs are lazy-loading opt-in peers, and OpenTelemetry lives entirely in `@open-multi-agent/otel`. Dependency changes are weighed on demonstrated value plus security, size, maintenance, and compatibility cost, not a fixed count.
 
 Image generation and editing use a separate interface: `runImage()` tries an ordered chain of image models with per-model retries, fallback, output validation, and a record for every provider call, and ships native adapters for the OpenAI Images API, OpenRouter, Seedream on Volcengine Ark, and Black Forest Labs. `createImageTool()` (experimental) wraps it as a tool so a model can decide when to generate or edit. See [image generation](https://github.com/open-multi-agent/open-multi-agent/blob/main/docs/image-generation.md).
 
