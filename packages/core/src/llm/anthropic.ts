@@ -395,6 +395,16 @@ function mapAnthropicStopReason(reason: string | null | undefined): string {
   return reason ?? 'end_turn'
 }
 
+/**
+ * Anthropic reports cached prompt tokens separately from `input_tokens`.
+ * Add them back so `input_tokens` stays the total prompt size.
+ */
+function totalInputTokens(usage: Anthropic.Messages.Usage): number {
+  return usage.input_tokens
+    + (usage.cache_creation_input_tokens ?? 0)
+    + (usage.cache_read_input_tokens ?? 0)
+}
+
 // ---------------------------------------------------------------------------
 // Adapter implementation
 // ---------------------------------------------------------------------------
@@ -451,6 +461,11 @@ export class AnthropicAdapter implements LLMAdapter {
           top_p: options.topP,
           top_k: options.topK,
         } : {}),
+        // Automatic prompt caching: the cache breakpoint follows the end of
+        // the conversation, so each agent turn reads the shared prefix
+        // (tools, system prompt, history) from cache. Placed before
+        // extraBody so callers can override it.
+        cache_control: { type: 'ephemeral' },
         ...options.extraBody,
         model: options.model,
         messages: anthropicMessages,
@@ -472,7 +487,7 @@ export class AnthropicAdapter implements LLMAdapter {
       model: response.model,
       stop_reason: mapAnthropicStopReason(response.stop_reason),
       usage: {
-        input_tokens: response.usage.input_tokens,
+        input_tokens: totalInputTokens(response.usage),
         output_tokens: response.usage.output_tokens,
       },
     }
@@ -512,6 +527,7 @@ export class AnthropicAdapter implements LLMAdapter {
           top_p: options.topP,
           top_k: options.topK,
         } : {}),
+        cache_control: { type: 'ephemeral' },
         ...options.extraBody,
         model: options.model,
         messages: anthropicMessages,
@@ -619,7 +635,7 @@ export class AnthropicAdapter implements LLMAdapter {
         model: finalMessage.model,
         stop_reason: mapAnthropicStopReason(finalMessage.stop_reason),
         usage: {
-          input_tokens: finalMessage.usage.input_tokens,
+          input_tokens: totalInputTokens(finalMessage.usage),
           output_tokens: finalMessage.usage.output_tokens,
         },
       }
