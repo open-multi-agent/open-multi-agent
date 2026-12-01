@@ -737,6 +737,16 @@
       "level": "beginner"
     },
     {
+      "id": "morse",
+      "path": "providers/morse.ts",
+      "title": "Morse",
+      "description": "Run the standard three-agent team with GLM 5.3 Flash on Morse.",
+      "section": "models-providers",
+      "capabilities": ["provider-adapter"],
+      "format": "script",
+      "level": "beginner"
+    },
+    {
       "id": "zhipu",
       "path": "providers/zhipu.ts",
       "title": "Zhipu GLM",

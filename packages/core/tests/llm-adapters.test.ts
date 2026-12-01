@@ -45,6 +45,11 @@ describe('createAdapter', () => {
     expect(adapter.name).toBe('venice')
   })
 
+  it('creates a morse adapter', async () => {
+    const adapter = await createAdapter('morse', 'test-key')
+    expect(adapter.name).toBe('morse')
+  })
+
   it('creates a gemini adapter', async () => {
     const adapter = await createAdapter('gemini', 'test-key')
     expect(adapter.name).toBe('gemini')
