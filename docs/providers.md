@@ -29,7 +29,7 @@ The framework ships a wired-in provider name for each of these. Set `provider` a
 
 | Provider | Config | Env var | Example model | Notes |
 |----------|--------|---------|---------------|-------|
-| Anthropic (Claude) | `provider: 'anthropic'` | `ANTHROPIC_API_KEY` | `claude-sonnet-4-6` | Native Anthropic SDK. |
+| Anthropic (Claude) | `provider: 'anthropic'` | `ANTHROPIC_API_KEY` | `claude-sonnet-4-6` | Native Anthropic SDK. Requires `npm install @anthropic-ai/sdk`. |
 | Gemini | `provider: 'gemini'` | `GEMINI_API_KEY`, falling back to `GOOGLE_API_KEY` | `gemini-2.5-pro` | Native Google GenAI SDK. Requires `npm install @google/genai`. |
 | OpenAI (GPT) | `provider: 'openai'` | `OPENAI_API_KEY` | `gpt-4o` | |
 | Azure OpenAI | `provider: 'azure-openai'` | `AZURE_OPENAI_API_KEY`, `AZURE_OPENAI_ENDPOINT` | `my-azure-deployment` (placeholder: your Azure deployment name) | Optional `AZURE_OPENAI_API_VERSION`, `AZURE_OPENAI_DEPLOYMENT`. |
@@ -193,6 +193,14 @@ Sonnet 5, and later models that reject these sampling parameters. Model IDs
 that do not start with `claude-`, such as a non-Claude model behind an
 Anthropic-compatible `baseURL`, keep them. Explicit provider-native values in
 `extraBody` are still forwarded.
+
+The Anthropic adapter needs `@anthropic-ai/sdk` 1.16 or newer as an optional
+peer dependency; without it, `provider: 'anthropic'` fails with the install
+command. SDK 1.x defaults to Messages API version `2026-10-21`, which rejects
+the sampling parameters above on every model and sends the API key as
+`Authorization: Bearer`. The adapter pins `anthropic-version: 2023-06-01` and
+sends the key as `X-Api-Key`, so requests, including those to
+Anthropic-compatible `baseURL`s, keep the wire format of earlier OMA releases.
 
 Bedrock uses that same Claude generation rule. It recognises a foundation-model
 id (`anthropic.claude-…`), a geo inference profile (`us.anthropic.claude-…`,

@@ -107,11 +107,11 @@
     "node": ">=22.0.0"
   },
   "dependencies": {
-    "@anthropic-ai/sdk": "^0.52.0",
     "openai": "^7.66.0"
   },
   "peerDependencies": {
     "@agentclientprotocol/sdk": "^1.2.0",
+    "@anthropic-ai/sdk": "^1.16.0",
     "@aws-sdk/client-bedrock-runtime": "^3.700.0",
     "@google/genai": "^1.48.0",
     "@modelcontextprotocol/sdk": "^1.18.0",
@@ -120,6 +120,9 @@
   },
   "peerDependenciesMeta": {
     "@agentclientprotocol/sdk": {
+      "optional": true
+    },
+    "@anthropic-ai/sdk": {
       "optional": true
     },
     "@aws-sdk/client-bedrock-runtime": {
@@ -139,6 +142,7 @@
     "@agentclientprotocol/sdk": "1.2.1",
     "@ai-sdk/openai": "4.0.27",
     "@ai-sdk/provider": "4.0.4",
+    "@anthropic-ai/sdk": "1.16.0",
     "@aws-sdk/client-bedrock-runtime": "3.1101.0",
     "@google/genai": "1.48.0",
     "@modelcontextprotocol/sdk": "1.29.0",
