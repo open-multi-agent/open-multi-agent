@@ -4,7 +4,7 @@ import { AgentRunner } from '../src/agent/runner.js'
 import { toOpenAIMessages } from '../src/llm/openai-common.js'
 import { ToolRegistry, defineTool } from '../src/tool/framework.js'
 import { ToolExecutor } from '../src/tool/executor.js'
-import type { LLMAdapter, LLMChatOptions, LLMMessage, LLMResponse, TraceEvent } from '../src/types.js'
+import type { ContextStrategy, LLMAdapter, LLMChatOptions, LLMMessage, LLMResponse, TraceEvent } from '../src/types.js'
 
 function textResponse(text: string): LLMResponse {
   return {
@@ -382,6 +382,9 @@ describe('AgentRunner contextStrategy', () => {
 
     const summaryCall = calls.find(c => c.messages.length === 1 && c.options.tools === undefined)
     expect(summaryCall).toBeDefined()
+    // The one-off summary request opts out of prompt caching; agent turns keep the default.
+    expect(summaryCall!.options.promptCaching).toBe(false)
+    expect(calls.filter(c => c !== summaryCall).map(c => c.options.promptCaching)).toEqual([undefined, undefined, undefined])
     const llmTraces = traces.filter(t => t.type === 'llm_call')
     expect(llmTraces.some(t => t.type === 'llm_call' && t.phase === 'summary')).toBe(true)
 
@@ -1116,5 +1119,47 @@ describe('AgentRunner contextStrategy', () => {
       expect(result.tokenUsage.input_tokens).toBe(15 * 3 + 10)
       expect(result.tokenUsage.output_tokens).toBe(25 * 3 + 20)
     })
+  })
+})
+
+describe('AgentRunner promptCaching hint', () => {
+  async function promptCachingPerCall(
+    extra: { compressToolResults?: boolean; contextStrategy?: ContextStrategy },
+  ): Promise<Array<boolean | undefined>> {
+    const seen: Array<boolean | undefined> = []
+    const responses = [toolUseResponse('echo', { message: 'hello' }), textResponse('done')]
+    const adapter: LLMAdapter = {
+      name: 'mock',
+      async chat(_messages, options) {
+        seen.push(options.promptCaching)
+        return responses[seen.length - 1]!
+      },
+      async *stream() {
+        /* unused */
+      },
+    }
+    const { registry, executor } = buildRegistryAndExecutor()
+    const runner = new AgentRunner(adapter, registry, executor, {
+      model: 'mock-model',
+      allowedTools: ['echo'],
+      maxTurns: 4,
+      ...extra,
+    })
+    await runner.run([{ role: 'user', content: [{ type: 'text', text: 'start' }] }])
+    return seen
+  }
+
+  it.each([
+    ['compressToolResults', { compressToolResults: true }],
+    ['a sliding-window strategy', { contextStrategy: { type: 'sliding-window', maxTurns: 2 } as const }],
+  ])('turns caching off on every call when %s rewrites history', async (_name, extra) => {
+    expect(await promptCachingPerCall(extra)).toEqual([false, false])
+  })
+
+  it.each([
+    ['no history rewriting', {}],
+    ['a compact strategy', { contextStrategy: { type: 'compact', maxTokens: 100_000 } as const }],
+  ])('leaves the adapter default with %s', async (_name, extra) => {
+    expect(await promptCachingPerCall(extra)).toEqual([undefined, undefined])
   })
 })

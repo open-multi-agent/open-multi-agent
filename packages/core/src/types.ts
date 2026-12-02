@@ -3143,6 +3143,15 @@ export interface LLMChatOptions {
   readonly preserveReasoningAsText?: boolean
   /** See {@link AgentConfig.compressReasoningText}. */
   readonly compressReasoningText?: boolean | { readonly minChars?: number }
+  /**
+   * Hint for adapters that cache the request prefix automatically. The agent
+   * runner sets `false` when earlier messages are rewritten before every call
+   * (`compressToolResults`, a `sliding-window` context strategy) and for
+   * one-off summary calls, where a cache write would never be read back.
+   * `undefined` leaves the adapter default. Only the Anthropic adapter reads
+   * it today; an explicit `extraBody.cache_control` still takes precedence.
+   */
+  readonly promptCaching?: boolean
   readonly systemPrompt?: string
   readonly abortSignal?: AbortSignal
 }

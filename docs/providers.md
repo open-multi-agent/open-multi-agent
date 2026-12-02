@@ -195,13 +195,6 @@ that do not start with `claude-`, such as a non-Claude model behind an
 Anthropic-compatible `baseURL`, keep them. Explicit provider-native values in
 `extraBody` are still forwarded.
 
-Anthropic requests turn on automatic prompt caching
-(`cache_control: { type: 'ephemeral' }`), so each turn of an agent loop reads
-the tools, system prompt, and earlier history from cache. Reported
-`input_tokens` still counts cache reads and writes, so token budgets are
-unchanged. To turn it off, for example behind an Anthropic-compatible `baseURL`
-that rejects the field, pass `extraBody: { cache_control: undefined }`.
-
 Bedrock uses that same Claude generation rule. It recognises a foundation-model
 id (`anthropic.claude-…`), a geo inference profile (`us.anthropic.claude-…`,
 `global.anthropic.claude-…`, and the other regional prefixes), and an ARN whose
@@ -212,6 +205,19 @@ the rest) keep them. `extraBody` is still copied into
 `additionalModelRequestFields`. An application inference profile ARN that does
 not contain the model id is left unchanged, because the id alone does not say
 which model it routes to.
+
+Anthropic requests for `claude-` models turn on automatic prompt caching
+(`cache_control: { type: 'ephemeral' }`), so each turn of an agent loop reads
+the tools, system prompt, and earlier history from cache. Reported
+`input_tokens` still counts cache reads and writes, so token budgets are
+unchanged. Caching stays off by default where a cache write would not be read
+back: model ids that do not start with `claude-` (a non-Claude model behind an
+Anthropic-compatible `baseURL`), agents that set `compressToolResults` or a
+`sliding-window` context strategy (both rewrite earlier history before every
+call), and the one-off summary request of the `summarize` strategy. An explicit
+`extraBody.cache_control` always wins: set it to turn caching on in those
+cases, or to `null` to turn it off, which also works in the JSON configs the
+`oma` CLI reads.
 
 Gemini forwards `topK` on `GenerateContentConfig`. Gemini 3.6 and later
 ignore a custom value; earlier models accept it. The adapter does not send
