@@ -1,13 +1,22 @@
 /** @fileoverview Text-to-image adapter for the MiniMax H3 generation endpoint. */
 
-import type { Agent } from 'undici'
 import { ImageModelError } from '../errors.js'
 import type { EgressPolicy } from '../types.js'
 import { assertNoReservedOptions, detectedMediaType, firstBase64Image, imageFetch, joinUrl, sendImageRequest } from './http.js'
 import type { ImageCallOptions, ImageModelAdapter, ImageModelOutput, ImageRequest } from './types.js'
 
 const RESERVED = new Set(['model', 'prompt', 'n', 'response_format', 'stream', 'image', 'images', 'mask'])
-let transport: Promise<Agent> | undefined
+// Use fetch and its dispatcher from the same Undici version across Node releases.
+let transport: Promise<typeof globalThis.fetch> | undefined
+
+const generationFetch: typeof globalThis.fetch = async (input, init) => {
+  // H3 can wait ten minutes for headers. The attempt signal supplies the deadline.
+  transport ??= import('undici').then(({ Agent, fetch }) => {
+    const dispatcher = new Agent({ headersTimeout: 0, bodyTimeout: 0 })
+    return (url, options) => fetch(url, { ...options, dispatcher })
+  })
+  return (await transport)(input, init)
+}
 
 export interface MiniMaxImageAdapterOptions {
   /** Defaults to MiniMax-H3-Image. */
@@ -37,7 +46,7 @@ export class MiniMaxImageAdapter implements ImageModelAdapter {
     this.url = joinUrl(baseURL, 'images/generations')
     this.providerOptions = { ...options.providerOptions }
     assertNoReservedOptions(this.provider, this.providerOptions, key => RESERVED.has(key))
-    this.fetchImpl = imageFetch(options.egressPolicy, this.provider)
+    this.fetchImpl = imageFetch(options.egressPolicy, this.provider, generationFetch)
   }
 
   async generate(request: ImageRequest, options: ImageCallOptions): Promise<ImageModelOutput> {
@@ -55,9 +64,6 @@ export class MiniMaxImageAdapter implements ImageModelAdapter {
       response_format: 'b64_json',
     }
     const payload = new Blob([JSON.stringify({ ...params, prompt: request.prompt })])
-    // The runner supplies the deadline. Native fetch otherwise times out waiting
-    // for headers after five minutes, even while H3 is still generating.
-    transport ??= import('undici').then(({ Agent }) => new Agent({ headersTimeout: 0, bodyTimeout: 0 }))
     const init = {
       method: 'POST',
       headers: {
@@ -69,7 +75,6 @@ export class MiniMaxImageAdapter implements ImageModelAdapter {
       body: payload.stream(),
       duplex: 'half' as const,
       redirect: 'error' as const,
-      dispatcher: await transport,
     }
     const body = await sendImageRequest(this.fetchImpl, this.provider, this.url, init, options.signal,
       (_error, status) => status === 422)

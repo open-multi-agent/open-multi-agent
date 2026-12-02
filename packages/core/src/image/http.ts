@@ -14,12 +14,15 @@ type FetchLike = typeof globalThis.fetch
 const MAX_DETAIL_CHARS = 500
 
 /** Resolve the fetch an adapter uses, wrapped by the egress policy when one is set. */
-export function imageFetch(egressPolicy: EgressPolicy | undefined, provider: string): FetchLike {
+export function imageFetch(
+  egressPolicy: EgressPolicy | undefined,
+  provider: string,
+  implementation: FetchLike = (input, init) => globalThis.fetch(input, init),
+): FetchLike {
   // Resolve globalThis.fetch per call so a fetch patched after construction is honored.
-  const lateFetch: FetchLike = (input, init) => globalThis.fetch(input, init)
   return egressPolicy === undefined
-    ? lateFetch
-    : createEgressFetch(egressPolicy, provider, lateFetch)
+    ? implementation
+    : createEgressFetch(egressPolicy, provider, implementation)
 }
 
 /**

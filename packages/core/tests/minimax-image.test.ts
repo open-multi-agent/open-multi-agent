@@ -4,11 +4,17 @@ import { MiniMaxImageAdapter } from '../src/image/minimax.js'
 import { runImage } from '../src/image/run-image.js'
 import { pngHeader } from './helpers/image-bytes.js'
 
+const { http } = vi.hoisted(() => ({ http: { fetch: undefined as typeof globalThis.fetch | undefined } }))
+vi.mock('undici', async importOriginal => {
+  const actual = await importOriginal<typeof import('undici')>()
+  return { ...actual, fetch: (...args: Parameters<typeof actual.fetch>) => (http.fetch ?? actual.fetch)(...args) }
+})
+
 const request = { prompt: 'A heron beside a pond' }
 const b64 = Buffer.from(pngHeader(640, 480)).toString('base64')
 
 afterEach(() => {
-  vi.unstubAllGlobals()
+  http.fetch = undefined
   vi.unstubAllEnvs()
   vi.useRealTimers()
 })
@@ -30,7 +36,7 @@ describe('MiniMax H3 through runImage', () => {
       })
       return Response.json({ data: [{ b64_json: b64, size: '640x480' }], usage: { generated_images: 1 } })
     })
-    vi.stubGlobal('fetch', fetch)
+    http.fetch = fetch
     const result = await runImage({
       chain: [new MiniMaxImageAdapter({ model, providerOptions: { output_format: 'png' } })],
       request: { ...request, size: '1024x1024' },
@@ -46,7 +52,7 @@ describe('MiniMax H3 through runImage', () => {
     [200, { data: [{ b64_json: 'eA==' }] }, 'invalid_output'],
   ] as const)('handles response %i with %o in one attempt', async (status, body, type) => {
     const fetch = vi.fn(async () => Response.json(body, { status }))
-    vi.stubGlobal('fetch', fetch)
+    http.fetch = fetch
     const result = await runImage({ chain: [new MiniMaxImageAdapter({ apiKey: 'unit-test' })], request, maxRetriesPerModel: 3 })
     expect(result).toMatchObject({ status: 'failed', error: { type } })
     expect(fetch).toHaveBeenCalledTimes(1)
@@ -54,7 +60,7 @@ describe('MiniMax H3 through runImage', () => {
 
   it('does not repeat generation after application validation rejects an image', async () => {
     const fetch = vi.fn(async () => Response.json({ data: [{ b64_json: b64 }] }))
-    vi.stubGlobal('fetch', fetch)
+    http.fetch = fetch
     const result = await runImage({
       chain: [new MiniMaxImageAdapter({ apiKey: 'unit-test' })], request,
       validate: () => ({ ok: false, reason: 'too small' }),
@@ -67,7 +73,7 @@ describe('MiniMax H3 through runImage', () => {
     vi.useFakeTimers()
     const fetch = vi.fn((_url, init: RequestInit) => new Promise<Response>((_resolve, reject) =>
       init.signal!.addEventListener('abort', () => reject(init.signal!.reason), { once: true })))
-    vi.stubGlobal('fetch', fetch)
+    http.fetch = fetch
     const chain = [new MiniMaxImageAdapter({ apiKey: 'unit-test' })]
     await expect(runImage({ chain, request, attemptTimeoutMs: 300_000 })).rejects.toThrow('600000')
     const run = runImage({ chain, request })
@@ -80,7 +86,7 @@ describe('MiniMax H3 through runImage', () => {
 
   it('honors egress denial and rejects edit input before transmitting', async () => {
     const fetch = vi.fn()
-    vi.stubGlobal('fetch', fetch)
+    http.fetch = fetch
     const chain = [new MiniMaxImageAdapter({ apiKey: 'unit-test', egressPolicy: { mode: 'offline' } })]
     for (const input of [request, { ...request, images: [{ data: pngHeader(1, 1), mediaType: 'image/png' }] }]) {
       expect(await runImage({ chain, request: input })).toMatchObject({ status: 'failed', error: { type: 'invalid_request' } })
