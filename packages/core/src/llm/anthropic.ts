@@ -415,6 +415,31 @@ function totalInputTokens(usage: Anthropic.Messages.Usage): number {
  * Thread-safe — a single instance may be shared across concurrent agent runs.
  * The underlying SDK client is stateless across requests.
  */
+/**
+ * Automatic prompt caching plus `extraBody`, in request order.
+ *
+ * The top-level `cache_control` breakpoint follows the end of the
+ * conversation, so each agent turn reads the shared prefix (tools, system
+ * prompt, history) from cache. It is only sent by default when it can pay
+ * off: for `claude-` models (an Anthropic-compatible `baseURL` serving another
+ * model may reject the field) and when the caller has not signalled through
+ * `promptCaching: false` that the history is rewritten every turn, in which
+ * case each request would pay the cache-write premium without a later read.
+ *
+ * An explicit `extraBody.cache_control` always wins; `null` (or `undefined`)
+ * omits the field, so configuration written as JSON can turn caching off.
+ */
+function requestExtras(options: LLMChatOptions): Record<string, unknown> {
+  const { cache_control: explicit, ...rest } = options.extraBody ?? {}
+  const hasExplicit = options.extraBody !== undefined && Object.hasOwn(options.extraBody, 'cache_control')
+  const cacheControl = hasExplicit
+    ? explicit ?? undefined
+    : options.promptCaching !== false && options.model.startsWith('claude-')
+      ? { type: 'ephemeral' }
+      : undefined
+  return cacheControl === undefined ? rest : { cache_control: cacheControl, ...rest }
+}
+
 export class AnthropicAdapter implements LLMAdapter {
   readonly name = 'anthropic'
 
@@ -461,12 +486,7 @@ export class AnthropicAdapter implements LLMAdapter {
           top_p: options.topP,
           top_k: options.topK,
         } : {}),
-        // Automatic prompt caching: the cache breakpoint follows the end of
-        // the conversation, so each agent turn reads the shared prefix
-        // (tools, system prompt, history) from cache. Placed before
-        // extraBody so callers can override it.
-        cache_control: { type: 'ephemeral' },
-        ...options.extraBody,
+        ...requestExtras(options),
         model: options.model,
         messages: anthropicMessages,
         system: options.systemPrompt,
@@ -527,8 +547,7 @@ export class AnthropicAdapter implements LLMAdapter {
           top_p: options.topP,
           top_k: options.topK,
         } : {}),
-        cache_control: { type: 'ephemeral' },
-        ...options.extraBody,
+        ...requestExtras(options),
         model: options.model,
         messages: anthropicMessages,
         system: options.systemPrompt,

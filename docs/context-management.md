@@ -93,6 +93,7 @@ const agent: AgentConfig = {
 **Notes:**
 - Error tool results are never compressed.
 - Delegation `tool_result` blocks (from `delegate_to_agent`) are exempt — the parent agent always retains the full sub-agent output.
+- Because a result is rewritten on the turn after it is consumed, the conversation prefix changes before every call, so Anthropic prompt caching is off by default for these agents; the same applies to `sliding-window`. See [providers](providers.md#sampling-parameters) for how to override it.
 - Rich image/file results use an estimated size for the threshold. Consumed
   rich results can become a text marker; the newest rich result stays intact.
 - The `summarize` strategy replaces rich media bytes and URLs with descriptive
