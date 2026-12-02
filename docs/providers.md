@@ -196,11 +196,15 @@ Anthropic-compatible `baseURL`, keep them. Explicit provider-native values in
 
 The Anthropic adapter needs `@anthropic-ai/sdk` 1.16 or newer as an optional
 peer dependency; without it, `provider: 'anthropic'` fails with the install
-command. SDK 1.x defaults to Messages API version `2026-10-21`, which rejects
-the sampling parameters above on every model and sends the API key as
-`Authorization: Bearer`. The adapter pins `anthropic-version: 2023-06-01` and
-sends the key as `X-Api-Key`, so requests, including those to
-Anthropic-compatible `baseURL`s, keep the wire format of earlier OMA releases.
+command. The adapter picks the Messages API version per request.
+Requests to the Anthropic API use `2026-10-21`, except a request that carries
+`temperature`, `top_p`, or `top_k` (set for a model that still accepts them,
+or passed in `extraBody`): `2026-10-21` rejects those on every model, so that
+request uses `2023-06-01`. Requests to an Anthropic-compatible `baseURL` (any
+host other than `api.anthropic.com`, from the constructor or
+`ANTHROPIC_BASE_URL`) always use `2023-06-01`, the version those gateways
+implement. The adapter sends the API key as `X-Api-Key` rather than SDK 1.x's
+`Authorization: Bearer`, which some gateways do not accept.
 
 Bedrock uses that same Claude generation rule. It recognises a foundation-model
 id (`anthropic.claude-…`), a geo inference profile (`us.anthropic.claude-…`,

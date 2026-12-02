@@ -72,7 +72,7 @@ describe('AnthropicAdapter', () => {
     })
   })
 
-  it('pins API version 2023-06-01 and sends the API key as X-Api-Key', () => {
+  it('sends the API key as X-Api-Key', () => {
     new AnthropicAdapter('sk-ant-test')
     const init = AnthropicMock.mock.calls.at(-1)?.[0] as {
       apiKey?: string
@@ -81,7 +81,6 @@ describe('AnthropicAdapter', () => {
 
     expect(init.apiKey).toBe('sk-ant-test')
     expect(init.defaultHeaders).toEqual({
-      'anthropic-version': '2023-06-01',
       'X-Api-Key': 'sk-ant-test',
       Authorization: null,
     })
@@ -98,7 +97,78 @@ describe('AnthropicAdapter', () => {
       defaultHeaders?: Record<string, string | null>
     }
 
-    expect(init.defaultHeaders).toEqual({ 'anthropic-version': '2023-06-01' })
+    expect(init.defaultHeaders).toEqual({})
+  })
+
+  describe.each(['chat', 'stream'] as const)('%s API version', (method) => {
+    async function send(
+      overrides: Partial<LLMChatOptions>,
+      baseURL?: string,
+    ): Promise<{ body: Record<string, unknown>; version: string }> {
+      mockCreate.mockResolvedValue(makeAnthropicResponse())
+      mockStream.mockReturnValue(makeStreamMock([], makeAnthropicResponse()))
+      const target = new AnthropicAdapter('test-key', baseURL)
+      const options = chatOpts({ model: 'claude-opus-5-5', ...overrides })
+      if (method === 'chat') {
+        await target.chat([textMsg('user', 'Hi')], options)
+      } else {
+        await collectEvents(target.stream([textMsg('user', 'Hi')], options))
+      }
+      const call = (method === 'chat' ? mockCreate : mockStream).mock.calls.at(-1)!
+      const requestOptions = call[1] as { headers: Record<string, string> }
+      return { body: call[0] as Record<string, unknown>, version: requestOptions.headers['anthropic-version']! }
+    }
+
+    beforeEach(() => {
+      vi.stubEnv('ANTHROPIC_BASE_URL', '')
+      return () => vi.unstubAllEnvs()
+    })
+
+    it('uses 2026-10-21 on the Anthropic API when no sampling field is sent', async () => {
+      const { body, version } = await send({ model: 'claude-sonnet-4-6' })
+      expect(version).toBe('2026-10-21')
+      expect(body['temperature']).toBeUndefined()
+    })
+
+    it('uses 2026-10-21 when the model drops the caller sampling params', async () => {
+      const { body, version } = await send({ temperature: 0.2, topP: 0.9, topK: 40 })
+      expect(version).toBe('2026-10-21')
+      expect(body).not.toHaveProperty('temperature')
+      expect(body).not.toHaveProperty('top_p')
+      expect(body).not.toHaveProperty('top_k')
+    })
+
+    it.each([
+      ['temperature', { temperature: 0.2 }, 'temperature', 0.2],
+      ['topP', { topP: 0.9 }, 'top_p', 0.9],
+      ['topK', { topK: 40 }, 'top_k', 40],
+    ] as const)('keeps 2023-06-01 when %s is sent to a model that accepts it', async (_name, overrides, field, value) => {
+      const { body, version } = await send({ model: 'claude-sonnet-4-6', ...overrides })
+      expect(version).toBe('2023-06-01')
+      expect(body[field]).toBe(value)
+    })
+
+    it('keeps 2023-06-01 when extraBody carries a sampling field', async () => {
+      const { body, version } = await send({ extraBody: { temperature: 1 } })
+      expect(version).toBe('2023-06-01')
+      expect(body['temperature']).toBe(1)
+    })
+
+    it('treats an explicit https://api.anthropic.com baseURL as the Anthropic API', async () => {
+      const { version } = await send({}, 'https://api.anthropic.com')
+      expect(version).toBe('2026-10-21')
+    })
+
+    it('keeps 2023-06-01 for an Anthropic-compatible baseURL', async () => {
+      const { version } = await send({ model: 'MiniMax-M2' }, 'https://gateway.example/anthropic')
+      expect(version).toBe('2023-06-01')
+    })
+
+    it('keeps 2023-06-01 for an Anthropic-compatible ANTHROPIC_BASE_URL', async () => {
+      vi.stubEnv('ANTHROPIC_BASE_URL', 'https://gateway.example/anthropic')
+      const { version } = await send({})
+      expect(version).toBe('2023-06-01')
+    })
   })
 
   describe.each(['chat', 'stream'] as const)('%s prompt caching', (method) => {
@@ -417,7 +487,7 @@ describe('AnthropicAdapter', () => {
         chatOpts({ abortSignal: controller.signal }),
       )
 
-      expect(mockCreate.mock.calls[0][1]).toEqual({ signal: controller.signal })
+      expect(mockCreate.mock.calls[0][1].signal).toBe(controller.signal)
     })
 
     it('defaults max_tokens to 4096 when unset', async () => {
@@ -684,7 +754,7 @@ describe('AnthropicAdapter', () => {
         ),
       )
 
-      expect(mockStream.mock.calls[0][1]).toEqual({ signal: controller.signal })
+      expect(mockStream.mock.calls[0][1].signal).toBe(controller.signal)
     })
 
     it('handles multiple tool calls in one stream', async () => {
