@@ -295,7 +295,7 @@ commit and its own manifests, so no model output reaches them.
     consumers
 - **`scaffold-e2e`** runs `npm run test:scaffold`: pack, scaffold, install, and
   run, all from local tarballs.
-- **`lint`**, **`test`** across Node 20/22/24, and **`coverage`** cover the rest.
+- **`lint`**, **`test`** across Node 22/24/26, and **`coverage`** cover the rest.
   `test` includes a release-bot check that the committed `package-lock.json`
   links every workspace package rather than installing a published copy, so a
   hand-edited release branch is held to the same rule as the bot.

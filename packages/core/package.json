@@ -104,10 +104,10 @@
     "url": "https://github.com/open-multi-agent/open-multi-agent/issues"
   },
   "engines": {
-    "node": ">=20.0.0"
+    "node": ">=22.0.0"
   },
   "dependencies": {
-    "openai": "^6.49.0"
+    "openai": "^7.66.0"
   },
   "peerDependencies": {
     "@agentclientprotocol/sdk": "^1.2.0",
