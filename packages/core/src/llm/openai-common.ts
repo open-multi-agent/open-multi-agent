@@ -102,7 +102,12 @@ function extractReasoningText(value: unknown): string {
 
 export function getOpenAIReasoningText(source: unknown): string {
   if (source === null || typeof source !== 'object') return ''
-  return extractReasoningText((source as Record<string, unknown>)['reasoning_content'])
+  const record = source as Record<string, unknown>
+  const reasoningContent = extractReasoningText(record['reasoning_content'])
+  if (reasoningContent.length > 0) return reasoningContent
+  // Ollama and some other OpenAI-compatible servers send it as `reasoning`.
+  const reasoning = record['reasoning']
+  return typeof reasoning === 'string' ? reasoning : ''
 }
 
 /**

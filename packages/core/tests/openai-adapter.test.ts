@@ -235,6 +235,28 @@ describe('OpenAIAdapter', () => {
       ])
     })
 
+    it('retains the `reasoning` field used by Ollama and other OpenAI-compatible servers', async () => {
+      mockCreate.mockResolvedValue(makeCompletion({
+        choices: [{
+          index: 0,
+          message: {
+            role: 'assistant',
+            content: 'Final answer',
+            reasoning: 'thinking it through',
+            tool_calls: undefined,
+          },
+          finish_reason: 'stop',
+        }],
+      }))
+
+      const result = await adapter.chat([textMsg('user', 'Hi')], chatOpts())
+
+      expect(result.content).toEqual([
+        { type: 'reasoning', text: 'thinking it through', provenance: 'openai' },
+        { type: 'text', text: 'Final answer' },
+      ])
+    })
+
     it('extracts fallback text tool calls using the requested tool names', async () => {
       // When native tool_calls is empty but text contains tool JSON, the adapter
       // should invoke extractToolCallsFromText with known tool names.
@@ -321,6 +343,34 @@ describe('OpenAIAdapter', () => {
 
       const reasoningEvents = events.filter(e => e.type === 'reasoning')
       expect(reasoningEvents).toEqual([
+        { type: 'reasoning', data: 'first thought' },
+        { type: 'reasoning', data: ' then second thought' },
+      ])
+
+      const done = events.find(e => e.type === 'done')
+      expect((done!.data as LLMResponse).content).toEqual([
+        { type: 'reasoning', text: 'first thought then second thought', provenance: 'openai' },
+        { type: 'text', text: 'Answer' },
+      ])
+    })
+
+    it('yields reasoning events from `reasoning` deltas (Ollama and other OpenAI-compatible servers)', async () => {
+      const ollamaReasoningChunk = (reasoning: string) => ({
+        id: 'chatcmpl-123',
+        model: 'qwen3',
+        choices: [{ index: 0, delta: { reasoning }, finish_reason: null }],
+        usage: null,
+      })
+      mockCreate.mockResolvedValue(makeChunks([
+        ollamaReasoningChunk('first thought'),
+        ollamaReasoningChunk(' then second thought'),
+        textChunk('Answer', 'stop'),
+        { id: 'chatcmpl-123', model: 'qwen3', choices: [], usage: { prompt_tokens: 8, completion_tokens: 5 } },
+      ]))
+
+      const events = await collectEvents(adapter.stream([textMsg('user', 'Hi')], chatOpts()))
+
+      expect(events.filter(e => e.type === 'reasoning')).toEqual([
         { type: 'reasoning', data: 'first thought' },
         { type: 'reasoning', data: ' then second thought' },
       ])
