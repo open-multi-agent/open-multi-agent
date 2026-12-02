@@ -958,6 +958,8 @@ export class AgentRunner implements AgentBackend {
       ...baseChatOptions,
       model: summaryModel ?? this.options.model,
       tools: undefined,
+      // A one-off request: nothing would read this prefix back from cache.
+      promptCaching: false,
     }
 
     const summaryResponse = await this.tracedChat(
@@ -1248,6 +1250,11 @@ export class AgentRunner implements AgentBackend {
       thinking: this.options.thinking,
       preserveReasoningAsText: this.options.preserveReasoningAsText,
       compressReasoningText: this.options.compressReasoningText,
+      // These two rewrite earlier history before every call, so a cached
+      // prefix is never read back and each write only costs extra.
+      ...(this.options.compressToolResults || this.options.contextStrategy?.type === 'sliding-window'
+        ? { promptCaching: false }
+        : {}),
       systemPrompt: this.options.systemPrompt,
       abortSignal: effectiveAbortSignal,
     }

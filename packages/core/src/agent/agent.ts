@@ -103,6 +103,21 @@ function addUsage(a: TokenUsage, b: TokenUsage): TokenUsage {
 // ---------------------------------------------------------------------------
 
 /**
+ * Per-turn options accepted by {@link Agent.prompt}. Orchestrator-internal
+ * resume, journal, checkpoint, and approval-ledger fields are excluded:
+ * `resumeState` would replace the persistent history with checkpoint messages.
+ */
+type PromptRunOptions = Omit<
+  Partial<RunOptions>,
+  | 'resumeState'
+  | 'journal'
+  | 'onCheckpoint'
+  | 'onApprovalRequest'
+  | 'onApprovalPrepare'
+  | 'onApprovalConsumed'
+>
+
+/**
  * High-level wrapper around {@link AgentRunner} that manages conversation
  * history, state transitions, and tool lifecycle.
  */
@@ -331,14 +346,19 @@ export class Agent {
    * resulting messages are defensively copied into persistent history for the
    * next call.
    *
+   * Per-call run options apply only to this turn. Calls on the same Agent
+   * instance should remain sequential because they share persistent history.
+   *
    * Use this for multi-turn interactions.
    */
-  // TODO(#18): accept optional RunOptions to forward trace context
-  async prompt(input: AgentPromptInput): Promise<AgentRunResult> {
+  async prompt(
+    input: AgentPromptInput,
+    runOptions?: PromptRunOptions,
+  ): Promise<AgentRunResult> {
     const { message: userMessage } = prepareAgentPromptInput(input, this.config.backend)
     this.messageHistory.push(userMessage)
 
-    const result = await this.executeRun(copyMessages(this.messageHistory))
+    const result = await this.executeRun(copyMessages(this.messageHistory), runOptions)
 
     // Persist the new messages into history so the next `prompt` sees them.
     for (const msg of copyMessages(result.messages)) {

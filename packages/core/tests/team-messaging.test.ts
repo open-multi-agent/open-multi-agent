@@ -499,6 +499,72 @@ describe('Team', () => {
       expect(received).toEqual([{ foo: 'bar' }])
     })
 
+    it('isolates synchronous listener failures and continues in registration order', () => {
+      const team = new Team(teamConfig())
+      const calls: string[] = []
+      team.on('custom:event', () => {
+        calls.push('first')
+        throw new Error('first listener failed')
+      })
+      team.on('custom:event', () => {
+        calls.push('second')
+        throw new Error('second listener failed')
+      })
+      team.on('custom:event', () => { calls.push('healthy') })
+
+      expect(() => team.emit('custom:event', 'payload')).not.toThrow()
+      expect(calls).toEqual(['first', 'second', 'healthy'])
+    })
+
+    it('does not await listeners and isolates rejected promises', async () => {
+      const team = new Team(teamConfig())
+      const calls: string[] = []
+      const unhandled = vi.fn()
+      process.on('unhandledRejection', unhandled)
+      try {
+        team.on('custom:event', async () => {
+          calls.push('async')
+          throw new Error('async listener failed')
+        })
+        team.on('custom:event', () => new Promise<void>(() => {}))
+        team.on('custom:event', () => { calls.push('healthy') })
+
+        team.emit('custom:event', 'payload')
+        expect(calls).toEqual(['async', 'healthy'])
+        await new Promise(resolve => setTimeout(resolve, 0))
+        expect(unhandled).not.toHaveBeenCalled()
+      } finally {
+        process.off('unhandledRejection', unhandled)
+      }
+    })
+
+    it.each([
+      ['message', (team: Team) => team.sendMessage('alice', 'bob', 'hello')],
+      ['broadcast', (team: Team) => team.broadcast('alice', 'hello')],
+    ] as const)('keeps %s state and later observers after a listener fails', (event, publish) => {
+      const team = new Team(teamConfig())
+      const received: unknown[] = []
+      team.on(event, () => { throw new Error(`${event} listener failed`) })
+      team.on(event, data => { received.push(data) })
+
+      expect(() => publish(team)).not.toThrow()
+      expect(received).toHaveLength(1)
+      expect(team.getMessages('bob')).toHaveLength(1)
+      expect(team.snapshotMessageBus().messages).toHaveLength(1)
+    })
+
+    it('keeps task state and later observers after a task listener fails', () => {
+      const team = new Team(teamConfig())
+      const received: unknown[] = []
+      team.on('task:ready', () => { throw new Error('task listener failed') })
+      team.on('task:ready', data => { received.push(data) })
+
+      const task = team.addTask({ title: 't1', description: 'd', status: 'pending' })
+
+      expect(received).toHaveLength(1)
+      expect(team.getTasks()).toEqual([task])
+    })
+
     it('unsubscribe works', () => {
       const team = new Team(teamConfig())
       const received: unknown[] = []
