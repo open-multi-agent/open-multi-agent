@@ -44,10 +44,8 @@ The runtime schedules dependencies, runs independent work in parallel, shares co
 
 ## Quick Start
 
-Requires Node.js 20 or newer. For production, use a currently maintained
-Node.js LTS release. Node.js 20 is upstream-EOL and retained only as a
-migration compatibility window; OMA will remove it in the next major release,
-no earlier than 2026-10-31. Scaffold and run a starter in one command:
+Requires Node.js 22 or newer. For production, use a currently maintained
+Node.js LTS release. Scaffold and run a starter in one command:
 
 ```bash
 npm create oma-app@latest my-oma

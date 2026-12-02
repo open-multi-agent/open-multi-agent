@@ -33,7 +33,7 @@
     "url": "git+https://github.com/open-multi-agent/open-multi-agent.git"
   },
   "engines": {
-    "node": ">=20.0.0"
+    "node": ">=22.0.0"
   },
   "devDependencies": {
     "tsx": "4.21.0",
