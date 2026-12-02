@@ -69,6 +69,42 @@ describe('redactSensitiveText', () => {
     })
   })
 
+  describe('private key blocks', () => {
+    const dash = '-'.repeat(5)
+    const armorBegin = (label: string) => `${dash}BEGIN ${label}${dash}`
+    const armorEnd = (label: string) => `${dash}END ${label}${dash}`
+    const keyBody = 'MIIEowIBAAKCAQEA1234567890abcdefghijklmnopqrstuvwxyzABCDEFGH'
+
+    it('redacts a well-formed block', () => {
+      const key = [armorBegin('RSA PRIVATE KEY'), keyBody, armorEnd('RSA PRIVATE KEY')].join('\n')
+      expect(redactSensitiveText(key)).toBe('[redacted]')
+    })
+
+    it('redacts a PGP-armored block', () => {
+      const key = [
+        armorBegin('PGP PRIVATE KEY BLOCK'),
+        keyBody,
+        armorEnd('PGP PRIVATE KEY BLOCK'),
+      ].join('\n')
+      expect(redactSensitiveText(key)).toBe('[redacted]')
+    })
+
+    it('redacts a block cut off before its END line', () => {
+      const cutOff = [armorBegin('OPENSSH PRIVATE KEY'), keyBody].join('\n')
+      expect(redactSensitiveText(cutOff)).toBe('[redacted]')
+    })
+
+    it('redacts a cut-off block inside a JSON-escaped string', () => {
+      const escaped = `${armorBegin('RSA PRIVATE KEY')}\\n${keyBody}\\n`
+      expect(redactSensitiveText(escaped)).toBe('[redacted]\\n')
+    })
+
+    it('keeps the text that follows a cut-off block', () => {
+      const text = [armorBegin('RSA PRIVATE KEY'), keyBody, 'bash exited with status 1'].join('\n')
+      expect(redactSensitiveText(text)).toBe('[redacted]\nbash exited with status 1')
+    })
+  })
+
   describe('idempotence', () => {
     it('does not re-process already-redacted values', () => {
       const once = redactSensitiveText('password="secret value"')

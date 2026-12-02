@@ -24,6 +24,14 @@ const TOKEN_LITERAL_PATTERNS: readonly RegExp[] = [
   /\bxox[baprs]-[A-Za-z0-9-]{10,}\b/g,
 ]
 
+// A complete key runs to its END line (the body has no code punctuation); a
+// cut-off key — shell output limits, a crashed process, a truncated log line —
+// runs to its last base64 line, so the armoring header alone must never
+// survive. Matches the `security` scaffold template's pattern so the two
+// surfaces do not drift.
+const PRIVATE_KEY_BLOCK_PATTERN =
+  /-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----(?:(?:(?!-----BEGIN)[^(){};])*?-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----|(?:(?:\s|\\[rn]|["',])*[A-Za-z0-9+/=]{20,})*)/g
+
 /**
  * Returns `pattern` with the global flag guaranteed, so a single
  * `String.replace` scrubs every match rather than just the first. Callers may
@@ -52,10 +60,7 @@ export function redactSensitiveText(
 ): string {
   if (text.length === 0) return text
 
-  let redacted = text.replace(
-    /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g,
-    REDACTED,
-  )
+  let redacted = text.replace(PRIVATE_KEY_BLOCK_PATTERN, REDACTED)
 
   redacted = redacted.replace(
     /\b(Authorization\s*:\s*)(?:Bearer\s+)?[^\n\r,;}]+/gi,
