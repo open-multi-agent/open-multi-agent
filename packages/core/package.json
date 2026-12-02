@@ -107,7 +107,8 @@
     "node": ">=22.0.0"
   },
   "dependencies": {
-    "openai": "^7.66.0"
+    "openai": "^7.66.0",
+    "undici": "^6.28.0"
   },
   "peerDependencies": {
     "@agentclientprotocol/sdk": "^1.2.0",

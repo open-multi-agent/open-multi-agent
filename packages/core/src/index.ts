@@ -289,6 +289,8 @@ export type {
   ImageToolOptions,
   ImageToolOutputInfo,
 } from './image/tool.js'
+export { MiniMaxImageAdapter } from './image/minimax.js'
+export type { MiniMaxImageAdapterOptions } from './image/minimax.js'
 export { OpenAIImageAdapter } from './image/openai.js'
 export type { OpenAIImageAdapterOptions } from './image/openai.js'
 export { BlackForestLabsImageAdapter } from './image/black-forest-labs.js'

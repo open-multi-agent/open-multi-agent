@@ -120,6 +120,16 @@ export async function runImage(options: RunImageOptions): Promise<RunImageResult
     throw new TypeError('runImage: attemptTimeoutMs must be a positive number')
   }
 
+  for (const adapter of options.chain) {
+    if (adapter.minAttemptTimeoutMs === undefined) continue
+    if (!Number.isFinite(adapter.minAttemptTimeoutMs) || adapter.minAttemptTimeoutMs <= 0) {
+      throw new TypeError('runImage: minAttemptTimeoutMs must be a positive number')
+    }
+    if (options.attemptTimeoutMs !== undefined && attemptTimeoutMs < adapter.minAttemptTimeoutMs) {
+      throw new TypeError(`runImage: ${adapter.provider} requires an attemptTimeoutMs of at least ${adapter.minAttemptTimeoutMs}`)
+    }
+  }
+
   const startedAt = Date.now()
   const attempts: ImageAttemptRecord[] = []
   let lastError: ImageModelError | undefined
@@ -138,7 +148,9 @@ export async function runImage(options: RunImageOptions): Promise<RunImageResult
   }
 
   for (const adapter of options.chain) {
-    for (let modelAttempt = 1; modelAttempt <= maxRetries + 1; modelAttempt++) {
+    const retries = adapter.supportsRetries === false ? 0 : maxRetries
+    const deadlineMs = Math.max(attemptTimeoutMs, adapter.minAttemptTimeoutMs ?? 0)
+    for (let modelAttempt = 1; modelAttempt <= retries + 1; modelAttempt++) {
       if (options.signal?.aborted) throw callerAbortReason(options.signal)
       const base = {
         attempt: attempts.length + 1,
@@ -150,7 +162,7 @@ export async function runImage(options: RunImageOptions): Promise<RunImageResult
       let failure: ImageModelError
 
       try {
-        const raw = await callWithDeadline(adapter, options, attemptTimeoutMs, maxRetryAfterMs)
+        const raw = await callWithDeadline(adapter, options, deadlineMs, maxRetryAfterMs)
         const sniffed = sniffImage(raw.data)
         if (sniffed === undefined) {
           throw new ImageModelError(
@@ -221,7 +233,7 @@ export async function runImage(options: RunImageOptions): Promise<RunImageResult
       }
 
       lastError = failure
-      if (!failure.retryable || modelAttempt > maxRetries) break
+      if (!failure.retryable || modelAttempt > retries) break
       const retryAfterMs = failure.retryAfterMs ?? 0
       if (retryAfterMs > maxRetryAfterMs) break
       const backoffMs = backoffBaseMs * 2 ** (modelAttempt - 1) * (0.5 + 0.5 * Math.random())
