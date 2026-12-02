@@ -79,12 +79,21 @@ things follow from that, and they look different at the call site:
 | `Agent.run(input)` | One user text message | Complete `readonly LLMMessage[]` | Fresh; does not read or update persistent history |
 | `Agent.stream(input)` | One user text message | Complete `readonly LLMMessage[]` | Fresh; same input semantics as `run()` |
 | `OpenMultiAgent.runAgent(config, input)` | One user text message | Complete `readonly LLMMessage[]` | Fresh one-off Agent with orchestration, tracing, progress, budgets, and evaluation |
-| `Agent.prompt(input)` | One user text message | One user turn as `readonly ContentBlock[]` | Appends that turn and the response to persistent history |
+| `Agent.prompt(input, runOptions?)` | One user text message | One user turn as `readonly ContentBlock[]` | Appends that turn and the response to persistent history |
 
 `AgentConfig.history` restores earlier persistent turns for `prompt()`. Passing a
 content-block list to `prompt()` does not replace that history and cannot insert
 assistant turns; use `run(messages)` for a caller-owned complete conversation.
 `runTeam()` goals and `runTasks()` task descriptions remain text-only.
+
+`prompt()` accepts the same per-call `Partial<RunOptions>` as `run()`, minus the
+orchestrator-internal resume, journal, checkpoint, and approval-ledger fields, so each
+turn can carry its own `abortSignal`, trace correlation (`runId`, `taskId`, and
+parent span fields), and observation callbacks while the Agent continues to own
+the conversation history. Those options apply only to that turn and are not
+stored in the history. Calls to `prompt()` on the same `Agent` must remain
+sequential: forwarding per-call options does not add locking or make shared
+persistent history safe for concurrent mutation.
 
 ## Copying and validation
 

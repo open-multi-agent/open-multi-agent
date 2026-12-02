@@ -100,6 +100,8 @@ console.log(result.agentResults.get('coordinator')?.output)
 
 `Agent.run()`、`Agent.stream()` 与 `OpenMultiAgent.runAgent()` 除了原有字符串形式，也接受完整的 `LLMMessage[]`，用于传入应用自有对话历史或图片等内容块。结构化输入会经过校验和防御性复制；Process 和 ACP backend 仍只接受字符串，遇到结构化参数会明确拒绝，不会静默丢弃历史或图片。复制、hook 与外部 backend 的完整语义见[结构化 Agent 输入](https://github.com/open-multi-agent/open-multi-agent/blob/main/docs/structured-input.md)，可运行示例见 [`basics/structured-input`](examples/basics/structured-input.ts)。
 
+需要由框架管理多轮历史时，`Agent.prompt(input, runOptions?)` 可以为每个顺序执行的轮次单独传入取消信号和追踪上下文，同时保留轮次之间的对话。同一个 `Agent` 上的 `prompt()` 不应并发执行，详见 [`Agent.prompt()` 边界](https://github.com/open-multi-agent/open-multi-agent/blob/main/docs/structured-input.md#api-boundaries)。
+
 ### 执行路由
 
 `runTeam()` 默认使用确定性路由，不产生额外模型调用。设置 `executionRouting: { strategy: 'hybrid' }` 后，Team 决策仍由确定性 Router 保留，只有 Single 候选会交给一次无工具调用的 `TaskProfiler`，结果通过 `routingDecision` 与 `semanticRoutingAssessment` 暴露。Profiler 会依次回退到 Coordinator adapter 和 Orchestrator 默认 Provider，因此即使每个 worker 都有独立 adapter 也可能产生默认 Provider 调用。该 Provider 边界与完整的优先级规则见[执行路由](https://github.com/open-multi-agent/open-multi-agent/blob/main/docs/execution-routing.md)；[模型路由](https://github.com/open-multi-agent/open-multi-agent/blob/main/docs/model-routing.md)负责选择该拓扑内使用的模型。

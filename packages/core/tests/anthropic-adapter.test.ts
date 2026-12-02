@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { textMsg, toolUseMsg, toolResultMsg, imageMsg, chatOpts, toolDef, collectEvents } from './helpers/llm-fixtures.js'
-import type { LLMMessage, LLMResponse, ReasoningBlock, StreamEvent, ToolUseBlock } from '../src/types.js'
+import type { LLMChatOptions, LLMMessage, LLMResponse, ReasoningBlock, StreamEvent, ToolUseBlock } from '../src/types.js'
 import { UnsupportedContentBlockError, UnsupportedToolResultContentError, isRetryableError } from '../src/errors.js'
 
 // ---------------------------------------------------------------------------
@@ -69,6 +69,46 @@ describe('AnthropicAdapter', () => {
     await expect(init.fetch!('https://other.example/v1')).rejects.toMatchObject({
       code: 'EGRESS_POLICY_DENIED',
       origin: 'https://other.example',
+    })
+  })
+
+  describe.each(['chat', 'stream'] as const)('%s prompt caching', (method) => {
+    async function send(overrides: Partial<LLMChatOptions>) {
+      mockCreate.mockResolvedValue(makeAnthropicResponse())
+      mockStream.mockReturnValue(makeStreamMock([], makeAnthropicResponse()))
+      const options = chatOpts({ model: 'claude-sonnet-4-6', ...overrides })
+      if (method === 'chat') {
+        await adapter.chat([textMsg('user', 'Hi')], options)
+        return mockCreate.mock.calls[0][0]
+      }
+      await collectEvents(adapter.stream([textMsg('user', 'Hi')], options))
+      return mockStream.mock.calls[0][0]
+    }
+
+    it('caches Claude requests by default', async () => {
+      expect((await send({})).cache_control).toEqual({ type: 'ephemeral' })
+    })
+
+    it.each([
+      ['a non-Claude model', { model: 'MiniMax-M2' }],
+      ['promptCaching: false', { promptCaching: false }],
+      ['extraBody cache_control: null', { extraBody: { cache_control: null, foo: 1 } }],
+      ['extraBody cache_control: undefined', { extraBody: { cache_control: undefined } }],
+    ] as const)('omits cache_control for %s', async (_name, overrides) => {
+      const request = await send(overrides)
+      expect(request).not.toHaveProperty('cache_control')
+    })
+
+    it('keeps other extraBody fields when cache_control is null', async () => {
+      expect(await send({ extraBody: { cache_control: null, foo: 1 } })).toMatchObject({ foo: 1 })
+    })
+
+    it.each([
+      ['promptCaching: false', { promptCaching: false }],
+      ['a non-Claude model', { model: 'MiniMax-M2' }],
+    ] as const)('lets extraBody turn caching back on over %s', async (_name, overrides) => {
+      const cacheControl = { type: 'ephemeral', ttl: '1h' }
+      expect((await send({ ...overrides, extraBody: { cache_control: cacheControl } })).cache_control).toEqual(cacheControl)
     })
   })
 
@@ -289,6 +329,22 @@ describe('AnthropicAdapter', () => {
       )
 
       expect(mockCreate.mock.calls[0][0].system).toBe('You are helpful.')
+    })
+
+    it('enables automatic prompt caching and counts cached tokens as input', async () => {
+      mockCreate.mockResolvedValue(makeAnthropicResponse({
+        usage: {
+          input_tokens: 10,
+          output_tokens: 5,
+          cache_creation_input_tokens: 200,
+          cache_read_input_tokens: 1000,
+        },
+      }))
+
+      const response = await adapter.chat([textMsg('user', 'Hi')], chatOpts({ model: 'claude-sonnet-4-6' }))
+
+      expect(mockCreate.mock.calls[0][0].cache_control).toEqual({ type: 'ephemeral' })
+      expect(response.usage).toEqual({ input_tokens: 1210, output_tokens: 5 })
     })
 
     it('converts tools to Anthropic format', async () => {

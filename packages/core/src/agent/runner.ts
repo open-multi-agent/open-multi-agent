@@ -740,7 +740,8 @@ export class AgentRunner implements AgentBackend {
     }
     const timeoutSignal = AbortSignal.timeout(timeoutMs)
     const base = options.abortSignal
-    const abortSignal = base ? mergeAbortSignals(base, timeoutSignal) : timeoutSignal
+    const merged = base ? mergeAbortSignals(base, timeoutSignal) : undefined
+    const abortSignal = merged?.signal ?? timeoutSignal
     try {
       return await this.adapter.chat(messages, { ...options, abortSignal })
     } catch (err) {
@@ -750,6 +751,10 @@ export class AgentRunner implements AgentBackend {
         throw new LLMCallTimeoutError(timeoutMs, this.options.agentName)
       }
       throw err
+    } finally {
+      // The merge is per call: leaving its listeners on the run-level signal
+      // would accumulate one per turn for the whole agentic loop.
+      merged?.dispose()
     }
   }
 
@@ -953,6 +958,8 @@ export class AgentRunner implements AgentBackend {
       ...baseChatOptions,
       model: summaryModel ?? this.options.model,
       tools: undefined,
+      // A one-off request: nothing would read this prefix back from cache.
+      promptCaching: false,
     }
 
     const summaryResponse = await this.tracedChat(
@@ -1243,6 +1250,11 @@ export class AgentRunner implements AgentBackend {
       thinking: this.options.thinking,
       preserveReasoningAsText: this.options.preserveReasoningAsText,
       compressReasoningText: this.options.compressReasoningText,
+      // These two rewrite earlier history before every call, so a cached
+      // prefix is never read back and each write only costs extra.
+      ...(this.options.compressToolResults || this.options.contextStrategy?.type === 'sliding-window'
+        ? { promptCaching: false }
+        : {}),
       systemPrompt: this.options.systemPrompt,
       abortSignal: effectiveAbortSignal,
     }

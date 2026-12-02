@@ -395,6 +395,16 @@ function mapAnthropicStopReason(reason: string | null | undefined): string {
   return reason ?? 'end_turn'
 }
 
+/**
+ * Anthropic reports cached prompt tokens separately from `input_tokens`.
+ * Add them back so `input_tokens` stays the total prompt size.
+ */
+function totalInputTokens(usage: Anthropic.Messages.Usage): number {
+  return usage.input_tokens
+    + (usage.cache_creation_input_tokens ?? 0)
+    + (usage.cache_read_input_tokens ?? 0)
+}
+
 // ---------------------------------------------------------------------------
 // Adapter implementation
 // ---------------------------------------------------------------------------
@@ -405,6 +415,31 @@ function mapAnthropicStopReason(reason: string | null | undefined): string {
  * Thread-safe — a single instance may be shared across concurrent agent runs.
  * The underlying SDK client is stateless across requests.
  */
+/**
+ * Automatic prompt caching plus `extraBody`, in request order.
+ *
+ * The top-level `cache_control` breakpoint follows the end of the
+ * conversation, so each agent turn reads the shared prefix (tools, system
+ * prompt, history) from cache. It is only sent by default when it can pay
+ * off: for `claude-` models (an Anthropic-compatible `baseURL` serving another
+ * model may reject the field) and when the caller has not signalled through
+ * `promptCaching: false` that the history is rewritten every turn, in which
+ * case each request would pay the cache-write premium without a later read.
+ *
+ * An explicit `extraBody.cache_control` always wins; `null` (or `undefined`)
+ * omits the field, so configuration written as JSON can turn caching off.
+ */
+function requestExtras(options: LLMChatOptions): Record<string, unknown> {
+  const { cache_control: explicit, ...rest } = options.extraBody ?? {}
+  const hasExplicit = options.extraBody !== undefined && Object.hasOwn(options.extraBody, 'cache_control')
+  const cacheControl = hasExplicit
+    ? explicit ?? undefined
+    : options.promptCaching !== false && options.model.startsWith('claude-')
+      ? { type: 'ephemeral' }
+      : undefined
+  return cacheControl === undefined ? rest : { cache_control: cacheControl, ...rest }
+}
+
 export class AnthropicAdapter implements LLMAdapter {
   readonly name = 'anthropic'
 
@@ -451,7 +486,7 @@ export class AnthropicAdapter implements LLMAdapter {
           top_p: options.topP,
           top_k: options.topK,
         } : {}),
-        ...options.extraBody,
+        ...requestExtras(options),
         model: options.model,
         messages: anthropicMessages,
         system: options.systemPrompt,
@@ -472,7 +507,7 @@ export class AnthropicAdapter implements LLMAdapter {
       model: response.model,
       stop_reason: mapAnthropicStopReason(response.stop_reason),
       usage: {
-        input_tokens: response.usage.input_tokens,
+        input_tokens: totalInputTokens(response.usage),
         output_tokens: response.usage.output_tokens,
       },
     }
@@ -512,7 +547,7 @@ export class AnthropicAdapter implements LLMAdapter {
           top_p: options.topP,
           top_k: options.topK,
         } : {}),
-        ...options.extraBody,
+        ...requestExtras(options),
         model: options.model,
         messages: anthropicMessages,
         system: options.systemPrompt,
@@ -619,7 +654,7 @@ export class AnthropicAdapter implements LLMAdapter {
         model: finalMessage.model,
         stop_reason: mapAnthropicStopReason(finalMessage.stop_reason),
         usage: {
-          input_tokens: finalMessage.usage.input_tokens,
+          input_tokens: totalInputTokens(finalMessage.usage),
           output_tokens: finalMessage.usage.output_tokens,
         },
       }
