@@ -78,6 +78,7 @@ No bundled shortcut is needed when a server speaks OpenAI Chat Completions. Use 
 | vLLM (local) | `provider: 'openai'` + `baseURL` | none | server-loaded | |
 | LM Studio (local) | `provider: 'openai'` + `baseURL` | none | server-loaded | |
 | llama.cpp server (local) | `provider: 'openai'` + `baseURL` | none | server-loaded | |
+| Rapid-MLX (local, Apple Silicon) | `provider: 'openai'` + `baseURL: 'http://localhost:8000/v1'` + placeholder `apiKey` | none | server-loaded, e.g. `qwen3.5-4b-4bit` | Start with `rapid-mlx serve qwen3.5-4b-4bit --port 8000`. See [Rapid-MLX](https://github.com/raullenchai/Rapid-MLX). |
 | OpenRouter | `provider: 'openai'` + `baseURL: 'https://openrouter.ai/api/v1'` + `apiKey` | `OPENROUTER_API_KEY` | `openai/gpt-4o-mini` | |
 | Groq | `provider: 'openai'` + `baseURL: 'https://api.groq.com/openai/v1'` | `GROQ_API_KEY` | `llama-3.3-70b-versatile` | |
 | Mistral | `provider: 'openai'` + `baseURL: 'https://api.mistral.ai/v1'` | `MISTRAL_API_KEY` | `mistral-large-latest` | See [`providers/mistral`](../packages/core/examples/providers/mistral.ts). |
