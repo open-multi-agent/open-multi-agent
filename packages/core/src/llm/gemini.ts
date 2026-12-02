@@ -586,6 +586,11 @@ export class GeminiAdapter implements LLMAdapter {
         }
       }
 
+      // A blocked prompt carries no candidate, so it has no finishReason.
+      if (lastFinishReason === undefined && !promptBlocked && !options.abortSignal?.aborted) {
+        throw new Error('Gemini stream ended without a finishReason; the response is incomplete.')
+      }
+
       // Determine stop_reason from the accumulated response.
       const hasToolUse = accumulatedContent.some((b) => b.type === 'tool_use')
       let stop_reason: LLMResponse['stop_reason'] = 'end_turn'

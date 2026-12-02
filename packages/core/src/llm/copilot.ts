@@ -396,6 +396,7 @@ export class CopilotAdapter implements LLMAdapter {
     let completionId = ''
     let completionModel = ''
     let finalFinishReason: string = 'stop'
+    let sawFinishReason = false
     let inputTokens = 0
     let outputTokens = 0
     const toolCallBuffers = new Map<
@@ -458,7 +459,13 @@ export class CopilotAdapter implements LLMAdapter {
 
         if (choice.finish_reason !== null && choice.finish_reason !== undefined) {
           finalFinishReason = choice.finish_reason
+          sawFinishReason = true
         }
+      }
+
+      // An aborted SDK stream also ends quietly; only an unaborted one is cut off.
+      if (!sawFinishReason && !options.abortSignal?.aborted) {
+        throw new Error('Copilot stream ended without a finish_reason; the response is incomplete.')
       }
 
       const finalToolUseBlocks: ToolUseBlock[] = []
