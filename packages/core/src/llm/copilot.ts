@@ -52,6 +52,7 @@ import {
   createToolCallSlotResolver,
 } from './openai-common.js'
 import { assertValidMessages } from './validate.js'
+import { incompleteStreamError } from '../errors.js'
 import { assertEgressAllowed, createEgressFetch, normalizeEgressPolicy } from './egress.js'
 
 // ---------------------------------------------------------------------------
@@ -396,6 +397,7 @@ export class CopilotAdapter implements LLMAdapter {
     let completionId = ''
     let completionModel = ''
     let finalFinishReason: string = 'stop'
+    let sawFinishReason = false
     let inputTokens = 0
     let outputTokens = 0
     const toolCallBuffers = new Map<
@@ -458,7 +460,16 @@ export class CopilotAdapter implements LLMAdapter {
 
         if (choice.finish_reason !== null && choice.finish_reason !== undefined) {
           finalFinishReason = choice.finish_reason
+          sawFinishReason = true
         }
+      }
+
+      // A dropped connection and an aborted call both end the SDK stream quietly.
+      if (!sawFinishReason) {
+        throw incompleteStreamError(
+          'Copilot stream ended without a finish_reason; the response is incomplete.',
+          options.abortSignal,
+        )
       }
 
       const finalToolUseBlocks: ToolUseBlock[] = []

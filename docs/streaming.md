@@ -186,6 +186,15 @@ Every implementation ends with exactly one `done` carrying a complete
 tool arguments arrive in fragments, `tool_use` is always emitted after that
 call's arguments are complete, never as a partial block.
 
+The OpenAI, OpenAI-compatible, Azure OpenAI, Copilot, Gemini, and Bedrock
+adapters end in `error` rather than `done` when the stream stops before the
+provider's terminal signal (`finish_reason`, `finishReason`, or `messageStop`),
+so a dropped connection is never reported as a complete answer and a
+half-received tool call is never emitted. If the caller's `abortSignal` fired,
+the `error` carries that signal's reason; otherwise it is an error whose
+message says the response is incomplete. An OpenAI-compatible server that never
+sends `finish_reason` therefore fails on `stream()`.
+
 Adapters that extend `OpenAIAdapter` inherit its `stream()` unchanged, so a new
 OpenAI-compatible provider gets streaming without writing any. A from-scratch
 adapter must implement both `chat()` and `stream()`. See

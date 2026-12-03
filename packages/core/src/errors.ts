@@ -374,6 +374,23 @@ export function isCancellationError(error: unknown): boolean {
 }
 
 /**
+ * The error for a provider stream that ended before its terminal signal.
+ *
+ * Provider SDKs end an aborted stream quietly, the same way a dropped
+ * connection ends, so neither may be reported as a completed response. An
+ * aborted call surfaces the caller's own abort reason (so a timeout stays a
+ * `TimeoutError`); anything else is a truncated response described by
+ * `message`.
+ */
+export function incompleteStreamError(message: string, signal: AbortSignal | undefined): Error {
+  if (!signal?.aborted) return new Error(message)
+  if (signal.reason instanceof Error) return signal.reason
+  const error = new Error('The stream was aborted before the response completed.')
+  error.name = 'AbortError'
+  return error
+}
+
+/**
  * Classify an error as retryable (transient — another attempt might succeed)
  * or terminal (a retry cannot help).
  *
