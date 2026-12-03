@@ -77,7 +77,7 @@ describe.each(cases)('%s stream cut off before its terminal signal', (_name, mak
     expect((events[1]!.data as Error).message).toContain('response is incomplete')
   })
 
-  it('still finishes with done when the caller aborted', async () => {
+  it('emits the abort reason instead of a done event when the caller aborted', async () => {
     arrange()
     const controller = new AbortController()
     controller.abort()
@@ -85,28 +85,88 @@ describe.each(cases)('%s stream cut off before its terminal signal', (_name, mak
       makeAdapter().stream([textMsg('user', 'Hi')], chatOpts({ abortSignal: controller.signal })),
     )
 
-    expect(events.map(e => e.type)).toEqual(['text', 'done'])
+    expect(events.map(e => e.type)).toEqual(['text', 'error'])
+    expect(events[1]!.data).toBe(controller.signal.reason)
+    expect((events[1]!.data as Error).name).toBe('AbortError')
+  })
+
+  it('keeps a timeout distinguishable from a cancellation', async () => {
+    arrange()
+    const controller = new AbortController()
+    controller.abort(new DOMException('The operation timed out.', 'TimeoutError'))
+    const events = await collectEvents(
+      makeAdapter().stream([textMsg('user', 'Hi')], chatOpts({ abortSignal: controller.signal })),
+    )
+
+    expect(events.map(e => e.type)).toEqual(['text', 'error'])
+    expect((events[1]!.data as Error).name).toBe('TimeoutError')
+  })
+
+  it('reports an AbortError when the abort reason is not an Error', async () => {
+    arrange()
+    const controller = new AbortController()
+    controller.abort('stop')
+    const events = await collectEvents(
+      makeAdapter().stream([textMsg('user', 'Hi')], chatOpts({ abortSignal: controller.signal })),
+    )
+
+    expect(events.map(e => e.type)).toEqual(['text', 'error'])
+    expect(events[1]!.data).toBeInstanceOf(Error)
+    expect((events[1]!.data as Error).name).toBe('AbortError')
   })
 })
 
 describe.each(cases.filter(([name]) => ['openai', 'azure-openai', 'copilot'].includes(name)))(
   '%s stream cut off mid tool call',
   (_name, makeAdapter) => {
+    const partialToolCall = {
+      id: 'chatcmpl-1',
+      model: 'm',
+      choices: [{
+        index: 0,
+        delta: { tool_calls: [{ index: 0, id: 'call_1', function: { name: 'search', arguments: '{"q":' } }] },
+        finish_reason: null,
+      }],
+    }
+
     it('errors without emitting a tool_use event for the buffered call', async () => {
-      openaiCreate.mockResolvedValue(chunks({
-        id: 'chatcmpl-1',
-        model: 'm',
-        choices: [{
-          index: 0,
-          delta: { tool_calls: [{ index: 0, id: 'call_1', function: { name: 'search', arguments: '{"q":' } }] },
-          finish_reason: null,
-        }],
-      }))
+      openaiCreate.mockResolvedValue(chunks(partialToolCall))
       const events = await collectEvents(makeAdapter().stream([textMsg('user', 'Hi')], chatOpts()))
 
       expect(events.map(e => e.type)).not.toContain('tool_use')
       expect(events.map(e => e.type)).toEqual(['error'])
       expect((events[0]!.data as Error).message).toContain('response is incomplete')
+    })
+
+    it('does not repair and emit the buffered call when the caller aborted', async () => {
+      openaiCreate.mockResolvedValue(chunks(partialToolCall))
+      const controller = new AbortController()
+      controller.abort()
+      const events = await collectEvents(
+        makeAdapter().stream([textMsg('user', 'Hi')], chatOpts({ abortSignal: controller.signal })),
+      )
+
+      expect(events.map(e => e.type)).toEqual(['error'])
+      expect(events[0]!.data).toBe(controller.signal.reason)
+    })
+  },
+)
+
+describe.each(cases.filter(([name]) => ['openai', 'azure-openai', 'copilot'].includes(name)))(
+  '%s stream aborted after its terminal signal',
+  (_name, makeAdapter) => {
+    it('still finishes with done', async () => {
+      openaiCreate.mockResolvedValue(chunks(
+        openaiPartial,
+        { id: 'chatcmpl-1', model: 'm', choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] },
+      ))
+      const controller = new AbortController()
+      controller.abort()
+      const events = await collectEvents(
+        makeAdapter().stream([textMsg('user', 'Hi')], chatOpts({ abortSignal: controller.signal })),
+      )
+
+      expect(events.map(e => e.type)).toEqual(['text', 'done'])
     })
   },
 )

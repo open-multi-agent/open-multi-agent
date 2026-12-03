@@ -62,7 +62,7 @@ import {
 } from './reasoning-fallback.js'
 import { acceptsSamplingParams } from './anthropic-models.js'
 import { assertValidMessages } from './validate.js'
-import { UnsupportedContentBlockError, UnsupportedToolResultContentError } from '../errors.js'
+import { incompleteStreamError, UnsupportedContentBlockError, UnsupportedToolResultContentError } from '../errors.js'
 import { toolResultContentParts } from '../tool/result.js'
 
 // ---------------------------------------------------------------------------
@@ -568,8 +568,11 @@ export class BedrockAdapter implements LLMAdapter {
         }
       }
 
-      if (!sawMessageStop && !options.abortSignal?.aborted) {
-        throw new Error('Bedrock stream ended without a messageStop event; the response is incomplete.')
+      if (!sawMessageStop) {
+        throw incompleteStreamError(
+          'Bedrock stream ended without a messageStop event; the response is incomplete.',
+          options.abortSignal,
+        )
       }
 
       // Safety net: if Bedrock ever omits a contentBlockStop for a reasoning

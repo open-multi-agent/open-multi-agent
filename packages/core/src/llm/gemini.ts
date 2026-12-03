@@ -56,7 +56,7 @@ import {
   resolveReasoningOutboundMaxChars,
   type ReasoningOutboundOptions,
 } from './reasoning-fallback.js'
-import { UnsupportedContentBlockError } from '../errors.js'
+import { incompleteStreamError, UnsupportedContentBlockError } from '../errors.js'
 import { assertValidMessages } from './validate.js'
 import { toolResultContentParts, toolResultText } from '../tool/result.js'
 
@@ -587,8 +587,11 @@ export class GeminiAdapter implements LLMAdapter {
       }
 
       // A blocked prompt carries no candidate, so it has no finishReason.
-      if (lastFinishReason === undefined && !promptBlocked && !options.abortSignal?.aborted) {
-        throw new Error('Gemini stream ended without a finishReason; the response is incomplete.')
+      if (lastFinishReason === undefined && !promptBlocked) {
+        throw incompleteStreamError(
+          'Gemini stream ended without a finishReason; the response is incomplete.',
+          options.abortSignal,
+        )
       }
 
       // Determine stop_reason from the accumulated response.
