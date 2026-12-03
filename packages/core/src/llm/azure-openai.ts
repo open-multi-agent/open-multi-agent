@@ -66,6 +66,7 @@ import {
   createToolCallSlotResolver,
 } from './openai-common.js'
 import { assertValidMessages } from './validate.js'
+import { incompleteStreamError } from '../errors.js'
 import { extractToolCallsFromText } from '../tool/text-tool-extractor.js'
 import { createEgressFetch } from './egress.js'
 
@@ -225,6 +226,7 @@ export class AzureOpenAIAdapter implements LLMAdapter {
     let completionId = ''
     let completionModel = ''
     let finalFinishReason: string = 'stop'
+    let sawFinishReason = false
     let inputTokens = 0
     let outputTokens = 0
 
@@ -295,7 +297,16 @@ export class AzureOpenAIAdapter implements LLMAdapter {
 
         if (choice.finish_reason !== null && choice.finish_reason !== undefined) {
           finalFinishReason = choice.finish_reason
+          sawFinishReason = true
         }
+      }
+
+      // A dropped connection and an aborted call both end the SDK stream quietly.
+      if (!sawFinishReason) {
+        throw incompleteStreamError(
+          'Azure OpenAI stream ended without a finish_reason; the response is incomplete.',
+          options.abortSignal,
+        )
       }
 
       // Emit accumulated tool_use events after the stream ends.

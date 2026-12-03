@@ -62,7 +62,7 @@ import {
 } from './reasoning-fallback.js'
 import { acceptsSamplingParams } from './anthropic-models.js'
 import { assertValidMessages } from './validate.js'
-import { UnsupportedContentBlockError, UnsupportedToolResultContentError } from '../errors.js'
+import { incompleteStreamError, UnsupportedContentBlockError, UnsupportedToolResultContentError } from '../errors.js'
 import { toolResultContentParts } from '../tool/result.js'
 
 // ---------------------------------------------------------------------------
@@ -469,6 +469,7 @@ export class BedrockAdapter implements LLMAdapter {
     // Accumulated content blocks for the done event.
     const accumulatedContent: ContentBlock[] = []
     let stopReason = 'end_turn'
+    let sawMessageStop = false
     let inputTokens = 0
     let outputTokens = 0
     const requestId = ''
@@ -558,12 +559,20 @@ export class BedrockAdapter implements LLMAdapter {
 
         if (event.messageStop) {
           stopReason = mapBedrockStopReason(event.messageStop.stopReason)
+          sawMessageStop = true
         }
 
         if (event.metadata?.usage) {
           inputTokens = event.metadata.usage.inputTokens ?? 0
           outputTokens = event.metadata.usage.outputTokens ?? 0
         }
+      }
+
+      if (!sawMessageStop) {
+        throw incompleteStreamError(
+          'Bedrock stream ended without a messageStop event; the response is incomplete.',
+          options.abortSignal,
+        )
       }
 
       // Safety net: if Bedrock ever omits a contentBlockStop for a reasoning

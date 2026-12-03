@@ -477,6 +477,7 @@ describe('CopilotAdapter', () => {
       mockCreate.mockResolvedValue(makeChunks([
         fragment({ id: 'call_1', function: { name: 'search', arguments: '{"q":' } }),
         fragment({ function: { arguments: '"test"}' } }),
+        { id: 'chatcmpl-123', model: 'gpt-4o', choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }], usage: null },
       ]))
 
       const events = await collectEvents(adapter.stream([textMsg('user', 'Hi')], chatOpts()))

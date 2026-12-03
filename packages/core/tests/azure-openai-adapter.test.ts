@@ -444,6 +444,7 @@ describe('AzureOpenAIAdapter', () => {
     createCompletionMock.mockResolvedValue(makeChunks([
       fragment({ id: 'call_1', function: { name: 'search', arguments: '{"q":' } }),
       fragment({ function: { arguments: '"test"}' } }),
+      { id: 'chatcmpl-123', model: 'gpt-4o', choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }], usage: null },
     ]))
     const adapter = new AzureOpenAIAdapter('k', 'https://test.openai.azure.com')
 
