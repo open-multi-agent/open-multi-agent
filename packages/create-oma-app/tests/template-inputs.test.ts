@@ -99,6 +99,18 @@ describe('security input helpers', () => {
     expect(redactSecrets(`${cutOff}\n\nafter()`)).toBe('[REDACTED private-key]\n\nafter()')
   })
 
+  it('redacts a private key body that follows armor header lines', () => {
+    const body = ['MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7', 'ifJWBIbnIhPYYLgEqu63vOzafsyXNsf3qq9XEf0oF0UrQbI8aiO4']
+    const encrypted = ['-----BEGIN RSA PRIVATE KEY-----', 'Proc-Type: 4,ENCRYPTED', 'DEK-Info: AES-128-CBC,0123456789ABCDEF0123456789ABCDEF', '', ...body].join('\n')
+    expect(redactSecrets(`${encrypted}\n\nafter()`)).toBe('[REDACTED private-key]\n\nafter()')
+
+    const pgpCutOff = ['-----BEGIN PGP PRIVATE KEY BLOCK-----', 'Version: GnuPG v2', '', ...body].join('\n')
+    expect(redactSecrets(`${pgpCutOff}\n\nafter()`)).toBe('[REDACTED private-key]\n\nafter()')
+
+    const pgp = ['-----BEGIN PGP PRIVATE KEY BLOCK-----', 'Version: GnuPG v1.4.11 (GNU/Linux)', '', ...body, '=AbCd', '-----END PGP PRIVATE KEY BLOCK-----'].join('\n')
+    expect(redactSecrets(`before()\n${pgp}\nafter()`)).toBe('before()\n[REDACTED private-key]\nafter()')
+  })
+
   it('keeps code between two PEM markers', () => {
     const text = "if (!pem.startsWith('-----BEGIN PRIVATE KEY-----')) throw new Error('bad key')\nreturn pem.endsWith('-----END PRIVATE KEY-----')"
     expect(redactSecrets(text)).toContain("throw new Error('bad key')")

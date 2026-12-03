@@ -142,7 +142,8 @@ persisted or exported:
 - `RedactingStore` values, and `JsonlRunJournal` events when `redact` is set
 
 Its built-in patterns are credential-shaped: key/secret/token/password-style
-field names, `Authorization` and `Bearer` headers, PEM private key blocks, and
+field names, `Authorization` and `Bearer` headers, PEM private key blocks
+(including PGP-armored blocks and ones cut off before their END line), and
 literal token formats such as `sk-`, `ghp_`, `AKIA`, and `xox`-prefixed keys.
 
 **PII is not covered by default.** Emails, national IDs, account numbers, and
