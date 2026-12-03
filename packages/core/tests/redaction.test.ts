@@ -103,6 +103,45 @@ describe('redactSensitiveText', () => {
       const text = [armorBegin('RSA PRIVATE KEY'), keyBody, 'bash exited with status 1'].join('\n')
       expect(redactSensitiveText(text)).toBe('[redacted]\nbash exited with status 1')
     })
+
+    it('redacts a cut-off encrypted PEM block past its armor headers', () => {
+      const cutOff = [
+        armorBegin('RSA PRIVATE KEY'),
+        'Proc-Type: 4,ENCRYPTED',
+        'DEK-Info: AES-128-CBC,0123456789ABCDEF0123456789ABCDEF',
+        '',
+        keyBody,
+        'bash exited with status 1',
+      ].join('\n')
+      expect(redactSensitiveText(cutOff)).toBe('[redacted]\nbash exited with status 1')
+    })
+
+    it('redacts a cut-off PGP block past its armor headers', () => {
+      const cutOff = [armorBegin('PGP PRIVATE KEY BLOCK'), 'Version: GnuPG v2', '', keyBody].join('\r\n')
+      expect(redactSensitiveText(cutOff)).toBe('[redacted]')
+    })
+
+    it('redacts a cut-off block with armor headers inside a JSON-escaped string', () => {
+      const escaped = `${armorBegin('PGP PRIVATE KEY BLOCK')}\\nComment: exported (backup)\\n\\n${keyBody}\\n`
+      expect(redactSensitiveText(escaped)).toBe('[redacted]\\n')
+    })
+
+    it('redacts a complete block whose armor header holds code punctuation', () => {
+      const key = [
+        armorBegin('PGP PRIVATE KEY BLOCK'),
+        'Version: GnuPG v1.4.11 (GNU/Linux)',
+        '',
+        keyBody,
+        '=AbCd',
+        armorEnd('PGP PRIVATE KEY BLOCK'),
+      ].join('\n')
+      expect(redactSensitiveText(`before\n${key}\nafter`)).toBe('before\n[redacted]\nafter')
+    })
+
+    it('keeps log lines that follow a bare BEGIN line', () => {
+      const text = [armorBegin('RSA PRIVATE KEY'), 'Error: key file is truncated', 'INFO: done'].join('\n')
+      expect(redactSensitiveText(text)).toBe('[redacted]\nError: key file is truncated\nINFO: done')
+    })
   })
 
   describe('idempotence', () => {

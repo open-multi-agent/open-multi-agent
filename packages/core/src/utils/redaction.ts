@@ -27,10 +27,13 @@ const TOKEN_LITERAL_PATTERNS: readonly RegExp[] = [
 // A complete key runs to its END line (the body has no code punctuation); a
 // cut-off key — shell output limits, a crashed process, a truncated log line —
 // runs to its last base64 line, so the armoring header alone must never
-// survive. Matches the `security` scaffold template's pattern so the two
-// surfaces do not drift.
+// survive. The armor header lines of an encrypted PEM or a PGP block
+// (`Proc-Type:`, `Version:`, ...) sit between the BEGIN line and the body and
+// may hold code punctuation, so they are consumed first for both shapes.
+// Matches the `security` scaffold template's pattern so the two surfaces do
+// not drift.
 const PRIVATE_KEY_BLOCK_PATTERN =
-  /-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----(?:(?:(?!-----BEGIN)[^(){};])*?-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----|(?:(?:\s|\\[rn]|["',])*[A-Za-z0-9+/=]{20,})*)/g
+  /-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----(?:(?:\s|\\[rn]|["',])*(?:Proc-Type|DEK-Info|Version|Comment|MessageID|Hash|Charset):[^\r\n\\]*)*(?:(?:(?!-----BEGIN)[^(){};])*?-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----|(?:(?:\s|\\[rn]|["',])*[A-Za-z0-9+/=]{20,})*)/g
 
 /**
  * Returns `pattern` with the global flag guaranteed, so a single

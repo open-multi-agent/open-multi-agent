@@ -9,7 +9,8 @@ const EXCLUDED = new Set(['.git', 'node_modules', 'dist', 'build', '.next', 'cov
 const TEXT_EXTENSIONS = new Set(['.js', '.jsx', '.ts', '.tsx', '.mjs', '.cjs', '.json', '.yaml', '.yml', '.toml', '.env', '.md', '.py', '.go', '.rs', '.java', '.rb', '.php', '.sh'])
 
 // A complete key runs to its END line (the body has no code punctuation); a cut-off key runs to its last base64 line.
-const PRIVATE_KEY = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----(?:(?:(?!-----BEGIN)[^(){};])*?-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----|(?:(?:\s|\\[rn]|["',])*[A-Za-z0-9+/=]{20,})*)/g
+// Armor header lines (`Proc-Type:`, `Version:`, ...) come before the body and are consumed first for both shapes.
+const PRIVATE_KEY = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----(?:(?:\s|\\[rn]|["',])*(?:Proc-Type|DEK-Info|Version|Comment|MessageID|Hash|Charset):[^\r\n\\]*)*(?:(?:(?!-----BEGIN)[^(){};])*?-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----|(?:(?:\s|\\[rn]|["',])*[A-Za-z0-9+/=]{20,})*)/g
 
 // An unquoted value that reads a secret from somewhere else is code, not a hardcoded secret:
 // a member access on a well-known config or environment root, or an identifier chain that is called or indexed.
