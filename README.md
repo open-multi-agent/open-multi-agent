@@ -38,10 +38,8 @@ No telemetry. No hosted control plane. Your keys, your models — cloud, local (
 
 ## Get started
 
-Requires Node.js 20 or newer. For production, use a currently maintained
-Node.js LTS release. Node.js 20 is upstream-EOL and retained only as a
-migration compatibility window; OMA will remove it in the next major release,
-no earlier than 2026-10-31.
+Requires Node.js 22 or newer. For production, use a currently maintained
+Node.js LTS release.
 
 Scaffold a PR review agent, security analysis agent, or teaching DAG:
 
@@ -56,6 +54,8 @@ Or add OMA to an existing backend:
 ```bash
 npm install @open-multi-agent/core
 ```
+
+For Claude through `provider: 'anthropic'`, also run `npm install @anthropic-ai/sdk`.
 
 ```typescript
 import { OpenMultiAgent } from '@open-multi-agent/core'

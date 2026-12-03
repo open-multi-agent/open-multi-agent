@@ -44,7 +44,7 @@
 
 ## 快速开始
 
-要求 Node.js 20 或更高版本。生产环境请使用仍处于维护期的 Node.js LTS 版本。Node.js 20 上游已停止维护，OMA 仅将其保留为迁移过渡窗口，会在下一个 major 版本移除，最早不早于 2026-10-31。
+要求 Node.js 22 或更高版本。生产环境请使用仍处于维护期的 Node.js LTS 版本。
 一条命令初始化并运行 starter：
 
 ```bash
@@ -58,6 +58,8 @@ npm create oma-app@latest my-oma
 ```bash
 npm install @open-multi-agent/core
 ```
+
+如需通过 `provider: 'anthropic'` 使用 Claude，还需执行 `npm install @anthropic-ai/sdk`。
 
 ```typescript
 import { OpenMultiAgent, type AgentConfig } from '@open-multi-agent/core'
@@ -189,12 +191,12 @@ Coordinator -> 任务 DAG -> Scheduler -> AgentPool
 
 | 接入方式 | 适用范围 |
 |---|---|
-| 内置 | Anthropic、OpenAI、Azure OpenAI、Copilot、Grok、NVIDIA、Venice、DeepSeek、Doubao、Hunyuan、MiniMax、MiMo、Qiniu |
-| 可选 peer | Gemini（`@google/genai`）和 Bedrock（`@aws-sdk/client-bedrock-runtime`） |
+| 内置 | OpenAI、Azure OpenAI、Copilot、Grok、NVIDIA、Venice、DeepSeek、Doubao、Hunyuan、MiniMax、MiMo、Qiniu |
+| 可选 peer | Anthropic（`@anthropic-ai/sdk`）、Gemini（`@google/genai`）和 Bedrock（`@aws-sdk/client-bedrock-runtime`） |
 | OpenAI 兼容 | 设置 `provider: 'openai'` + `baseURL`，接入 Ollama、vLLM、LM Studio、OpenRouter、Groq、Mistral、Kimi、Qwen、Zhipu |
 | AI SDK | 通过 `AISdkAdapter`、`ai` 和所选 `@ai-sdk/*` provider 接入（AI SDK 7 需 Node.js 22+） |
 
-可选集成只在使用时加载：core 直接安装的只有 `@anthropic-ai/sdk` 和 `openai`；`zod` 是必需的 peer，支持 Zod 3.25 及以上或 Zod 4.6.6 及以上；其余 SDK 都是按需懒加载的可选 peer，OpenTelemetry 完全归属 `@open-multi-agent/otel`。依赖变更按实际价值与安全、体积、维护、兼容成本权衡，不设固定数量上限。
+可选集成只在使用时加载：core 唯一的运行时依赖是 `openai`；`zod` 是必需的 peer，支持 Zod 3.25 及以上或 Zod 4.6.6 及以上；其余 SDK 都是按需懒加载的可选 peer，OpenTelemetry 完全归属 `@open-multi-agent/otel`。依赖变更按实际价值与安全、体积、维护、兼容成本权衡，不设固定数量上限。
 
 图像生成与编辑使用独立的接口：`runImage()` 按顺序尝试一组图像模型，支持单模型重试、降级、出图校验，并为每次服务商调用留存记录；内置 OpenAI Images API、OpenRouter、火山方舟 Seedream 与 Black Forest Labs 的原生 adapter；`createImageTool()`（实验性）可将其封装为工具，由模型自行决定何时生成或编辑图像。详见[图像生成](https://github.com/open-multi-agent/open-multi-agent/blob/main/docs/image-generation.md)。
 

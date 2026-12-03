@@ -7,10 +7,9 @@ To restrict connections opened by enforceable built-in LLM adapters, see the
 does not claim to sandbox tools, subprocesses, MCP servers, or application-owned
 exporters.
 
-The supported runtime is Node.js 20 or newer; Node.js 22 or 24 is recommended.
-Node.js 20 is upstream-EOL and retained only as a migration compatibility
-window. OMA will remove Node.js 20 support in its next major release, no earlier
-than 2026-10-31. Core uses OpenAI SDK v6 for OpenAI and OpenAI-compatible Chat
+The supported runtime is Node.js 22 or newer. Projects that still need Node.js
+20 can stay on `@open-multi-agent/core` 1.26.x, the last release line that
+supports it. Core uses OpenAI SDK v7 for OpenAI and OpenAI-compatible Chat
 Completions endpoints.
 
 ```typescript
@@ -30,7 +29,7 @@ The framework ships a wired-in provider name for each of these. Set `provider` a
 
 | Provider | Config | Env var | Example model | Notes |
 |----------|--------|---------|---------------|-------|
-| Anthropic (Claude) | `provider: 'anthropic'` | `ANTHROPIC_API_KEY` | `claude-sonnet-4-6` | Native Anthropic SDK. |
+| Anthropic (Claude) | `provider: 'anthropic'` | `ANTHROPIC_API_KEY` | `claude-sonnet-4-6` | Native Anthropic SDK. Requires `npm install @anthropic-ai/sdk`. |
 | Gemini | `provider: 'gemini'` | `GEMINI_API_KEY`, falling back to `GOOGLE_API_KEY` | `gemini-2.5-pro` | Native Google GenAI SDK. Requires `npm install @google/genai`. |
 | OpenAI (GPT) | `provider: 'openai'` | `OPENAI_API_KEY` | `gpt-4o` | |
 | Azure OpenAI | `provider: 'azure-openai'` | `AZURE_OPENAI_API_KEY`, `AZURE_OPENAI_ENDPOINT` | `my-azure-deployment` (placeholder: your Azure deployment name) | Optional `AZURE_OPENAI_API_VERSION`, `AZURE_OPENAI_DEPLOYMENT`. |
@@ -195,12 +194,17 @@ that do not start with `claude-`, such as a non-Claude model behind an
 Anthropic-compatible `baseURL`, keep them. Explicit provider-native values in
 `extraBody` are still forwarded.
 
-Anthropic requests turn on automatic prompt caching
-(`cache_control: { type: 'ephemeral' }`), so each turn of an agent loop reads
-the tools, system prompt, and earlier history from cache. Reported
-`input_tokens` still counts cache reads and writes, so token budgets are
-unchanged. To turn it off, for example behind an Anthropic-compatible `baseURL`
-that rejects the field, pass `extraBody: { cache_control: undefined }`.
+The Anthropic adapter needs `@anthropic-ai/sdk` 1.16 or newer as an optional
+peer dependency; without it, `provider: 'anthropic'` fails with the install
+command. The adapter picks the Messages API version per request.
+Requests to the Anthropic API use `2026-10-21`, except a request that carries
+`temperature`, `top_p`, or `top_k` (set for a model that still accepts them,
+or passed in `extraBody`): `2026-10-21` rejects those on every model, so that
+request uses `2023-06-01`. Requests to an Anthropic-compatible `baseURL` (any
+host other than `api.anthropic.com`, from the constructor or
+`ANTHROPIC_BASE_URL`) always use `2023-06-01`, the version those gateways
+implement. The adapter sends the API key as `X-Api-Key` rather than SDK 1.x's
+`Authorization: Bearer`, which some gateways do not accept.
 
 Bedrock uses that same Claude generation rule. It recognises a foundation-model
 id (`anthropic.claude-…`), a geo inference profile (`us.anthropic.claude-…`,
@@ -212,6 +216,19 @@ the rest) keep them. `extraBody` is still copied into
 `additionalModelRequestFields`. An application inference profile ARN that does
 not contain the model id is left unchanged, because the id alone does not say
 which model it routes to.
+
+Anthropic requests for `claude-` models turn on automatic prompt caching
+(`cache_control: { type: 'ephemeral' }`), so each turn of an agent loop reads
+the tools, system prompt, and earlier history from cache. Reported
+`input_tokens` still counts cache reads and writes, so token budgets are
+unchanged. Caching stays off by default where a cache write would not be read
+back: model ids that do not start with `claude-` (a non-Claude model behind an
+Anthropic-compatible `baseURL`), agents that set `compressToolResults` or a
+`sliding-window` context strategy (both rewrite earlier history before every
+call), and the one-off summary request of the `summarize` strategy. An explicit
+`extraBody.cache_control` always wins: set it to turn caching on in those
+cases, or to `null` to turn it off, which also works in the JSON configs the
+`oma` CLI reads.
 
 Gemini forwards `topK` on `GenerateContentConfig`. Gemini 3.6 and later
 ignore a custom value; earlier models accept it. The adapter does not send

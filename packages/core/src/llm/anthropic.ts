@@ -359,7 +359,7 @@ function toAnthropicThinkingParam(
   thinking: ThinkingConfig | undefined,
   maxTokens: number,
   model: string,
-): ThinkingConfigParam | { type: 'adaptive' } | undefined {
+): ThinkingConfigParam | undefined {
   if (thinking === undefined || !thinking.enabled) return undefined
   if (thinking.budgetTokens === undefined && !requiresBudgetThinking(model)) {
     return { type: 'adaptive' }
@@ -405,6 +405,66 @@ function totalInputTokens(usage: Anthropic.Messages.Usage): number {
     + (usage.cache_read_input_tokens ?? 0)
 }
 
+/** Messages API version the installed SDK 1.x is built for. */
+const CURRENT_API_VERSION = '2026-10-21'
+
+/**
+ * Messages API version that still accepts `temperature`, `top_p`, and
+ * `top_k`. `2026-10-21` rejects all three on every model, even at their
+ * default values.
+ */
+const LEGACY_API_VERSION = '2023-06-01'
+
+const SAMPLING_FIELDS = ['temperature', 'top_p', 'top_k'] as const
+
+/**
+ * True when requests go to Anthropic's own API: no `baseURL` and no
+ * `ANTHROPIC_BASE_URL` (the SDK's own fallback), or one whose host is
+ * `api.anthropic.com`.
+ */
+function isAnthropicApi(baseURL: string | undefined): boolean {
+  const resolved = baseURL || process.env['ANTHROPIC_BASE_URL']?.trim()
+  if (!resolved) return true
+  try {
+    return new URL(resolved).hostname === 'api.anthropic.com'
+  } catch {
+    return false
+  }
+}
+
+/**
+ * The `anthropic-version` for one request, decided from the request body that
+ * is about to be sent:
+ *
+ * | Endpoint                         | Body carries a sampling field | Version      |
+ * | -------------------------------- | ----------------------------- | ------------ |
+ * | Anthropic-compatible `baseURL`   | either                        | `2023-06-01` |
+ * | Anthropic API                    | yes                           | `2023-06-01` |
+ * | Anthropic API                    | no                            | `2026-10-21` |
+ *
+ * Compatible gateways implement the `2023-06-01` request shape. On the
+ * Anthropic API, a sampling field is only present when the caller set one for
+ * a model that still accepts it (see `acceptsSamplingParams`) or passed one in
+ * `extraBody`; those requests stay on the version that honors it, and every
+ * other request uses the current version.
+ */
+function apiVersionFor(anthropicApi: boolean, body: Record<string, unknown>): string {
+  if (!anthropicApi) return LEGACY_API_VERSION
+  return SAMPLING_FIELDS.some((field) => body[field] !== undefined)
+    ? LEGACY_API_VERSION
+    : CURRENT_API_VERSION
+}
+
+/**
+ * Sends an API key as `X-Api-Key` rather than SDK 1.x's
+ * `Authorization: Bearer`, which some Anthropic-compatible gateways do not
+ * accept. Without an API key the SDK's own credential handling (for example
+ * `ANTHROPIC_AUTH_TOKEN`) is left alone.
+ */
+function apiKeyHeaders(apiKey: string | undefined): Record<string, string | null> {
+  return apiKey ? { 'X-Api-Key': apiKey, Authorization: null } : {}
+}
+
 // ---------------------------------------------------------------------------
 // Adapter implementation
 // ---------------------------------------------------------------------------
@@ -415,6 +475,54 @@ function totalInputTokens(usage: Anthropic.Messages.Usage): number {
  * Thread-safe — a single instance may be shared across concurrent agent runs.
  * The underlying SDK client is stateless across requests.
  */
+/**
+ * Automatic prompt caching plus `extraBody`, in request order.
+ *
+ * The top-level `cache_control` breakpoint follows the end of the
+ * conversation, so each agent turn reads the shared prefix (tools, system
+ * prompt, history) from cache. It is only sent by default when it can pay
+ * off: for `claude-` models (an Anthropic-compatible `baseURL` serving another
+ * model may reject the field) and when the caller has not signalled through
+ * `promptCaching: false` that the history is rewritten every turn, in which
+ * case each request would pay the cache-write premium without a later read.
+ *
+ * An explicit `extraBody.cache_control` always wins; `null` (or `undefined`)
+ * omits the field, so configuration written as JSON can turn caching off.
+ */
+function requestExtras(options: LLMChatOptions): Record<string, unknown> {
+  const { cache_control: explicit, ...rest } = options.extraBody ?? {}
+  const hasExplicit = options.extraBody !== undefined && Object.hasOwn(options.extraBody, 'cache_control')
+  const cacheControl = hasExplicit
+    ? explicit ?? undefined
+    : options.promptCaching !== false && options.model.startsWith('claude-')
+      ? { type: 'ephemeral' }
+      : undefined
+  return cacheControl === undefined ? rest : { cache_control: cacheControl, ...rest }
+}
+
+/**
+ * Request body shared by `chat()` and `stream()`. Sampling params come first
+ * so `extraBody` can override them. Structural fields (model, messages,
+ * system, tools, thinking) come after `extraBody` so it cannot clobber them.
+ */
+function requestBody(messages: LLMMessage[], options: LLMChatOptions): Record<string, unknown> {
+  const maxTokens = options.maxTokens ?? 4096
+  return {
+    max_tokens: maxTokens,
+    ...(acceptsSamplingParams(options.model) ? {
+      temperature: options.temperature,
+      top_p: options.topP,
+      top_k: options.topK,
+    } : {}),
+    ...requestExtras(options),
+    model: options.model,
+    messages: toAnthropicMessages(messages, options),
+    system: options.systemPrompt,
+    tools: options.tools ? toAnthropicTools(options.tools) : undefined,
+    thinking: toAnthropicThinkingParam(options.thinking, maxTokens, options.model),
+  }
+}
+
 export class AnthropicAdapter implements LLMAdapter {
   readonly name = 'anthropic'
 
@@ -423,11 +531,15 @@ export class AnthropicAdapter implements LLMAdapter {
   }
 
   readonly #client: Anthropic
+  readonly #anthropicApi: boolean
 
   constructor(apiKey?: string, baseURL?: string, egressPolicy?: EgressPolicy) {
+    const resolvedApiKey = apiKey ?? process.env['ANTHROPIC_API_KEY']
+    this.#anthropicApi = isAnthropicApi(baseURL)
     this.#client = new Anthropic({
-      apiKey: apiKey ?? process.env['ANTHROPIC_API_KEY'],
+      apiKey: resolvedApiKey,
       baseURL,
+      defaultHeaders: apiKeyHeaders(resolvedApiKey),
       ...(egressPolicy !== undefined
         ? { fetch: createEgressFetch(egressPolicy, this.name) }
         : {}),
@@ -447,35 +559,15 @@ export class AnthropicAdapter implements LLMAdapter {
    */
   async chat(messages: LLMMessage[], options: LLMChatOptions): Promise<LLMResponse> {
     assertValidMessages(messages)
-    const anthropicMessages = toAnthropicMessages(messages, options)
-    const effectiveMaxTokens = options.maxTokens ?? 4096
+    const body = requestBody(messages, options)
 
     const response = await this.#client.messages.create(
-      {
-        // Sampling params first so extraBody can override them. Structural
-        // fields (model/messages/system/tools/thinking) come after extraBody
-        // so users cannot accidentally clobber them via extraBody.
-        max_tokens: effectiveMaxTokens,
-        ...(acceptsSamplingParams(options.model) ? {
-          temperature: options.temperature,
-          top_p: options.topP,
-          top_k: options.topK,
-        } : {}),
-        // Automatic prompt caching: the cache breakpoint follows the end of
-        // the conversation, so each agent turn reads the shared prefix
-        // (tools, system prompt, history) from cache. Placed before
-        // extraBody so callers can override it.
-        cache_control: { type: 'ephemeral' },
-        ...options.extraBody,
-        model: options.model,
-        messages: anthropicMessages,
-        system: options.systemPrompt,
-        tools: options.tools ? toAnthropicTools(options.tools) : undefined,
-        thinking: toAnthropicThinkingParam(options.thinking, effectiveMaxTokens, options.model),
-        // Cast covers arbitrary `extraBody` keys not declared by the SDK.
-      } as MessageCreateParamsNonStreaming,
+      // Cast covers arbitrary `extraBody` keys and the sampling params, which
+      // SDK 1.x no longer declares (see apiVersionFor).
+      body as unknown as MessageCreateParamsNonStreaming,
       {
         signal: options.abortSignal,
+        headers: { 'anthropic-version': apiVersionFor(this.#anthropicApi, body) },
       },
     )
 
@@ -514,29 +606,14 @@ export class AnthropicAdapter implements LLMAdapter {
     options: LLMStreamOptions,
   ): AsyncIterable<StreamEvent> {
     assertValidMessages(messages)
-    const anthropicMessages = toAnthropicMessages(messages, options)
-    const effectiveMaxTokens = options.maxTokens ?? 4096
+    const body = requestBody(messages, options)
 
     // MessageStream gives us typed events and handles SSE reconnect internally.
     const stream = this.#client.messages.stream(
-      {
-        // See chat() above for the rationale behind this field ordering.
-        max_tokens: effectiveMaxTokens,
-        ...(acceptsSamplingParams(options.model) ? {
-          temperature: options.temperature,
-          top_p: options.topP,
-          top_k: options.topK,
-        } : {}),
-        cache_control: { type: 'ephemeral' },
-        ...options.extraBody,
-        model: options.model,
-        messages: anthropicMessages,
-        system: options.systemPrompt,
-        tools: options.tools ? toAnthropicTools(options.tools) : undefined,
-        thinking: toAnthropicThinkingParam(options.thinking, effectiveMaxTokens, options.model),
-      } as MessageStreamParams,
+      body as unknown as MessageStreamParams,
       {
         signal: options.abortSignal,
+        headers: { 'anthropic-version': apiVersionFor(this.#anthropicApi, body) },
       },
     )
 

@@ -14,7 +14,7 @@ export interface MergedAbortSignal {
 
 /**
  * Combine two {@link AbortSignal}s so that aborting either one aborts the
- * returned signal. Works on supported Node 20+ releases without
+ * returned signal. Works on supported Node 22+ releases without
  * `AbortSignal.any`.
  *
  * Listeners are only removed when one of the sources aborts, so a merge that

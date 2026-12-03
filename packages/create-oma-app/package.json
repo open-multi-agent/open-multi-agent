@@ -54,7 +54,7 @@
     "url": "https://github.com/open-multi-agent/open-multi-agent/issues"
   },
   "engines": {
-    "node": ">=20.0.0"
+    "node": ">=22.0.0"
   },
   "devDependencies": {
     "@types/node": "22.19.15",

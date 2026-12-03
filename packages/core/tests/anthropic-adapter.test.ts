@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { textMsg, toolUseMsg, toolResultMsg, imageMsg, chatOpts, toolDef, collectEvents } from './helpers/llm-fixtures.js'
-import type { LLMMessage, LLMResponse, ReasoningBlock, StreamEvent, ToolUseBlock } from '../src/types.js'
+import type { LLMChatOptions, LLMMessage, LLMResponse, ReasoningBlock, StreamEvent, ToolUseBlock } from '../src/types.js'
 import { UnsupportedContentBlockError, UnsupportedToolResultContentError, isRetryableError } from '../src/errors.js'
 
 // ---------------------------------------------------------------------------
@@ -69,6 +69,145 @@ describe('AnthropicAdapter', () => {
     await expect(init.fetch!('https://other.example/v1')).rejects.toMatchObject({
       code: 'EGRESS_POLICY_DENIED',
       origin: 'https://other.example',
+    })
+  })
+
+  it('sends the API key as X-Api-Key', () => {
+    new AnthropicAdapter('sk-ant-test')
+    const init = AnthropicMock.mock.calls.at(-1)?.[0] as {
+      apiKey?: string
+      defaultHeaders?: Record<string, string | null>
+    }
+
+    expect(init.apiKey).toBe('sk-ant-test')
+    expect(init.defaultHeaders).toEqual({
+      'X-Api-Key': 'sk-ant-test',
+      Authorization: null,
+    })
+  })
+
+  it('leaves auth headers to the SDK when no API key is available', () => {
+    vi.stubEnv('ANTHROPIC_API_KEY', '')
+    try {
+      new AnthropicAdapter()
+    } finally {
+      vi.unstubAllEnvs()
+    }
+    const init = AnthropicMock.mock.calls.at(-1)?.[0] as {
+      defaultHeaders?: Record<string, string | null>
+    }
+
+    expect(init.defaultHeaders).toEqual({})
+  })
+
+  describe.each(['chat', 'stream'] as const)('%s API version', (method) => {
+    async function send(
+      overrides: Partial<LLMChatOptions>,
+      baseURL?: string,
+    ): Promise<{ body: Record<string, unknown>; version: string }> {
+      mockCreate.mockResolvedValue(makeAnthropicResponse())
+      mockStream.mockReturnValue(makeStreamMock([], makeAnthropicResponse()))
+      const target = new AnthropicAdapter('test-key', baseURL)
+      const options = chatOpts({ model: 'claude-opus-5-5', ...overrides })
+      if (method === 'chat') {
+        await target.chat([textMsg('user', 'Hi')], options)
+      } else {
+        await collectEvents(target.stream([textMsg('user', 'Hi')], options))
+      }
+      const call = (method === 'chat' ? mockCreate : mockStream).mock.calls.at(-1)!
+      const requestOptions = call[1] as { headers: Record<string, string> }
+      return { body: call[0] as Record<string, unknown>, version: requestOptions.headers['anthropic-version']! }
+    }
+
+    beforeEach(() => {
+      vi.stubEnv('ANTHROPIC_BASE_URL', '')
+      return () => vi.unstubAllEnvs()
+    })
+
+    it('uses 2026-10-21 on the Anthropic API when no sampling field is sent', async () => {
+      const { body, version } = await send({ model: 'claude-sonnet-4-6' })
+      expect(version).toBe('2026-10-21')
+      expect(body['temperature']).toBeUndefined()
+    })
+
+    it('uses 2026-10-21 when the model drops the caller sampling params', async () => {
+      const { body, version } = await send({ temperature: 0.2, topP: 0.9, topK: 40 })
+      expect(version).toBe('2026-10-21')
+      expect(body).not.toHaveProperty('temperature')
+      expect(body).not.toHaveProperty('top_p')
+      expect(body).not.toHaveProperty('top_k')
+    })
+
+    it.each([
+      ['temperature', { temperature: 0.2 }, 'temperature', 0.2],
+      ['topP', { topP: 0.9 }, 'top_p', 0.9],
+      ['topK', { topK: 40 }, 'top_k', 40],
+    ] as const)('keeps 2023-06-01 when %s is sent to a model that accepts it', async (_name, overrides, field, value) => {
+      const { body, version } = await send({ model: 'claude-sonnet-4-6', ...overrides })
+      expect(version).toBe('2023-06-01')
+      expect(body[field]).toBe(value)
+    })
+
+    it('keeps 2023-06-01 when extraBody carries a sampling field', async () => {
+      const { body, version } = await send({ extraBody: { temperature: 1 } })
+      expect(version).toBe('2023-06-01')
+      expect(body['temperature']).toBe(1)
+    })
+
+    it('treats an explicit https://api.anthropic.com baseURL as the Anthropic API', async () => {
+      const { version } = await send({}, 'https://api.anthropic.com')
+      expect(version).toBe('2026-10-21')
+    })
+
+    it('keeps 2023-06-01 for an Anthropic-compatible baseURL', async () => {
+      const { version } = await send({ model: 'MiniMax-M2' }, 'https://gateway.example/anthropic')
+      expect(version).toBe('2023-06-01')
+    })
+
+    it('keeps 2023-06-01 for an Anthropic-compatible ANTHROPIC_BASE_URL', async () => {
+      vi.stubEnv('ANTHROPIC_BASE_URL', 'https://gateway.example/anthropic')
+      const { version } = await send({})
+      expect(version).toBe('2023-06-01')
+    })
+  })
+
+  describe.each(['chat', 'stream'] as const)('%s prompt caching', (method) => {
+    async function send(overrides: Partial<LLMChatOptions>) {
+      mockCreate.mockResolvedValue(makeAnthropicResponse())
+      mockStream.mockReturnValue(makeStreamMock([], makeAnthropicResponse()))
+      const options = chatOpts({ model: 'claude-sonnet-4-6', ...overrides })
+      if (method === 'chat') {
+        await adapter.chat([textMsg('user', 'Hi')], options)
+        return mockCreate.mock.calls[0][0]
+      }
+      await collectEvents(adapter.stream([textMsg('user', 'Hi')], options))
+      return mockStream.mock.calls[0][0]
+    }
+
+    it('caches Claude requests by default', async () => {
+      expect((await send({})).cache_control).toEqual({ type: 'ephemeral' })
+    })
+
+    it.each([
+      ['a non-Claude model', { model: 'MiniMax-M2' }],
+      ['promptCaching: false', { promptCaching: false }],
+      ['extraBody cache_control: null', { extraBody: { cache_control: null, foo: 1 } }],
+      ['extraBody cache_control: undefined', { extraBody: { cache_control: undefined } }],
+    ] as const)('omits cache_control for %s', async (_name, overrides) => {
+      const request = await send(overrides)
+      expect(request).not.toHaveProperty('cache_control')
+    })
+
+    it('keeps other extraBody fields when cache_control is null', async () => {
+      expect(await send({ extraBody: { cache_control: null, foo: 1 } })).toMatchObject({ foo: 1 })
+    })
+
+    it.each([
+      ['promptCaching: false', { promptCaching: false }],
+      ['a non-Claude model', { model: 'MiniMax-M2' }],
+    ] as const)('lets extraBody turn caching back on over %s', async (_name, overrides) => {
+      const cacheControl = { type: 'ephemeral', ttl: '1h' }
+      expect((await send({ ...overrides, extraBody: { cache_control: cacheControl } })).cache_control).toEqual(cacheControl)
     })
   })
 
@@ -301,7 +440,7 @@ describe('AnthropicAdapter', () => {
         },
       }))
 
-      const response = await adapter.chat([textMsg('user', 'Hi')], chatOpts())
+      const response = await adapter.chat([textMsg('user', 'Hi')], chatOpts({ model: 'claude-sonnet-4-6' }))
 
       expect(mockCreate.mock.calls[0][0].cache_control).toEqual({ type: 'ephemeral' })
       expect(response.usage).toEqual({ input_tokens: 1210, output_tokens: 5 })
@@ -348,7 +487,7 @@ describe('AnthropicAdapter', () => {
         chatOpts({ abortSignal: controller.signal }),
       )
 
-      expect(mockCreate.mock.calls[0][1]).toEqual({ signal: controller.signal })
+      expect(mockCreate.mock.calls[0][1].signal).toBe(controller.signal)
     })
 
     it('defaults max_tokens to 4096 when unset', async () => {
@@ -615,7 +754,7 @@ describe('AnthropicAdapter', () => {
         ),
       )
 
-      expect(mockStream.mock.calls[0][1]).toEqual({ signal: controller.signal })
+      expect(mockStream.mock.calls[0][1].signal).toBe(controller.signal)
     })
 
     it('handles multiple tool calls in one stream', async () => {

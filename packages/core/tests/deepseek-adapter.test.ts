@@ -90,7 +90,7 @@ function toolCallChunk(index: number, id: string | undefined, name: string | und
 
 import { DeepSeekAdapter } from '../src/llm/deepseek.js'
 import { createAdapter, LLMResponse } from '../src/llm/adapter.js'
-import { ToolUseBlock } from '@anthropic-ai/sdk/resources'
+import type { ToolUseBlock } from '../src/types.js'
 
 // ---------------------------------------------------------------------------
 // DeepSeekAdapter tests
