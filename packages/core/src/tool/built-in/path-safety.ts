@@ -1,4 +1,4 @@
-import { mkdir, readlink, realpath, stat } from 'fs/promises'
+import { lstat, mkdir, readlink, realpath, stat } from 'fs/promises'
 import { basename, dirname, isAbsolute, join, parse, relative, resolve, sep } from 'path'
 import type { ToolUseContext } from '../../types.js'
 
@@ -48,6 +48,10 @@ export async function resolvePathWithinCwd(
   }
 
   const root = resolve(context.cwd ?? defaultWorkspaceDir())
+  const linkedRoot = await rejectLinkedDefaultRoot(root)
+  if (linkedRoot !== undefined) {
+    return linkedRoot
+  }
   let realRoot: string
   try {
     realRoot = await realpath(root)
@@ -100,6 +104,45 @@ export async function resolvePathWithinCwd(
   // fs APIs. This closes the TOCTOU window where a symlink within the
   // candidate could be swapped between this check and the actual fs call.
   return { ok: true, path: realCandidate, root: realRoot }
+}
+
+/**
+ * The default root has a fixed name and sits under whatever directory the host
+ * was started from, which is often a checked-out repository. A repository can
+ * commit `.agent-workspace`, or a directory below it, as a symlink, and
+ * resolving the root through it would move the boundary to the link's target.
+ * When a root lies in a directory with that name, that directory and every
+ * directory between it and the root must therefore be real directories. The
+ * name is compared without case because case-insensitive filesystems resolve
+ * any spelling to the same entry. Roots configured elsewhere may still go
+ * through symlinks, such as a linked volume.
+ */
+async function rejectLinkedDefaultRoot(root: string): Promise<SafePathResult | undefined> {
+  const parts = root.split(sep)
+  const start = parts.findIndex((part) => part.toLowerCase() === DEFAULT_WORKSPACE_DIRNAME)
+  if (start === -1) return undefined
+  for (let end = start + 1; end <= parts.length; end++) {
+    const dir = parts.slice(0, end).join(sep)
+    let isLink: boolean
+    try {
+      isLink = (await lstat(dir)).isSymbolicLink()
+    } catch {
+      // Missing: the realpath below reports it, or file_write creates real
+      // directories from here down.
+      return undefined
+    }
+    if (isLink) {
+      return {
+        ok: false,
+        error:
+          `Working directory "${root}" goes through the symbolic link "${dir}". ` +
+          `A "${DEFAULT_WORKSPACE_DIRNAME}" working directory and the directories below it ` +
+          'must be real directories; to use the directory a link points to, set ' +
+          'OrchestratorConfig.defaultCwd / AgentConfig.cwd to that directory.',
+      }
+    }
+  }
+  return undefined
 }
 
 function isWithin(candidate: string, root: string): boolean {
