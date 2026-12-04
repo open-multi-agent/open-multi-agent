@@ -14,7 +14,7 @@ AstraFlow exposes an OpenAI-compatible Chat Completions API, so OMA connects to 
 
 ### Environment variable
 
-Create an API key from the [AstraFlow console](https://console.ucloud.cn/modelverse/experience/api-keys), then export it:
+Create an API key from the [AstraFlow console](https://astraflow.ucloud.cn/modelverse/api-keys), then export it:
 
 ```bash
 export MODELVERSE_API_KEY=your-api-key

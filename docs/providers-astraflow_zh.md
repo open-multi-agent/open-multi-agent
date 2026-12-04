@@ -14,7 +14,7 @@ AstraFlow 星图提供 OpenAI 兼容的 Chat Completions API，因此 OMA 通过
 
 ### 环境变量
 
-在 [AstraFlow 星图控制台](https://console.ucloud.cn/modelverse/experience/api-keys)创建 API Key，然后导出：
+在 [AstraFlow 星图控制台](https://astraflow.ucloud.cn/modelverse/api-keys)创建 API Key，然后导出：
 
 ```bash
 export MODELVERSE_API_KEY=your-api-key
