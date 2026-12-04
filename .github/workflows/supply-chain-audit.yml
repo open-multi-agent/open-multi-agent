@@ -53,8 +53,11 @@ jobs:
       - name: Report advisories against the production dependency tree
         run: |
           set -uo pipefail
-          npm audit --omit=dev --json > "$RUNNER_TEMP/audit.json"
-          audit_exit=$?
+          # Actions runs this script with `bash -e`, and `set -uo` does not
+          # turn that off. npm audit exits 1 whenever it finds an advisory, so
+          # a bare call would end the step before anything is reported.
+          audit_exit=0
+          npm audit --omit=dev --json > "$RUNNER_TEMP/audit.json" || audit_exit=$?
           npm audit --omit=dev > "$RUNNER_TEMP/audit.txt" 2>&1 || true
           cat "$RUNNER_TEMP/audit.txt"
 
