@@ -23,15 +23,16 @@ function describeType(value: unknown): string {
 
 /**
  * Assert that `messages` satisfies the shared shape every adapter relies on:
- * an array of `{ role, content }` objects whose `content` is an array of content
- * blocks. Rich `tool_result` content and `video` blocks receive full nested
- * validation because a malformed media source otherwise fails differently
- * across provider SDKs — or, for a `url` source, is handed to the provider to
- * dereference on our behalf. Both carry the same source shape and go through
- * the same {@link copyMediaSource} rules, so an absolute HTTP(S) reference or
- * canonical base64 is the only thing that reaches an adapter. Remaining block
- * internals stay the responsibility of their existing adapters. Invalid input
- * is rejected rather than coerced or silently reshaped.
+ * an array of `{ role, content }` objects whose `role` is `user` or `assistant`
+ * and whose `content` is an array of content blocks. Rich `tool_result` content
+ * and `video` blocks receive full nested validation because a malformed media
+ * source otherwise fails differently across provider SDKs — or, for a `url`
+ * source, is handed to the provider to dereference on our behalf. Both carry
+ * the same source shape and go through the same {@link copyMediaSource} rules,
+ * so an absolute HTTP(S) reference or canonical base64 is the only thing that
+ * reaches an adapter. Remaining block internals stay the responsibility of
+ * their existing adapters. Invalid input is rejected rather than coerced or
+ * silently reshaped.
  */
 export function assertValidMessages(messages: readonly LLMMessage[]): void {
   if (!Array.isArray(messages)) {
@@ -42,6 +43,14 @@ export function assertValidMessages(messages: readonly LLMMessage[]): void {
     const msg = messages[i] as unknown
     if (msg === null || typeof msg !== 'object') {
       throw new InvalidMessageError(`messages[${i}] must be an object, got ${describeType(msg)}`)
+    }
+
+    const role = (msg as { role?: unknown }).role
+    if (role !== 'user' && role !== 'assistant') {
+      const actual = typeof role === 'string' ? JSON.stringify(role) : describeType(role)
+      throw new InvalidMessageError(
+        `messages[${i}].role must be "user" or "assistant", got ${actual}`,
+      )
     }
 
     const content = (msg as { content?: unknown }).content
