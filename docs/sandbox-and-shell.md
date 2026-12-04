@@ -44,6 +44,17 @@ symlink is resolved to the target it names, since writing through it would
 create that target, so a link pointing outside the root is rejected like any
 other outside path.
 
+The root itself is trusted as configured, symlinks along its path included, so
+a `cwd` or `defaultCwd` can point at a linked volume. The default root is the
+exception: when a working directory is, or lies inside, a directory named
+`.agent-workspace` in any letter case, that directory and every directory
+between it and the working directory must be real directories, and every
+filesystem tool returns an error while one of them is a symbolic link. The host
+often starts from a checked-out repository, and a repository can commit those
+directories as links to anywhere. Point `cwd` / `defaultCwd` at a directory you
+control rather than one inside an untrusted checkout, and use process-level
+isolation for agents that work on untrusted repositories.
+
 A relative path is rejected outright, and a path that resolves outside the root
 returns an error `ToolResult` naming the root and the configuration fields that
 widen or disable it. Either way the tool implementation is not reached.

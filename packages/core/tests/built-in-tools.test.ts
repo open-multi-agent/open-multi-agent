@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
-import { access, mkdir, mkdtemp, rm, symlink, writeFile, readFile } from 'fs/promises'
-import { basename, join, sep } from 'path'
+import { access, lstat, mkdir, mkdtemp, rm, symlink, writeFile, readFile } from 'fs/promises'
+import { basename, join, parse, sep } from 'path'
 import { tmpdir } from 'os'
 import { detectSymlinkSupport } from './helpers/symlink-support.js'
 import { fileReadTool } from '../src/tool/built-in/file-read.js'
@@ -773,6 +773,226 @@ describe.skipIf(!symlinksSupported)('filesystem sandbox symlinks', () => {
     expect(result.isError).toBe(true)
     expect(result.data).toContain("outside the agent's working directory")
     expect(await readFile(join(outside, 'secret.txt'), 'utf8')).toBe('keep')
+  })
+})
+
+describe.skipIf(!symlinksSupported)('filesystem sandbox default root links', () => {
+  let project: string
+  let outside: string
+  let workspace: string
+
+  beforeEach(async () => {
+    project = join(tmpDir, 'project')
+    outside = join(tmpDir, 'outside')
+    await mkdir(project)
+    await mkdir(outside)
+    await writeFile(join(outside, 'secret.txt'), 'outside-secret')
+    workspace = join(project, DEFAULT_WORKSPACE_DIRNAME)
+    // The host starts from the project directory, as the default root assumes.
+    vi.spyOn(process, 'cwd').mockReturnValue(project)
+  })
+
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  function implicitContext(): ToolUseContext {
+    // What Agent, AgentRunner, and OpenMultiAgent inject when no cwd is set.
+    return { ...defaultContext, cwd: defaultWorkspaceDir() }
+  }
+
+  it('rejects every filesystem tool when the default root is a symlink out of the project', async () => {
+    await symlink(outside, workspace)
+    const ctx = implicitContext()
+    expect(ctx.cwd).toBe(workspace)
+
+    const results = [
+      await fileReadTool.execute({ path: join(workspace, 'secret.txt') }, ctx),
+      await globTool.execute({}, ctx),
+      await grepTool.execute({ pattern: 'outside-secret' }, ctx),
+      await fileWriteTool.execute({ path: join(workspace, 'planted.txt'), content: 'x' }, ctx),
+      await fileEditTool.execute(
+        { path: join(workspace, 'secret.txt'), old_string: 'outside', new_string: 'edited' },
+        ctx,
+      ),
+    ]
+
+    for (const result of results) {
+      expect(result.isError).toBe(true)
+      expect(result.data).toContain('symbolic link')
+      expect(result.data).not.toContain('outside-secret')
+    }
+    expect(await readFile(join(outside, 'secret.txt'), 'utf8')).toBe('outside-secret')
+    expect(await fileExists(join(outside, 'planted.txt'))).toBe(false)
+  })
+
+  it('rejects a default root that links to the filesystem root', async () => {
+    await symlink(parse(outside).root, workspace)
+
+    const result = await fileReadTool.execute(
+      { path: join(workspace, outside, 'secret.txt') },
+      implicitContext(),
+    )
+
+    expect(result.isError).toBe(true)
+    expect(result.data).toContain('symbolic link')
+    expect(result.data).not.toContain('outside-secret')
+  })
+
+  it('rejects a default root that links back to the project', async () => {
+    await writeFile(join(project, '.env'), 'SECRET=do-not-leak')
+    await symlink('.', workspace)
+
+    const result = await fileReadTool.execute(
+      { path: join(workspace, '.env') },
+      implicitContext(),
+    )
+
+    expect(result.isError).toBe(true)
+    expect(result.data).not.toContain('do-not-leak')
+  })
+
+  it('does not create the target of a dangling default root link', async () => {
+    const target = join(outside, 'created-later')
+    await symlink(target, workspace)
+
+    const result = await fileWriteTool.execute(
+      { path: join(workspace, 'a.txt'), content: 'x' },
+      implicitContext(),
+    )
+
+    expect(result.isError).toBe(true)
+    expect(result.data).toContain('symbolic link')
+    expect(await fileExists(target)).toBe(false)
+  })
+
+  it('applies the same rule to a default-named root passed explicitly', async () => {
+    await symlink(outside, workspace)
+
+    const result = await fileReadTool.execute(
+      { path: join(workspace, 'secret.txt') },
+      { ...defaultContext, cwd: workspace },
+    )
+
+    expect(result.isError).toBe(true)
+    expect(result.data).toContain('symbolic link')
+  })
+
+  it('rejects a root below a default root that is a symlink', async () => {
+    await mkdir(join(outside, 'agent-a'))
+    await writeFile(join(outside, 'agent-a', 'secret.txt'), 'sub-secret')
+    await symlink(outside, workspace)
+    const ctx = { ...defaultContext, cwd: join(workspace, 'agent-a') }
+
+    const result = await fileReadTool.execute(
+      { path: join(workspace, 'agent-a', 'secret.txt') },
+      ctx,
+    )
+
+    expect(result.isError).toBe(true)
+    expect(result.data).toContain('symbolic link')
+    expect(result.data).not.toContain('sub-secret')
+  })
+
+  it('rejects a root below the default root when that directory is a symlink', async () => {
+    await mkdir(workspace)
+    await symlink(outside, join(workspace, 'agent-a'))
+    const ctx = { ...defaultContext, cwd: join(workspace, 'agent-a') }
+
+    const read = await fileReadTool.execute(
+      { path: join(workspace, 'agent-a', 'secret.txt') },
+      ctx,
+    )
+    const write = await fileWriteTool.execute(
+      { path: join(workspace, 'agent-a', 'planted.txt'), content: 'x' },
+      ctx,
+    )
+
+    for (const result of [read, write]) {
+      expect(result.isError).toBe(true)
+      expect(result.data).toContain('symbolic link')
+      expect(result.data).not.toContain('outside-secret')
+    }
+    expect(await fileExists(join(outside, 'planted.txt'))).toBe(false)
+  })
+
+  it('matches the default root name regardless of case', async () => {
+    const upper = join(project, DEFAULT_WORKSPACE_DIRNAME.toUpperCase())
+    await symlink(outside, upper)
+
+    const result = await fileReadTool.execute(
+      { path: join(upper, 'secret.txt') },
+      { ...defaultContext, cwd: upper },
+    )
+
+    expect(result.isError).toBe(true)
+    expect(result.data).toContain('symbolic link')
+    expect(result.data).not.toContain('outside-secret')
+  })
+
+  it('keeps a real directory below a real default root working', async () => {
+    await mkdir(join(workspace, 'agent-a'), { recursive: true })
+    await writeFile(join(workspace, 'agent-a', 'notes.txt'), 'agent-notes')
+
+    const result = await fileReadTool.execute(
+      { path: join(workspace, 'agent-a', 'notes.txt') },
+      { ...defaultContext, cwd: join(workspace, 'agent-a') },
+    )
+
+    expect(result.isError).toBe(false)
+    expect(result.data).toContain('agent-notes')
+  })
+
+  it('keeps a real default root working and contained', async () => {
+    await mkdir(workspace)
+    await writeFile(join(workspace, 'inside.txt'), 'inside')
+    await symlink(outside, join(workspace, 'linked-outside'))
+    const ctx = implicitContext()
+
+    const inside = await fileReadTool.execute({ path: join(workspace, 'inside.txt') }, ctx)
+    expect(inside.isError).toBe(false)
+    expect(inside.data).toContain('inside')
+
+    const absolute = await fileReadTool.execute({ path: join(outside, 'secret.txt') }, ctx)
+    expect(absolute.isError).toBe(true)
+    expect(absolute.data).toContain("outside the agent's working directory")
+
+    const throughLink = await fileReadTool.execute(
+      { path: join(workspace, 'linked-outside', 'secret.txt') },
+      ctx,
+    )
+    expect(throughLink.isError).toBe(true)
+    expect(throughLink.data).not.toContain('outside-secret')
+
+    const written = await fileWriteTool.execute(
+      { path: join(workspace, 'new.txt'), content: 'ok' },
+      ctx,
+    )
+    expect(written.isError).toBe(false)
+    expect(await readFile(join(workspace, 'new.txt'), 'utf8')).toBe('ok')
+  })
+
+  it('creates a missing default root as a real directory', async () => {
+    const result = await fileWriteTool.execute(
+      { path: join(workspace, 'first.txt'), content: 'first' },
+      implicitContext(),
+    )
+
+    expect(result.isError).toBe(false)
+    expect((await lstat(workspace)).isDirectory()).toBe(true)
+  })
+
+  it('still follows a configured root under another name that is a symlink', async () => {
+    const linkedRoot = join(project, 'mounted')
+    await symlink(outside, linkedRoot)
+
+    const result = await fileReadTool.execute(
+      { path: join(linkedRoot, 'secret.txt') },
+      { ...defaultContext, cwd: linkedRoot },
+    )
+
+    expect(result.isError).toBe(false)
+    expect(result.data).toContain('outside-secret')
   })
 })
 
