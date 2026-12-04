@@ -2,6 +2,27 @@
 
 ## Unreleased
 
+## 1.27.1 - 2026-12-04
+
+### Changed
+
+- The core package README lists UCloud AstraFlow as a paid sponsor provider with
+  a link to its OpenAI-compatible setup guide; the shipped listing includes
+  affiliate/tracking parameters.
+
+### Compatibility
+
+- No public API, type, input validation, engines floor, or published direct
+  dependency major changed; an unchanged caller upgrades with no code edits.
+- otel is not republished, and a non-breaking core patch stays within its core
+  dependency range, so the pairing still resolves.
+- create-oma-app republishes a patch that deterministically pins the new core,
+  so newly generated projects resolve a matching core version; existing
+  generated projects are otherwise unaffected.
+- The release commit must add the missing changelog entry for the shipped README
+  change, re-pin the new core in all four template manifests, and regenerate the
+  lockfile from main while keeping workspace packages linked.
+
 ## 1.27.0 - 2026-12-04
 
 ### Breaking changes
