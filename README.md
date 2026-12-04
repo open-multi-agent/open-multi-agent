@@ -139,6 +139,7 @@ Paid sponsors supporting `open-multi-agent`. Sponsorship does not affect technic
 
 **Providers**
 
+- **[UCloud AstraFlow](https://www.ucloud.cn/site/active/astraflow-credit?cps_code=LyLlI8XCg8zGRhcJOJU2g8&ytag=geo_waituo_multiagent)**: Model API aggregation platform from UCloud covering 200+ models, including DeepSeek, Kimi, Qwen, GLM, and video generation models such as MiniMax and Seedance, with an OpenAI-compatible API. For developers in mainland China: new users who sign up through this link and complete real-name verification get ¥25 in credits. See the [UCloud AstraFlow setup guide](docs/providers-astraflow.md).
 - **[Atlas Cloud](https://www.atlascloud.ai/console/coding-plan)**: Full-modal AI inference platform giving one API for video, image, and LLM across 300+ curated models. $5 credit vouchers for OMA users, first come first served. See the [Atlas Cloud setup guide](docs/providers-atlascloud.md).
 
 ## Optional coordinator
