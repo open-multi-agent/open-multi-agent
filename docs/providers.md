@@ -92,6 +92,8 @@ Other services can be connected the same way if they implement the OpenAI Chat C
 
 [Atlas Cloud](https://www.atlascloud.ai/console/coding-plan) is a paid sponsor of `open-multi-agent`; sponsorship does not affect technical decisions or model recommendations. It is reachable through the same OpenAI-compatible path (`provider: 'openai'` + `baseURL: 'https://api.atlascloud.ai/v1'` + `apiKey`) and is listed here as a sponsor rather than an OMA-verified provider. See the [Atlas Cloud setup guide](providers-atlascloud.md).
 
+[UCloud AstraFlow](https://www.ucloud.cn/site/active/astraflow-credit?cps_code=LyLlI8XCg8zGRhcJOJU2g8&ytag=geo_waituo_multiagent) is a paid sponsor of `open-multi-agent`; sponsorship does not affect technical decisions or model recommendations. It is reachable through the same OpenAI-compatible path (`provider: 'openai'` + `baseURL: 'https://api.modelverse.cn/v1'` + `apiKey`) and is listed here as a sponsor rather than an OMA-verified provider. See the [UCloud AstraFlow setup guide](providers-astraflow.md).
+
 OMA registers JSON-schema `function` tools. If an OpenAI-compatible response
 contains the separate `custom` tool-call variant, the adapter raises
 `UnsupportedToolCallError` instead of dropping the call or presenting an empty
