@@ -2,7 +2,7 @@
 
 [English](providers-astraflow.md)
 
-UCloud 优刻得 AstraFlow 星图是模型 API 聚合平台，一个 API Key 即可调用 DeepSeek、Kimi、通义千问、GLM 等文本大模型，以及 MiniMax、Seedance 等视频生成模型，提供 OpenAI 兼容接口。
+UCloud 优刻得 AstraFlow 星图是模型 API 聚合平台，适用于 AI 编程、Agent 开发和内容创作，从写文案到生成视频，一个平台就能完成。一个 API Key 即可调用 DeepSeek、Kimi、通义千问、GLM 等文本大模型，以及 MiniMax H3 Lite、Seedance 2.5 等视频生成模型，提供 OpenAI 兼容接口。
 
 ## 新用户福利
 
@@ -50,6 +50,8 @@ console.log(result.output)
 ```
 
 `https://api.modelverse.cn/v1` 是 AstraFlow 星图面向中国大陆的统一接入域名；其[认证鉴权文档](https://astraflow.ucloud.cn/docs/modelverse/api_doc/common/certificate)另列有海外统一接入域名（`api.umodelverse.ai`）及固定地域域名（`api-cn-wlcb.modelverse.cn`、`api-cn-sh2.modelverse.cn`、`api-us-ca.umodelverse.ai`、`api-sg.umodelverse.ai`、`api-ge-fra.umodelverse.ai`），路径同样使用 `/v1`。
+
+如需核对用量，AstraFlow 星图的[模型日志](https://astraflow.ucloud.cn/docs/modelverse/console/model-logs)会记录每次调用的模型、API Key、调用状态和 Token 用量，可按 API Key 和模型 ID 筛选；费用按小时计入消费中心账单。
 
 ## 支持的模型
 

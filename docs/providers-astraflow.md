@@ -2,7 +2,7 @@
 
 [中文](providers-astraflow_zh.md)
 
-UCloud AstraFlow is a model API aggregation platform from UCloud. One API key gives access to text LLMs such as DeepSeek, Kimi, Qwen, and GLM, as well as video generation models such as MiniMax and Seedance, through an OpenAI-compatible API.
+UCloud AstraFlow is a model API aggregation platform from UCloud for AI coding, agent development, and content creation, from copywriting to video generation on one platform. One API key gives access to text LLMs such as DeepSeek, Kimi, Qwen, and GLM, as well as video generation models such as MiniMax H3 Lite and Seedance 2.5, through an OpenAI-compatible API.
 
 ## New user credits
 
@@ -50,6 +50,8 @@ console.log(result.output)
 ```
 
 `https://api.modelverse.cn/v1` is AstraFlow's unified endpoint for mainland China; AstraFlow's [authentication docs](https://astraflow.ucloud.cn/en-us/docs/modelverse/api_doc/common/certificate) also list an overseas unified endpoint (`api.umodelverse.ai`) and fixed regional endpoints (`api-cn-wlcb.modelverse.cn`, `api-cn-sh2.modelverse.cn`, `api-us-ca.umodelverse.ai`, `api-sg.umodelverse.ai`, `api-ge-fra.umodelverse.ai`), each used with the same `/v1` path.
+
+To check usage, AstraFlow's [model logs](https://astraflow.ucloud.cn/en-us/docs/modelverse/console/model-logs) record each call's model, API key, status, and token usage, filterable by API key and model ID; charges are billed hourly in the Consumption Center.
 
 ## Supported models
 
