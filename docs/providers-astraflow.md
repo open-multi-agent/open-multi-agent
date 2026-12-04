@@ -61,7 +61,7 @@ AstraFlow's image and video generation models are not text LLMs and are outside 
 
 ## Native adapter
 
-There is no native AstraFlow adapter today, and the OpenAI-compatible setup above is the supported path. The adapter slot is open for UCloud to submit a PR following OMA's existing provider patterns; see [`packages/core/src/llm/minimax.ts`](../packages/core/src/llm/minimax.ts) for a reference implementation.
+There is no native AstraFlow adapter today, and the OpenAI-compatible setup above is the supported path.
 
 ## Disclosure
 

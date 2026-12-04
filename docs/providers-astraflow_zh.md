@@ -61,7 +61,7 @@ AstraFlow 星图的图像与视频生成模型并非文本 LLM，不在 OMA 的 
 
 ## 原生 adapter
 
-目前尚无 AstraFlow 星图原生 adapter，上述 OpenAI 兼容方式即为受支持的接入路径。该 adapter 位置对 UCloud 开放，可参照 OMA 既有的 provider 实现模式提交 PR，参考实现见 [`packages/core/src/llm/minimax.ts`](../packages/core/src/llm/minimax.ts)。
+目前尚无 AstraFlow 星图原生 adapter，上述 OpenAI 兼容方式即为受支持的接入路径。
 
 ## 声明
 
