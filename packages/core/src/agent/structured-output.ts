@@ -42,7 +42,9 @@ export function buildStructuredOutputInstruction(schema: ZodSchema): string {
  * Handles three cases in order:
  * 1. The output is already valid JSON (ideal case)
  * 2. The output contains a ` ```json ` fenced block
- * 3. The output contains a bare JSON object/array (first `{`/`[` to last `}`/`]`)
+ * 3. The output contains a bare JSON object/array: whichever opening
+ *    bracket (`{` or `[`) appears first is tried first, falling back to
+ *    the other shape when that slice fails to parse
  *
  * @throws {Error} when no valid JSON can be extracted
  */
@@ -76,25 +78,27 @@ export function extractJSON(raw: string): unknown {
     }
   }
 
-  // Case 3: Find first { to last } (object)
+  // Case 3: Try the JSON fragment whose opening bracket appears first,
+  // falling back to the other shape when that slice fails to parse.
+  // Trying the object slice first mis-parses a single-element object
+  // array ([{"a":1}]) as the object inside it, since {"a":1} parses.
   const objStart = trimmed.indexOf('{')
   const objEnd = trimmed.lastIndexOf('}')
-  if (objStart !== -1 && objEnd > objStart) {
-    try {
-      return JSON.parse(trimmed.slice(objStart, objEnd + 1))
-    } catch {
-      // Fall through
-    }
-  }
-
-  // Case 3b: Find first [ to last ] (array)
   const arrStart = trimmed.indexOf('[')
   const arrEnd = trimmed.lastIndexOf(']')
+  const attempts: Array<[number, number]> = []
+  if (objStart !== -1 && objEnd > objStart) {
+    attempts.push([objStart, objEnd])
+  }
   if (arrStart !== -1 && arrEnd > arrStart) {
+    attempts.push([arrStart, arrEnd])
+  }
+  attempts.sort((a, b) => a[0] - b[0])
+  for (const [start, end] of attempts) {
     try {
-      return JSON.parse(trimmed.slice(arrStart, arrEnd + 1))
+      return JSON.parse(trimmed.slice(start, end + 1))
     } catch {
-      // Fall through
+      // Fall through to the next attempt
     }
   }
 
