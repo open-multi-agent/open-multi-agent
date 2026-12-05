@@ -81,7 +81,7 @@ export function renderRunViewer(input: RunViewerInput, options: RunViewerOptions
     .brand h1 { margin: 4px 0 0; font: 800 25px/.95 var(--display); letter-spacing: .05em; text-transform: uppercase; }
     .brand h1::before { content: "//"; color: var(--mint); margin-right: 8px; }
     .summary-grid {
-      min-width: 0; display: grid; grid-template-columns: repeat(10, minmax(120px, 1fr));
+      min-width: 0; display: grid; grid-template-columns: repeat(11, minmax(120px, 1fr));
       overflow-x: auto; scrollbar-width: thin; border-top: 1px solid var(--line);
     }
     .metric { min-width: 120px; min-height: 56px; display: grid; align-content: center; padding: 9px 14px; border-right: 1px solid var(--line); }
@@ -317,6 +317,19 @@ export function renderRunViewer(input: RunViewerInput, options: RunViewerOptions
       function fmtNumber(value) { return Number(value || 0).toLocaleString('en-US'); }
       function fmtCosts(costs) { if (!costs || !costs.length) return 'Not recorded'; return costs.map(function (cost) { return cost.currency + ' ' + Number(cost.amount).toLocaleString('en-US',{ maximumFractionDigits: 6 }); }).join(' + '); }
       function fmtList(values) { return values && values.length ? values.join(', ') : 'Not recorded'; }
+      function governanceLabel(summary) {
+        if (summary.governanceConclusion === 'satisfied') return 'Satisfied';
+        if (summary.governanceConclusion === 'not-applicable') return 'Not applicable';
+        if (summary.governanceConclusion !== 'unsatisfied') return 'Not provided';
+        if (summary.governanceReason === 'overridden') return 'Unsatisfied · Application override';
+        if (summary.governanceReason === 'budget') return 'Unsatisfied · Budget exhausted';
+        return 'Unsatisfied';
+      }
+      function governanceClass(summary) {
+        if (summary.governanceConclusion === 'satisfied') return 'status-ok';
+        if (summary.governanceConclusion === 'unsatisfied') return 'status-error';
+        return '';
+      }
       function shortId(value) { if (value == null) return value; var s = String(value); return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(s) ? s.slice(0, 8) : s; }
       function statusClass(status) { return 'status-' + String(status || 'unknown').replace(/[^a-z0-9_-]/gi, '_'); }
       function spanMatches(span) {
@@ -369,6 +382,7 @@ export function renderRunViewer(input: RunViewerInput, options: RunViewerOptions
         els.viewerTitle.textContent = payload.title || 'OMA Run Viewer';
         els.summaryGrid.replaceChildren(
           metric('Status', summary.status || 'unknown', statusClass(summary.status)),
+          metric('Governance', governanceLabel(summary), governanceClass(summary)),
           metric('Duration', fmtDuration(summary.durationMs)),
           metric('Input tokens', fmtNumber(summary.inputTokens)),
           metric('Output tokens', fmtNumber(summary.outputTokens)),

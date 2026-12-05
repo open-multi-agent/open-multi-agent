@@ -168,10 +168,39 @@ describe('buildRunViewerModel', () => {
     const model = buildRunViewerModel({ result: result() })
     expect(model.sourceMode).toBe('result')
     expect(model.summary).toMatchObject({ runId: 'run-1', status: 'ok', inputTokens: 13, outputTokens: 8 })
+    expect(model.summary.governanceConclusion).toBeUndefined()
+    expect(model.summary.governanceReason).toBeUndefined()
     expect(model.tasks.map((task) => [task.id, task.dependsOn])).toEqual([['a', []], ['b', ['a']]])
     expect(model.spans).toEqual([])
     expect(model.warnings).toContainEqual(expect.objectContaining({ code: 'TRACE_DETAILS_UNAVAILABLE' }))
   })
+
+  it.each([
+    ['satisfied', undefined],
+    ['unsatisfied', 'overridden'],
+    ['unsatisfied', 'budget'],
+    ['not-applicable', undefined],
+  ] as const)(
+    'carries %s governance only from the result',
+    (governanceConclusion, governanceReason) => {
+      const governedResult: TeamRunResult = {
+        ...result(),
+        governanceConclusion,
+        ...(governanceReason ? { governanceReason } : {}),
+      }
+
+      const resultOnly = buildRunViewerModel({ result: governedResult })
+      const combined = buildRunViewerModel({ result: governedResult, run: storedRun() })
+      for (const model of [resultOnly, combined]) {
+        expect(model.summary.governanceConclusion).toBe(governanceConclusion)
+        expect(model.summary.governanceReason).toBe(governanceReason)
+      }
+
+      const traceOnly = buildRunViewerModel({ run: storedRun() })
+      expect(traceOnly.summary.governanceConclusion).toBeUndefined()
+      expect(traceOnly.summary.governanceReason).toBeUndefined()
+    },
+  )
 
   it('derives a trace-only task DAG, safe span facts, links, events, and structured errors', () => {
     const model = buildRunViewerModel({ run: storedRun() })
