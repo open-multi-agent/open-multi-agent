@@ -1,0 +1,25 @@
+name: PR title
+
+# Pull requests are squash-merged, so the title becomes the commit subject on
+# main. Keep it a conventional commit: the release bot and the changelog read it.
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, edited, reopened, synchronize]
+
+permissions: {}
+
+jobs:
+  conventional:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Check the title is a conventional commit
+        env:
+          TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          pattern='^(feat|fix|docs|chore|ci|test|refactor|perf|build|style|revert)(\([a-z0-9._/-]+\))?!?: [^ ].*'
+          if [[ ! "$TITLE" =~ $pattern ]]; then
+            echo "::error::PR title \"$TITLE\" is not a conventional commit, e.g. \"fix(core): reject invalid message roles\"."
+            exit 1
+          fi
