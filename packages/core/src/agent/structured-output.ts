@@ -9,9 +9,9 @@ import type { ZodSchema } from '../types.js'
 import { zodToJsonSchema } from '../tool/framework.js'
 import { formatValidationIssues } from '../utils/validation-issues.js'
 
-// ------------------------------------------------------------------------
+// ---------------------------------------------------------------------------
 // System-prompt instruction builder
-// ------------------------------------------------------------------------
+// ---------------------------------------------------------------------------
 
 /**
  * Build a JSON-mode instruction block to append to the agent's system prompt.
@@ -32,9 +32,9 @@ export function buildStructuredOutputInstruction(schema: ZodSchema): string {
   ].join('\n')
 }
 
-// ------------------------------------------------------------------------
+// ---------------------------------------------------------------------------
 // JSON extraction
-// ------------------------------------------------------------------------
+// ---------------------------------------------------------------------------
 
 /**
  * Attempt to extract and parse JSON from the agent's raw text output.
@@ -107,9 +107,9 @@ export function extractJSON(raw: string): unknown {
   )
 }
 
-// ------------------------------------------------------------------------
+// ---------------------------------------------------------------------------
 // Zod validation
-// ------------------------------------------------------------------------
+// ---------------------------------------------------------------------------
 
 /**
  * Validate a parsed JSON value against a Zod schema.
