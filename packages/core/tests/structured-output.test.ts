@@ -90,6 +90,23 @@ describe('extractJSON', () => {
     expect(extractJSON(raw)).toEqual([{ a: 1 }, { a: 2 }])
   })
 
+  it('extracts single-element object array from surrounding text', () => {
+    expect(extractJSON('Here: [{"a":1}]')).toEqual([{ a: 1 }])
+  })
+
+  it('extracts multi-element object array from surrounding text', () => {
+    expect(extractJSON('[{"a":1},{"b":2}]')).toEqual([{ a: 1 }, { b: 2 }])
+  })
+
+  it('keeps the object branch when an object opens before its nested array', () => {
+    expect(extractJSON('Result: {"items":[1,2]}')).toEqual({ items: [1, 2] })
+  })
+
+  it('returns the fragment whose opening bracket appears first when both shapes are present', () => {
+    expect(extractJSON('use [1] then {"a":1}')).toEqual([1])
+    expect(extractJSON('use {"a":1} then [1]')).toEqual({ a: 1 })
+  })
+
   it('throws on non-JSON text', () => {
     expect(() => extractJSON('just plain text')).toThrow('Failed to extract JSON')
   })
@@ -240,7 +257,7 @@ describe('Agent structured output (end-to-end)', () => {
     model: 'mock-model',
     systemPrompt: 'You are a test agent.',
     outputSchema: schema,
-  }
+  })
 
   it('happy path: valid JSON on first attempt', async () => {
     const validJSON = JSON.stringify({
@@ -308,6 +325,7 @@ describe('Agent structured output (end-to-end)', () => {
       sentiment: 'neutral',
       confidence: 0.5,
     })
+
     const lateAdapter: LLMAdapter = {
       name: 'mock',
       async chat(_messages, options) {
@@ -366,6 +384,7 @@ describe('Agent structured output (end-to-end)', () => {
         /* unused in these tests */
       },
     }
+
     const agent = buildMockAgentWithAdapter(baseConfig, adapter)
 
     const result = await agent.run('Analyze', { abortSignal: controller.signal })
