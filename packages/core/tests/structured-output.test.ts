@@ -257,7 +257,7 @@ describe('Agent structured output (end-to-end)', () => {
     model: 'mock-model',
     systemPrompt: 'You are a test agent.',
     outputSchema: schema,
-  })
+  }
 
   it('happy path: valid JSON on first attempt', async () => {
     const validJSON = JSON.stringify({
@@ -325,7 +325,6 @@ describe('Agent structured output (end-to-end)', () => {
       sentiment: 'neutral',
       confidence: 0.5,
     })
-
     const lateAdapter: LLMAdapter = {
       name: 'mock',
       async chat(_messages, options) {
@@ -384,7 +383,6 @@ describe('Agent structured output (end-to-end)', () => {
         /* unused in these tests */
       },
     }
-
     const agent = buildMockAgentWithAdapter(baseConfig, adapter)
 
     const result = await agent.run('Analyze', { abortSignal: controller.signal })
