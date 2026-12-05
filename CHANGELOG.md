@@ -2,6 +2,147 @@
 
 ## Unreleased
 
+## 1.27.0 - 2026-12-04
+
+### Breaking changes
+
+This release ships as a minor version, so a caller on a `^1.x` range receives
+it without an explicit upgrade step. npm reports an `engines` mismatch as an
+`EBADENGINE` warning rather than an install failure, so a Node 20 project
+installs 1.27.0 successfully and then fails at run time, and a project that
+uses the `anthropic` provider fails when it creates that adapter until it
+installs the SDK. Projects that still need Node.js 20 can stay on 1.26.x.
+
+- **Node.js 22 or newer is now required.** The `engines` floor moved from 20 to
+  22 across `@open-multi-agent/core`, `@open-multi-agent/otel`,
+  `create-oma-app`, and the projects it generates. Node 20 reached end of life
+  on 2026-04-30.
+- **The bundled `openai` dependency moved from v6 to v7.** openai 7.0.0's only
+  breaking change is the Node.js 22 requirement. A project that also depends on
+  `openai` directly resolves a nested second copy until it moves to v7 as well.
+- **`@anthropic-ai/sdk` is now an optional peer dependency, `^1.16.0`.** It is
+  no longer installed with core, so a project that uses the `anthropic`
+  provider has to run `npm install @anthropic-ai/sdk`. Until it does, creating
+  the adapter fails with an error that names the package and the install
+  command. `openai` is now core's only runtime dependency.
+
+### Added
+
+- `Agent.prompt()` accepts an optional second argument with per-turn run
+  options, such as `abortSignal` and trace context, so a persistent
+  conversation can cancel or trace one turn without managing its own history.
+  The options apply to that turn only and are not stored in the history. The
+  orchestrator-internal `resumeState`, `journal`, `onCheckpoint`, and approval
+  callbacks are not accepted there.
+
+### Changed
+
+- The Anthropic adapter turns on automatic prompt caching for `claude-` models
+  by sending a top-level `cache_control: { type: 'ephemeral' }`, so each turn of
+  an agent loop reads the tools, system prompt, and earlier history from cache.
+  Reported `input_tokens` counts cache reads and writes, so token budgets are
+  unchanged. Caching stays off where a cache write would not be read back:
+  model ids that do not start with `claude-`, agents that set
+  `compressToolResults` or a `sliding-window` context strategy, and the one-off
+  summary request of the `summarize` strategy. An explicit
+  `extraBody.cache_control` always wins, and `null` turns caching off.
+- The Anthropic adapter now uses `@anthropic-ai/sdk` 1.x and chooses the
+  Messages API version per request. A request to the Anthropic API uses
+  `2026-10-21` unless its body carries `temperature`, `top_p`, or `top_k`,
+  including through `extraBody`, which that version rejects on every model;
+  those requests and every request to an Anthropic-compatible `baseURL` use
+  `2023-06-01`. The request body and the `X-Api-Key` header are unchanged.
+
+### Fixed
+
+- Rejected promises from an async offline evaluation `onProgress` callback are
+  observed instead of becoming unhandled rejections that could terminate Node.
+- A failing `TraceStore.getRun()` no longer rejects `runEvalSet()`. Scorers run
+  without the trace, and the report carries a warning that names the affected
+  case and repeat.
+- The structured output compliance scorer awaits schema validation, so a Zod
+  schema with an async refinement is scored instead of recording a
+  `scorer_error`.
+- The dependency utilization scorer counts every unresolved `depends_on` link in
+  `missing_dependency_links` instead of stopping at the first missing or failed
+  prerequisite.
+- Abort listeners added for `callTimeoutMs` and `timeoutMs` are removed when the
+  bounded work finishes, so a long agent loop or a caller's `abortSignal`
+  shared across runs no longer accumulates listeners and triggers
+  `MaxListenersExceededWarning`.
+- A `Team.on()` listener that throws or returns a rejected promise no longer
+  stops later listeners or fails the task, message, broadcast, or custom event
+  it observes. Returned promises are observed but not awaited.
+- Keyword extraction keeps letters outside ASCII. Goals in Cyrillic, Greek,
+  Arabic, Hebrew, Devanagari, and Persian now produce keywords, and accented
+  Latin words stay whole, so `capability-match` scheduling and the `runTeam()`
+  short circuit no longer score every agent zero for them and pick the first.
+- `grep` caps its output at `maxResults` lines in total when ripgrep is
+  installed, and adds the same "results capped" note as the Node.js fallback.
+  It previously applied the cap per file.
+- The OpenAI and Azure OpenAI adapters send `max_completion_tokens` for GPT-6
+  models, which reject `max_tokens`. Other models keep `max_tokens`.
+- The OpenAI adapter reads reasoning text from a `reasoning` field when
+  `reasoning_content` is absent, as Ollama and other OpenAI-compatible servers
+  return it, in both `chat()` and `stream()`.
+- OpenAI, OpenAI-compatible, Azure OpenAI, Copilot, Gemini, and Bedrock streams
+  that stop before the provider's terminal signal now end in `error` instead of
+  `done` with partial content, so a dropped connection is not reported as a
+  complete answer and a half-received tool call is never emitted. An aborted
+  stream's error carries the caller's abort reason.
+
+### Security
+
+- Built-in filesystem tools no longer accept a default working directory that
+  goes through a symbolic link (GHSA-r37r-c88r-h2wf). Versions 1.5.0 through
+  1.26.0 resolved `<cwd>/.agent-workspace` through a link and used its target
+  as the sandbox boundary, so a repository that committed that name as a link
+  let `file_read`, `glob`, and `grep` read, and `file_write` and `file_edit`
+  change, files outside the workspace. A `.agent-workspace` directory, and any
+  directory between it and a working directory configured inside it, must now
+  be a real directory. This is separate from CVE-2026-108600, which 1.21.3
+  fixed.
+- Secret redaction in traces, shell output, checkpoints, and `RedactingStore`
+  values now covers a private key block cut off before its END line and
+  PGP-armored `PRIVATE KEY BLOCK` keys, including blocks with armor headers.
+  Earlier versions redacted the header of those blocks but kept the key body.
+- Projects generated from the `create-oma-app` `security` template redact a
+  whole private key instead of only its BEGIN line, which let the key body
+  reach the model. They also match quoted JSON keys, prefixed, suffixed, and
+  camelCase secret names, and `gho_`, `ghu_`, `ghs_`, and `ghr_` tokens, and
+  leave assignments that read a secret from elsewhere, such as
+  `process.env.GROQ_API_KEY`, readable.
+
+### Compatibility
+
+- Projects that cannot move to Node.js 22 yet, or cannot add
+  `@anthropic-ai/sdk`, can stay on 1.26.x.
+- Code that imports `@anthropic-ai/sdk` types alongside core needs SDK 1.x.
+- A run that makes a single request to a `claude-` model pays the cache-write
+  rate on that prompt with no read to offset it. Set `extraBody.cache_control`
+  to `null` to turn caching off, including for an Anthropic-compatible
+  `baseURL` that serves a `claude-` model and rejects the field.
+- A working directory that is, or lies inside, a `.agent-workspace` directory
+  now makes every built-in filesystem tool return an error when a directory on
+  that path from `.agent-workspace` down is a symbolic link. To keep using the
+  directory a link points to, set `OrchestratorConfig.defaultCwd` or
+  `AgentConfig.cwd` to that directory. Working directories configured
+  elsewhere still follow symlinks.
+- An OpenAI-compatible server that never sends `finish_reason` now fails on
+  `stream()`. Stream handlers that expected `done` after an abort receive
+  `error` carrying the abort reason, such as a `TimeoutError` or `AbortError`.
+- `Team.on()` handlers keep their `(data: unknown) => void` type. Code that
+  relied on a throwing listener to stop `Team.emit()`, `sendMessage()`, or
+  `broadcast()` must move that check out of the listener.
+- `runEvalSet()` resolves when a trace read fails; check the report's
+  `warnings` for affected cases.
+- Agent selection for goals written outside ASCII and CJK can choose a
+  different agent than before.
+- create-oma-app receives a minor release, 0.9.0, because the projects it
+  generates now require Node.js 22; its templates pin core 1.27.0.
+  `@open-multi-agent/otel` 0.1.5 is republished only to raise its `engines`
+  floor to Node.js 22 and still depends on core through `^1.11.0`.
+
 ## 1.26.0 - 2026-11-27
 
 ### Added

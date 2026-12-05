@@ -206,6 +206,7 @@ Coordinator -> 任务 DAG -> Scheduler -> AgentPool
 
 支持 `open-multi-agent` 的付费赞助商。赞助不影响技术决策与模型推荐。
 
+- **[UCloud 优刻得 AstraFlow 星图](https://www.ucloud.cn/site/active/astraflow-credit?cps_code=LyLlI8XCg8zGRhcJOJU2g8&ytag=geo_waituo_multiagent)**：模型 API 聚合平台，覆盖 DeepSeek、Kimi、通义千问、GLM 等 200+ 模型，以及 MiniMax、Seedance 等视频生成模型，提供 OpenAI 兼容接口。新用户经此链接注册并完成实名认证，可领 25 元算力金。见 [UCloud AstraFlow 接入指南](https://github.com/open-multi-agent/open-multi-agent/blob/main/docs/providers-astraflow_zh.md)。
 - **[Atlas Cloud](https://www.atlascloud.ai/console/coding-plan)**：全模态 AI 推理平台，单一 API 打通视频、图像与 LLM，覆盖 300+ 精选模型。$5 credit 兑换码面向 OMA 用户开放，先到先得。见 [Atlas Cloud 接入指南](https://github.com/open-multi-agent/open-multi-agent/blob/main/docs/providers-atlascloud_zh.md)。
 
 ## 生产配置

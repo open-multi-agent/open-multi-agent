@@ -67,6 +67,8 @@ which question the page answers, so you can pick one without opening five.
 | [Featured Partner program](featured-partner.md) | What does a featured placement in the project README include, and who qualifies? |
 | [Atlas Cloud setup guide](providers-atlascloud.md) | How do I configure the Atlas Cloud provider sponsor's endpoint and credentials? |
 | [Atlas Cloud 接入指南](providers-atlascloud_zh.md) | Chinese translation of the Atlas Cloud setup guide. |
+| [UCloud AstraFlow setup guide](providers-astraflow.md) | How do I configure the UCloud AstraFlow provider sponsor's endpoint and credentials? |
+| [UCloud AstraFlow 接入指南](providers-astraflow_zh.md) | Chinese translation of the UCloud AstraFlow setup guide. |
 
 ## Internal records
 
