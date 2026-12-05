@@ -64,6 +64,10 @@ export interface ImageModelAdapter {
   readonly provider: string
   /** Provider model ID. */
   readonly model: string
+  /** Minimum usable attempt deadline. An explicit shorter deadline fails before submission. */
+  readonly minAttemptTimeoutMs?: number
+  /** Set false for non-idempotent generation that must never be retried automatically. */
+  readonly supportsRetries?: boolean
   /**
    * Run one call. Failures should throw {@link ImageModelError}; anything else
    * is recorded as a non-retryable `api_error`. Must not resubmit a

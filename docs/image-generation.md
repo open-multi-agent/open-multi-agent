@@ -58,14 +58,17 @@ attempt as a non-retryable `invalid_request` and the chain moves on.
 
 For each model in `chain`, in order:
 
-1. Call the adapter with a deadline of `attemptTimeoutMs` (default 180000).
+1. Call the adapter with a deadline of `attemptTimeoutMs` (default 180000,
+   raised to the adapter's `minAttemptTimeoutMs` if needed). An explicit deadline
+   below a model's minimum fails before the chain starts.
 2. On success, read the format and dimensions from the returned bytes, then
    run `validate` if one is set. Bytes that are not a PNG, JPEG, or WebP image
    count as a retryable `invalid_output` failure.
 3. On a retryable failure, wait and try the same model again, up to
    `maxRetriesPerModel` retries (default 2). The wait is a jittered exponential
    backoff from `backoffBaseMs` (default 2000), and at least the provider's
-   Retry-After.
+   Retry-After. An adapter declaring `supportsRetries: false` gets a single
+   attempt, including when output validation fails.
 4. On a non-retryable failure, a Retry-After longer than `maxRetryAfterMs`
    (default 60000), or exhausted retries, move to the next model.
 
@@ -156,13 +159,32 @@ record to durable storage from the callback if you need it to survive a crash;
 |---|---|---|---|
 | `OpenAIImageAdapter` | `POST /images/generations` without images, `POST /images/edits` (multipart) with images | `apiKey` or `OPENAI_API_KEY`; `baseURL` or `OPENAI_BASE_URL` | Reads `data[0].b64_json` and never downloads a returned URL, so it targets models that return base64, such as the `gpt-image` family. Works with OpenAI-compatible endpoints through `baseURL`. |
 | `BlackForestLabsImageAdapter` | `POST /{model}` on Black Forest Labs, then the returned `polling_url`, then the `result.sample` URL | `apiKey` or `BFL_API_KEY` | Asynchronous: polls every `pollIntervalMs` (default 500) until the task is ready, bounded by the `runImage()` attempt deadline. Transient failures while polling or downloading are retried inside the same attempt, up to the caller's `maxRetryAfterMs`. Every other failure after the submit, including a failed or lost task, an expired result link, and the deadline, ends this model's turn as non-retryable, so a submitted task is never paid for twice; the failed attempt record keeps the task ID and reported cost. A caller that cancels a direct `generate()` call gets its own abort reason back. Sends input images as `input_image`, `input_image_2`, and so on, and `size` as `width` and `height` (other formats are refused; use `providerOptions.aspect_ratio`). The key goes to the configured origin and, only when `baseURL` is itself a BFL host, to other HTTPS hosts under `bfl.ai`, so a proxy's key never follows a forwarded BFL URL. Keyed requests refuse redirects, and the pre-signed image download carries no key. Rejects a mask. Not checked against live responses. |
+| `MiniMaxImageAdapter` | `POST /v1/images/generations` | `apiKey` or `MINIMAX_API_KEY` | Generates one image from a text prompt with `MiniMax-H3-Image` (default) or `MiniMax-H3-Image-Highspeed`. Returns image bytes and records usage. H3 needs a deadline of at least 600000 ms and allows one submission per chain entry. |
 | `OpenRouterImageAdapter` | `POST /images` on OpenRouter | `apiKey` or `OPENROUTER_API_KEY` | Sends input images as `input_references` data URLs and reads `data[0].b64_json`. OpenRouter's request shape differs from the OpenAI Images API, so `OpenAIImageAdapter` with an OpenRouter `baseURL` does not work. Rejects a mask. Its classification follows OpenRouter's documented error format and has not been checked against live responses. |
 | `SeedreamImageAdapter` | `POST /images/generations` on Volcengine Ark | `apiKey` or `ARK_API_KEY` | Same endpoint and key as the Doubao text adapter. Sends input images as data URLs, always requests `b64_json`, and sets `watermark: false` unless configured. Rejects a mask. |
+
+For MiniMax H3, use the base URL for the key's region (`baseURL` or
+`MINIMAX_BASE_URL`). The global default is `https://api.minimax.io/v1`. For
+mainland China, use `https://api.minimax.cn/v1`. The CN endpoint also accepts
+`providerOptions.aigc_watermark`. For example:
+
+```ts
+import { MiniMaxImageAdapter, runImage } from '@open-multi-agent/core'
+
+const result = await runImage({
+  chain: [new MiniMaxImageAdapter({ model: 'MiniMax-H3-Image-Highspeed' })],
+  request: { prompt: 'A watercolor of a heron beside a pond' },
+})
+```
+
+H3 requests one base64 image, reports per-image errors, rejects edit inputs,
+and skips automatic retries because another submission can incur another charge.
+Use a caller abort signal to cancel waiting at any time.
 
 All built-in adapters accept `providerOptions` for extra body fields, such as
 `quality` or `moderation` for OpenAI, `aspect_ratio` or a `provider` routing
 object for OpenRouter, `seed` for Seedream, and `output_format` or
-`safety_tolerance` for Black Forest Labs, and `maxInputImages` to fail
+`safety_tolerance` for Black Forest Labs, and (for adapters that accept images) `maxInputImages` to fail
 over-long requests before any network call. A `size` in `providerOptions`
 (`width` and `height` for Black Forest Labs) is a default that `request.size`
 overrides. A key that carries the request itself, such as `model`, `prompt`,
