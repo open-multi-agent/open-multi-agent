@@ -25,6 +25,7 @@ import { AnthropicAdapter } from '../src/llm/anthropic.js'
 
 // The reported crash: content is a raw string instead of a ContentBlock[].
 const stringContent = [{ role: 'user', content: 'oops' }] as unknown as LLMMessage[]
+const invalidRole = [{ role: 'system', content: [] }] as unknown as LLMMessage[]
 
 // ---------------------------------------------------------------------------
 // Unit: the shared guard
@@ -166,6 +167,34 @@ describe('assertValidMessages', () => {
     expect(() => assertValidMessages(['x'] as unknown as LLMMessage[])).toThrow(/messages\[0\] must be an object, got string/)
   })
 
+  it.each([
+    ['missing', undefined, 'undefined'],
+    ['null', null, 'null'],
+    ['number', 1, 'number'],
+    ['object', {}, 'object'],
+    ['array', [], 'array'],
+    ['empty string', '', '""'],
+    ['system', 'system', '"system"'],
+    ['tool', 'tool', '"tool"'],
+    ['case variant', 'User', '"User"'],
+  ])('rejects a %s message role', (_name, role, actual) => {
+    const message: Record<string, unknown> = { content: [] }
+    if (role !== undefined) message['role'] = role
+
+    const validate = () => assertValidMessages([message] as unknown as LLMMessage[])
+    expect(validate).toThrow(InvalidMessageError)
+    expect(validate).toThrow(
+      `messages[0].role must be "user" or "assistant", got ${actual}`,
+    )
+  })
+
+  it('names the index of an invalid message role', () => {
+    expect(() => assertValidMessages([
+      textMsg('user', 'ok'),
+      { role: 'system', content: [] },
+    ] as unknown as LLMMessage[])).toThrow(/messages\[1\]\.role/)
+  })
+
   it('rejects string content and names the offending index', () => {
     expect(() => assertValidMessages(stringContent)).toThrow(InvalidMessageError)
     expect(() => assertValidMessages(
@@ -207,6 +236,18 @@ describe('adapter entry validation', () => {
 
   it('OpenAI stream() rejects string content on iteration', async () => {
     await expect(collectEvents(openai.stream(stringContent, chatOpts()))).rejects.toThrow(InvalidMessageError)
+  })
+
+  it('OpenAI chat() rejects an invalid message role', async () => {
+    await expect(openai.chat(invalidRole, chatOpts())).rejects.toThrow(
+      'messages[0].role must be "user" or "assistant", got "system"',
+    )
+  })
+
+  it('OpenAI stream() rejects an invalid message role on iteration', async () => {
+    await expect(collectEvents(openai.stream(invalidRole, chatOpts()))).rejects.toThrow(
+      InvalidMessageError,
+    )
   })
 
   it('Anthropic chat() rejects string content', async () => {
