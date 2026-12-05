@@ -345,8 +345,29 @@ function buildInferenceConfig(options: LLMChatOptions): InferenceConfiguration |
   return Object.keys(cfg).length > 0 ? cfg : undefined
 }
 
-function samplingTopK(options: LLMChatOptions): number | undefined {
-  return bedrockAcceptsSampling(options.model) ? options.topK : undefined
+/**
+ * Bedrock has no `topK` in the Converse `inferenceConfig`; each model family
+ * takes it (or not) in its own native field via `additionalModelRequestFields`.
+ * Claude takes `top_k`, Nova takes `inferenceConfig.topK`, and families such as
+ * Llama, Titan, and Mistral Large reject an unknown `top_k` key, so it is
+ * omitted for them. An application inference profile ARN does not name its
+ * model, so it keeps the Claude field.
+ */
+function topKFields(
+  options: LLMChatOptions,
+): { top_k: number } | { inferenceConfig: { topK: number } } | undefined {
+  const topK = options.topK
+  if (topK === undefined || !bedrockAcceptsSampling(options.model)) return undefined
+  const model = options.model
+  if (model.includes('amazon.nova-')) return { inferenceConfig: { topK } }
+  if (
+    model.startsWith('claude-') ||
+    claudeIdFromBedrock(model) !== undefined ||
+    model.includes(':application-inference-profile/')
+  ) {
+    return { top_k: topK }
+  }
+  return undefined
 }
 
 /**
@@ -405,10 +426,10 @@ export class BedrockAdapter implements LLMAdapter {
       inferenceConfig: buildInferenceConfig(options) ?? { maxTokens: 4096 },
     }
 
-    const topK = samplingTopK(options)
-    if (topK !== undefined || options.extraBody) {
+    const topKFieldsForModel = topKFields(options)
+    if (topKFieldsForModel !== undefined || options.extraBody) {
       input.additionalModelRequestFields = {
-        ...(topK !== undefined ? { top_k: topK } : {}),
+        ...topKFieldsForModel,
         ...(options.extraBody as Record<string, unknown> | undefined),
       }
     }
@@ -451,10 +472,10 @@ export class BedrockAdapter implements LLMAdapter {
       inferenceConfig: buildInferenceConfig(options) ?? { maxTokens: 4096 },
     }
 
-    const topK = samplingTopK(options)
-    if (topK !== undefined || options.extraBody) {
+    const topKFieldsForModel = topKFields(options)
+    if (topKFieldsForModel !== undefined || options.extraBody) {
       input.additionalModelRequestFields = {
-        ...(topK !== undefined ? { top_k: topK } : {}),
+        ...topKFieldsForModel,
         ...(options.extraBody as Record<string, unknown> | undefined),
       }
     }
