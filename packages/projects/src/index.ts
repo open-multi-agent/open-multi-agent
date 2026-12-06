@@ -19,6 +19,7 @@ export {
 export type { CreateProjectInput, ProjectFile, ProjectList, ProjectSnapshot, ProjectSummary } from './projects.js'
 export { DEFAULT_PORT, startServer } from './server.js'
 export type { RunningServer, StartServerOptions, WebMiddleware } from './server.js'
+export * from './coordinator/index.js'
 export { cleanAgentEnv } from './env.js'
 export type { CleanEnvResult } from './env.js'
 export {

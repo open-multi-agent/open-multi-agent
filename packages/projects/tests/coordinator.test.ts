@@ -1,0 +1,535 @@
+import { spawn, type ChildProcess } from 'node:child_process'
+import { chmod, copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import type { LLMAdapter, LLMChatOptions, LLMMessage, LLMResponse, StreamEvent } from '@open-multi-agent/core'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import {
+  BRIEFS_DIR,
+  CliLLMAdapter,
+  Coordinator,
+  CoordinatorError,
+  PLAN_FILE,
+  planProblems,
+  savePlanAndBriefs,
+  shouldReport,
+  parseTemplateSpec,
+  type CoordinatorAdapterFactory,
+  type TemplateSpec,
+  type WorklineAgent,
+} from '../src/index.js'
+
+const AGENTS: WorklineAgent[] = [
+  { name: 'codex', description: 'Codex CLI. Strong at code and data work.' },
+  { name: 'claude', description: 'Claude Code CLI. Strong at research and writing.' },
+]
+
+interface SeenCall {
+  readonly prompt: string
+  readonly systemPrompt: string
+  readonly readDirs: readonly string[]
+}
+
+/**
+ * A coordinator model that replies from a script, one reply per call (the last
+ * one repeats), and records every prompt it was given.
+ */
+function scripted(replies: Array<string | Error>): { factory: CoordinatorAdapterFactory; calls: SeenCall[] } {
+  const calls: SeenCall[] = []
+  let next = 0
+  const factory: CoordinatorAdapterFactory = ({ readDirs }) => {
+    const adapter: LLMAdapter = {
+      name: 'scripted',
+      async chat(messages: LLMMessage[], options: LLMChatOptions): Promise<LLMResponse> {
+        const prompt = messages.flatMap((m) => m.content).map((b) => (b.type === 'text' ? b.text : '')).join('\n')
+        calls.push({ prompt, systemPrompt: options.systemPrompt ?? '', readDirs })
+        const reply = replies[Math.min(next++, replies.length - 1)]!
+        if (reply instanceof Error) throw reply
+        return { id: 'r', content: [{ type: 'text', text: reply }], model: 'scripted', stop_reason: 'end_turn', usage: { input_tokens: 1, output_tokens: 1 } }
+      },
+      async *stream(messages: LLMMessage[], options: LLMChatOptions): AsyncIterable<StreamEvent> {
+        yield { type: 'done', data: await this.chat(messages, options) }
+      },
+    }
+    return adapter
+  }
+  return { factory, calls }
+}
+
+async function failureOf(promise: Promise<unknown>): Promise<CoordinatorError> {
+  const error = await promise.then(() => undefined, (e: unknown) => e)
+  expect(error).toBeInstanceOf(CoordinatorError)
+  return error as CoordinatorError
+}
+
+const GOAL = 'Decide whether to launch a heat-pump subscription in Germany.'
+
+const TEMPLATE: TemplateSpec = parseTemplateSpec(`
+formatVersion: 1
+id: research
+name: Research and consulting
+description: Market and competitor research ending in a decision memo.
+version: 0.1.0
+category: research-consulting
+language: en
+inputs:
+  - id: region
+    label: Region to cover
+    required: true
+worklines:
+  - id: market
+    name: Market sizing
+    brief: Size the market in {{inputs.region}}.
+    outputs: [market.md]
+  - id: competitors
+    name: Competitors
+    brief: Map competitors.
+    outputs: [competitors.md]
+  - id: memo
+    name: Decision memo
+    brief: Recommend go or no-go.
+    dependsOn: [market, competitors]
+    agent: code
+    outputs: [memo.md]
+deliverables:
+  - workline: memo
+    path: memo.md
+    title: Memo
+coordinator:
+  notes: Write every deliverable in English.
+`).spec!
+
+let dir: string
+beforeEach(async () => {
+  dir = await mkdtemp(join(tmpdir(), 'oma-coordinator-'))
+})
+afterEach(async () => {
+  await rm(dir, { recursive: true, force: true })
+})
+
+describe('Coordinator.planProject without a template', () => {
+  const DECOMPOSITION = JSON.stringify([
+    { title: 'Market', description: 'Size the German heat-pump market for 2027 and write market.md.', assignee: 'claude', dependsOn: [] },
+    { title: 'Unit economics', description: 'Model subscription unit economics in a spreadsheet.', assignee: 'codex', dependsOn: [] },
+    { title: 'Memo', description: 'Write a go or no-go memo from both results.', assignee: 'claude', dependsOn: ['Market', 'Unit economics'] },
+  ])
+
+  it('turns the coordinator task array into a runnable plan with dependencies by id', async () => {
+    const { factory, calls } = scripted([DECOMPOSITION])
+    const plan = await new Coordinator({ adapter: factory }).planProject({ goal: GOAL, agents: AGENTS })
+    expect(plan.version).toBe(1)
+    expect(plan.goal).toBe(GOAL)
+    expect(plan.tasks.map((t) => [t.title, t.assignee])).toEqual([['Market', 'claude'], ['Unit economics', 'codex'], ['Memo', 'claude']])
+    const [market, economics, memo] = plan.tasks
+    expect(memo!.dependsOn).toEqual([market!.id, economics!.id])
+    expect(market!.description).toBe('Size the German heat-pump market for 2027 and write market.md.')
+    expect(planProblems(plan, ['codex', 'claude'])).toEqual([])
+    // OMA's planner prompt carries the roster and the per-line brief instruction.
+    expect(calls[0]!.systemPrompt).toContain('"name": "codex"')
+    expect(calls[0]!.systemPrompt).toContain('complete brief that agent receives')
+  })
+
+  it('rejects the empty plan [] as plan_empty', async () => {
+    const { factory } = scripted(['[]'])
+    const error = await failureOf(new Coordinator({ adapter: factory }).planProject({ goal: GOAL, agents: AGENTS }))
+    expect(error.code).toBe('plan_empty')
+    expect(error.message).toBe('The coordinator returned a plan with no worklines.')
+  })
+
+  it('rejects a reply that is not a task array as plan_invalid', async () => {
+    const { factory } = scripted(['I would start with market research.'])
+    const error = await failureOf(new Coordinator({ adapter: factory }).planProject({ goal: GOAL, agents: AGENTS }))
+    expect(error.code).toBe('plan_invalid')
+    expect(error.message).toMatch(/^The coordinator returned a plan that cannot run: /)
+  })
+
+  it('rejects a dependency cycle as plan_invalid', async () => {
+    const { factory } = scripted([JSON.stringify([
+      { title: 'A', description: 'a', assignee: 'codex', dependsOn: ['B'] },
+      { title: 'B', description: 'b', assignee: 'codex', dependsOn: ['A'] },
+    ])])
+    expect((await failureOf(new Coordinator({ adapter: factory }).planProject({ goal: GOAL, agents: AGENTS }))).code).toBe('plan_invalid')
+  })
+
+  it('surfaces the CLI failure itself, not a generic planning error', async () => {
+    const signedOut = new CoordinatorError('cli_signed_out', 'The claude CLI is not signed in. Sign in from a terminal, then try again.')
+    const { factory } = scripted([signedOut])
+    const error = await failureOf(new Coordinator({ adapter: factory }).planProject({ goal: GOAL, agents: AGENTS }))
+    expect(error).toBe(signedOut)
+  })
+
+  it('lists materials by path, lets the coordinator read their folders, and never pastes their content', async () => {
+    const materials = join(dir, 'materials')
+    await mkdir(materials)
+    const pdf = join(materials, 'brief.pdf')
+    await writeFile(pdf, 'SECRET-MATERIAL-CONTENT')
+    const { factory, calls } = scripted([DECOMPOSITION])
+    await new Coordinator({ adapter: factory }).planProject({ goal: GOAL, agents: AGENTS, materials: [pdf] })
+    const everything = calls[0]!.systemPrompt + calls[0]!.prompt
+    expect(everything).toContain(`- ${pdf}`)
+    expect(everything).toContain('Never modify, move, or delete them.')
+    expect(everything).not.toContain('SECRET-MATERIAL-CONTENT')
+    expect(calls[0]!.readDirs).toEqual([materials])
+  })
+
+  it('refuses to plan without any agent', async () => {
+    const { factory, calls } = scripted([DECOMPOSITION])
+    expect((await failureOf(new Coordinator({ adapter: factory }).planProject({ goal: GOAL, agents: [] }))).code).toBe('plan_invalid')
+    expect(calls).toHaveLength(0)
+  })
+})
+
+describe('Coordinator.planProject with a template', () => {
+  const briefs = (overrides: Record<string, unknown> = {}) => JSON.stringify({
+    worklines: {
+      market: { brief: 'Size the German residential heat-pump market for 2027.', agent: 'claude' },
+      competitors: { brief: 'Compare the five largest heat-pump subscription offers.', agent: 'codex' },
+      memo: { brief: 'Recommend go or no-go with three reasons.', agent: 'claude' },
+      ...overrides,
+    },
+  })
+
+  it('keeps the template structure and uses the coordinator briefs as each line description', async () => {
+    const { factory, calls } = scripted([briefs()])
+    const plan = await new Coordinator({ adapter: factory }).planProject({
+      goal: GOAL, agents: AGENTS, template: TEMPLATE, inputs: { region: 'Germany' },
+    })
+    expect(plan.tasks.map((t) => [t.id, t.title, t.assignee, t.dependsOn])).toEqual([
+      ['market', 'Market sizing', 'claude', undefined],
+      ['competitors', 'Competitors', 'codex', undefined],
+      ['memo', 'Decision memo', 'claude', ['market', 'competitors']],
+    ])
+    const memo = plan.tasks[2]!.description
+    expect(memo).toContain(`Project goal: ${GOAL}\n\nYour workline: Decision memo.\nRecommend go or no-go with three reasons.`)
+    expect(memo).not.toContain('Recommend go or no-go.\n')
+    expect(memo).toContain('- outputs/market/market.md')
+    expect(memo).toContain('- Region to cover: Germany')
+    expect(memo).toContain('Write every output in this language: en.')
+    expect(calls[0]!.systemPrompt).toContain('Write every deliverable in English.')
+    expect(calls[0]!.prompt).toContain('- memo (Decision memo): Recommend go or no-go. Builds on: market, competitors. Writes: memo.md. Needs an agent that can change a code repository.')
+  })
+
+  it('lets the person\'s agent choice win and replaces an unknown agent with the first available one', async () => {
+    const { factory } = scripted([briefs({ competitors: { brief: 'Compare offers.', agent: 'gemini' } })])
+    const plan = await new Coordinator({ adapter: factory }).planProject({
+      goal: GOAL, agents: AGENTS, template: TEMPLATE, inputs: { region: 'Germany' }, assignees: { market: 'codex' },
+    })
+    expect(plan.tasks.map((t) => t.assignee)).toEqual(['codex', 'codex', 'claude'])
+  })
+
+  it('names every workline the coordinator left without a brief', async () => {
+    const { factory } = scripted([briefs({ market: { brief: '' }, memo: undefined })])
+    const error = await failureOf(new Coordinator({ adapter: factory }).planProject({ goal: GOAL, agents: AGENTS, template: TEMPLATE, inputs: { region: 'Germany' } }))
+    expect(error.code).toBe('reply_invalid')
+    expect(error.details).toEqual(['no brief for workline "market"', 'no brief for workline "memo"'])
+  })
+
+  it('rejects a reply that is not JSON as reply_invalid', async () => {
+    const { factory } = scripted(['Here are the briefs: market first.'])
+    expect((await failureOf(new Coordinator({ adapter: factory }).planProject({ goal: GOAL, agents: AGENTS, template: TEMPLATE, inputs: { region: 'Germany' } }))).code).toBe('reply_invalid')
+  })
+
+  it('rejects a missing required input before calling the model', async () => {
+    const { factory, calls } = scripted([briefs()])
+    const error = await failureOf(new Coordinator({ adapter: factory }).planProject({ goal: GOAL, agents: AGENTS, template: TEMPLATE }))
+    expect(error.code).toBe('plan_invalid')
+    expect(error.details).toEqual(['input "region" (Region to cover) is required'])
+    expect(calls).toHaveLength(0)
+  })
+})
+
+describe('planProblems', () => {
+  const task = (id: string, extra: Record<string, unknown> = {}) => ({ id, title: id, description: `do ${id}`, assignee: 'codex', ...extra })
+
+  it('names each problem', () => {
+    expect(planProblems({
+      version: 1,
+      tasks: [task('a', { dependsOn: ['ghost'] }), task('a'), task('con'), task('b', { assignee: 'gemini', description: ' ' })],
+    }, ['codex'])).toEqual([
+      'task "a" appears twice',
+      '"con" cannot name a workline folder',
+      'task "b" has no brief',
+      'task "b" is assigned to unknown agent "gemini"',
+      'task "a" depends on unknown task "ghost"',
+    ])
+  })
+
+  it('treats ids that differ only in case as the same folder', () => {
+    expect(planProblems({ version: 1, tasks: [task('Market'), task('market')] })).toEqual(['task "market" appears twice'])
+  })
+
+  it('finds a cycle', () => {
+    expect(planProblems({ version: 1, tasks: [task('a', { dependsOn: ['b'] }), task('b', { dependsOn: ['a'] })] })).toEqual([
+      'task dependencies form a cycle',
+    ])
+  })
+})
+
+describe('savePlanAndBriefs', () => {
+  it('writes plan.json and the full brief of every workline', async () => {
+    const plan = {
+      version: 1 as const,
+      goal: GOAL,
+      tasks: [
+        { id: 'market', title: 'Market', description: 'Brief for market.\n', assignee: 'codex' },
+        { id: 'memo', title: 'Memo', description: 'Brief for memo.', assignee: 'claude', dependsOn: ['market'] },
+      ],
+    }
+    await savePlanAndBriefs(dir, plan)
+    expect(JSON.parse(await readFile(join(dir, PLAN_FILE), 'utf8'))).toEqual(plan)
+    expect(await readFile(join(dir, BRIEFS_DIR, 'market.md'), 'utf8')).toBe('Brief for market.\n')
+    expect(await readFile(join(dir, BRIEFS_DIR, 'memo.md'), 'utf8')).toBe('Brief for memo.\n')
+  })
+
+  it('writes nothing for a plan that cannot run', async () => {
+    const error = await failureOf(savePlanAndBriefs(dir, { version: 1, tasks: [] }))
+    expect(error.code).toBe('plan_empty')
+    await expect(readFile(join(dir, PLAN_FILE), 'utf8')).rejects.toMatchObject({ code: 'ENOENT' })
+  })
+})
+
+describe('Coordinator.reply', () => {
+  const WORKLINES = [{ id: 'market', title: 'Market sizing', status: 'running' as const, agent: 'claude' }]
+  const ask = (reply: string) => {
+    const { factory, calls } = scripted([reply])
+    return { calls, run: () => new Coordinator({ adapter: factory }).reply({ message: 'Also check Austria.', goal: GOAL, worklines: WORKLINES, agents: AGENTS }) }
+  }
+
+  it('answers a quick question in place', async () => {
+    const { run, calls } = ask('{"action":"answer","message":"The market line is still running."}')
+    expect(await run()).toEqual({ action: 'answer', message: 'The market line is still running.' })
+    expect(calls[0]!.prompt).toContain('- market: Market sizing [running, claude]')
+    expect(calls[0]!.prompt).toContain('## The person says\nAlso check Austria.')
+  })
+
+  it('opens a new workline on a known agent', async () => {
+    const { run } = ask(JSON.stringify({
+      action: 'new_workline',
+      message: 'I opened "Austria market" on codex.',
+      workline: { title: 'Austria market', brief: 'Size the Austrian market.', agent: 'codex' },
+    }))
+    expect(await run()).toEqual({
+      action: 'new_workline',
+      message: 'I opened "Austria market" on codex.',
+      workline: { title: 'Austria market', brief: 'Size the Austrian market.', agent: 'codex' },
+    })
+  })
+
+  it('hands work to an existing workline', async () => {
+    const { run } = ask('{"action":"assign","message":"I handed it to Market sizing on claude.","worklineId":"market","instruction":"Add Austria."}')
+    expect(await run()).toEqual({ action: 'assign', message: 'I handed it to Market sizing on claude.', worklineId: 'market', instruction: 'Add Austria.' })
+  })
+
+  it.each([
+    ['an unknown agent', '{"action":"new_workline","message":"ok","workline":{"title":"t","brief":"b","agent":"gemini"}}'],
+    ['an unknown workline', '{"action":"assign","message":"ok","worklineId":"pricing","instruction":"i"}'],
+    ['an unknown action', '{"action":"delegate","message":"ok"}'],
+    ['no message', '{"action":"answer"}'],
+    ['prose', 'Sure, I will do that.'],
+  ])('rejects a reply with %s as reply_invalid', async (_, reply) => {
+    expect((await failureOf(ask(reply).run())).code).toBe('reply_invalid')
+  })
+})
+
+describe('shouldReport', () => {
+  it('reports only a finished project or a stuck workline', () => {
+    expect(shouldReport({ type: 'project_done' })).toBe(true)
+    expect(shouldReport({ type: 'workline_failed', worklineId: 'a' })).toBe(true)
+    expect(shouldReport({ type: 'workline_blocked', worklineId: 'a', reason: 'needs sign-in' })).toBe(true)
+    expect(shouldReport({ type: 'workline_started', worklineId: 'a' })).toBe(false)
+    expect(shouldReport({ type: 'workline_progress', worklineId: 'a' })).toBe(false)
+    expect(shouldReport({ type: 'workline_done', worklineId: 'a' })).toBe(false)
+  })
+})
+
+describe('Coordinator.summarize', () => {
+  it('passes deliverables by path and returns the Markdown card', async () => {
+    const deliverable = join(dir, 'outputs', 'memo', 'memo.md')
+    const { factory, calls } = scripted(['**Go**, with a pilot in Bavaria.\n\n- Evidence'])
+    const summary = await new Coordinator({ adapter: factory }).summarize({
+      goal: GOAL,
+      worklines: [{ id: 'memo', title: 'Decision memo', status: 'done', agent: 'claude', deliverables: [deliverable] }],
+    })
+    expect(summary).toBe('**Go**, with a pilot in Bavaria.\n\n- Evidence')
+    expect(calls[0]!.prompt).toContain(`- Decision memo (memo): done on claude\n  - ${deliverable}`)
+    expect(calls[0]!.systemPrompt).not.toMatch(/JSON/)
+    expect(calls[0]!.readDirs).toEqual([join(dir, 'outputs', 'memo')])
+  })
+})
+
+describe('Coordinator.review', () => {
+  const deliverable = '/p/outputs/market/market.md'
+  const checklist = ['Cites at least five sources', 'Ends with a comparison table']
+
+  it('passes only when every item passes and keeps each reason', async () => {
+    const { factory, calls } = scripted(['{"results":[{"item":1,"pass":true,"why":"Seven sources."},{"item":2,"pass":false,"why":"No table."}]}'])
+    expect(await new Coordinator({ adapter: factory }).review({ deliverable, checklist })).toEqual({
+      pass: false,
+      results: [
+        { criterion: 'Cites at least five sources', pass: true, why: 'Seven sources.' },
+        { criterion: 'Ends with a comparison table', pass: false, why: 'No table.' },
+      ],
+    })
+    expect(calls[0]!.prompt).toContain(`## Deliverable\n${deliverable}`)
+    expect(calls[0]!.readDirs).toEqual(['/p/outputs/market'])
+  })
+
+  it('never borrows another item\'s verdict for a numbered item that is missing', async () => {
+    const { factory } = scripted(['{"results":[{"item":2,"pass":true,"why":"Table at the end."},{"item":3,"pass":true,"why":"x"}]}'])
+    const error = await failureOf(new Coordinator({ adapter: factory }).review({ deliverable, checklist }))
+    expect(error.message).toBe('The review left out checklist item 1.')
+  })
+
+  it('reads unnumbered verdicts in checklist order', async () => {
+    const { factory } = scripted(['{"results":[{"pass":true,"why":"a"},{"pass":true,"why":"b"}]}'])
+    expect((await new Coordinator({ adapter: factory }).review({ deliverable, checklist })).pass).toBe(true)
+  })
+
+  it('rejects a verdict that skips an item', async () => {
+    const { factory } = scripted(['{"results":[{"item":1,"pass":true,"why":"ok"}]}'])
+    const error = await failureOf(new Coordinator({ adapter: factory }).review({ deliverable, checklist }))
+    expect(error.code).toBe('reply_invalid')
+    expect(error.message).toBe('The review left out checklist item 2.')
+  })
+})
+
+describe('Coordinator.suggestProjectName and recommendTemplate', () => {
+  it('cleans the suggested name', async () => {
+    const { factory } = scripted(['"德国热泵订阅调研"\n'])
+    expect(await new Coordinator({ adapter: factory }).suggestProjectName('调研德国热泵订阅')).toBe('德国热泵订阅调研')
+  })
+
+  it('rejects an empty name', async () => {
+    const { factory } = scripted(['  \n'])
+    expect((await failureOf(new Coordinator({ adapter: factory }).suggestProjectName(GOAL))).code).toBe('reply_invalid')
+  })
+
+  const templates = [
+    { id: 'research', name: 'Research', description: 'Market and competitor research with a memo.' },
+    { id: 'landing-page', name: 'Landing page', description: 'A marketing page.' },
+  ]
+
+  it('returns a listed template or null', async () => {
+    const pick = scripted(['{"templateId":"research","reason":"It is a market decision."}'])
+    expect(await new Coordinator({ adapter: pick.factory }).recommendTemplate(GOAL, templates)).toEqual({ templateId: 'research', reason: 'It is a market decision.' })
+    const none = scripted(['{"templateId":null,"reason":"No template fits."}'])
+    expect(await new Coordinator({ adapter: none.factory }).recommendTemplate(GOAL, templates)).toEqual({ templateId: null, reason: 'No template fits.' })
+  })
+
+  it('rejects a template that is not listed', async () => {
+    const { factory } = scripted(['{"templateId":"ebook","reason":"x"}'])
+    expect((await failureOf(new Coordinator({ adapter: factory }).recommendTemplate(GOAL, templates))).code).toBe('reply_invalid')
+  })
+})
+
+describe('Coordinator.restart', () => {
+  it('rejects calls in flight with restarted and serves new calls afterwards', async () => {
+    let started!: () => void
+    const inFlight = new Promise<void>((resolve) => { started = resolve })
+    const hanging: CoordinatorAdapterFactory = () => ({
+      name: 'hanging',
+      chat: (_m, options) => {
+        started()
+        return new Promise((_, reject) => options.abortSignal?.addEventListener('abort', () => reject(new Error('aborted'))))
+      },
+      stream: async function* () {},
+    })
+    let factory: CoordinatorAdapterFactory = hanging
+    const coordinator = new Coordinator({ adapter: (access) => factory(access) })
+    const pending = coordinator.suggestProjectName(GOAL)
+    await inFlight
+    expect(coordinator.inFlight).toBe(1)
+    factory = scripted(['Heat pumps']).factory
+    coordinator.restart()
+    expect((await failureOf(pending)).code).toBe('restarted')
+    expect(coordinator.inFlight).toBe(0)
+    expect(await coordinator.suggestProjectName(GOAL)).toBe('Heat pumps')
+  })
+
+  it('settles a call on restart even when the adapter ignores its abort signal', async () => {
+    const coordinator = new Coordinator({
+      adapter: () => ({ name: 'deaf', chat: () => new Promise(() => {}), stream: async function* () {} }),
+    })
+    const pending = coordinator.suggestProjectName(GOAL)
+    expect(coordinator.inFlight).toBe(1)
+    coordinator.restart()
+    expect((await failureOf(pending)).code).toBe('restarted')
+    expect(coordinator.inFlight).toBe(0)
+  })
+
+  it('maps a caller abort to cancelled, not restarted', async () => {
+    const controller = new AbortController()
+    const coordinator = new Coordinator({
+      adapter: () => ({
+        name: 'hanging',
+        chat: (_m, options) => new Promise((_, reject) => options.abortSignal?.addEventListener('abort', () => reject(new Error('aborted')))),
+        stream: async function* () {},
+      }),
+    })
+    const pending = coordinator.suggestProjectName(GOAL, controller.signal)
+    controller.abort()
+    expect((await failureOf(pending)).code).toBe('cancelled')
+  })
+
+  describe.skipIf(process.platform === 'win32')('with real processes', () => {
+    const children: ChildProcess[] = []
+    afterEach(() => {
+      for (const child of children) child.kill('SIGKILL')
+    })
+
+    const alive = (pid: number) => {
+      try {
+        process.kill(pid, 0)
+        return true
+      } catch {
+        return false
+      }
+    }
+
+    it('stops the coordinator CLI and leaves running worklines and their state untouched', async () => {
+      const fakeCli = join(dir, 'fake-cli.mjs')
+      await copyFile(join(import.meta.dirname, 'fixtures', 'coordinator', 'fake-cli.mjs'), fakeCli)
+      await chmod(fakeCli, 0o755)
+      const record = join(dir, 'calls.jsonl')
+
+      // Two stub worklines: separate processes with their own state, as the workline runner keeps them.
+      const worklines = ['market', 'competitors'].map((id) => {
+        const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' })
+        children.push(child)
+        return { id, status: 'running' as const, pid: child.pid! }
+      })
+      const before = structuredClone(worklines)
+
+      let hang = '1'
+      const coordinator = new Coordinator({
+        adapter: ({ readDirs }) => new CliLLMAdapter({
+          agent: 'codex',
+          executable: fakeCli,
+          readDirs,
+          env: { ...process.env, FAKE_CLI_HANG: hang, FAKE_CLI_RECORD: record, FAKE_CLI_OUTPUT: join(import.meta.dirname, 'fixtures', 'coordinator', 'codex-reply.jsonl') },
+        }),
+      })
+      const pending = coordinator.reply({ message: 'How is it going?', goal: GOAL, worklines: [], agents: AGENTS })
+      let coordinatorPid: number | undefined
+      for (let i = 0; i < 100 && coordinatorPid === undefined; i++) {
+        await new Promise((resolve) => setTimeout(resolve, 50))
+        coordinatorPid = (await readFile(record, 'utf8').catch(() => '')).trim().split('\n').filter(Boolean)
+          .map((line) => (JSON.parse(line) as { pid: number }).pid)[0]
+      }
+      expect(coordinatorPid).toBeDefined()
+      expect(alive(coordinatorPid!)).toBe(true)
+
+      coordinator.restart()
+      expect((await failureOf(pending)).code).toBe('restarted')
+      await new Promise((resolve) => setTimeout(resolve, 200))
+      expect(alive(coordinatorPid!)).toBe(false)
+      expect(worklines).toEqual(before)
+      for (const line of worklines) expect(alive(line.pid)).toBe(true)
+
+      // The restarted coordinator answers again (the fixture reply is a task array, so reply() rejects its shape).
+      hang = '0'
+      expect((await failureOf(coordinator.reply({ message: 'Again?', goal: GOAL, worklines: [], agents: AGENTS }))).code).toBe('reply_invalid')
+      expect(coordinator.inFlight).toBe(0)
+    })
+  })
+})
