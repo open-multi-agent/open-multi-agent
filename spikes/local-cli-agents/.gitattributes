@@ -1,0 +1,2 @@
+# PDF cross-reference entries end in a space by spec; diff them as binary.
+*.pdf binary
