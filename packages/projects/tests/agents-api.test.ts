@@ -77,7 +77,9 @@ describe('GET /api/agents', () => {
       next: { action: 'sign_in', command: 'claude auth login' },
       installUrl: 'https://code.claude.com/docs/en/setup',
       loginCommand: 'claude auth login',
+      experimental: false,
     })
+    expect(body.agents[2].experimental).toBe(true)
     expect(body.agents[2].next).toEqual({ action: 'install', url: 'https://github.com/deepseek-ai/deepseek-harness' })
     await fetch(`${service.url}/api/agents`)
     expect(detectCalls).toBe(3)

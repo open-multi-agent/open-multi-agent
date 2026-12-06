@@ -74,6 +74,8 @@ export interface AgentStatus {
   /** Static facts from the catalog, so the UI needs no copy of the table. */
   readonly installUrl: string
   readonly loginCommand: string
+  /** DeepSeek Harness support is experimental. */
+  readonly experimental: boolean
   readonly checkedAt: string
 }
 
@@ -90,6 +92,7 @@ export function composeStatus(detection: AgentDetection, connection: ConnectionT
     connection,
     installUrl: definition.installUrl,
     loginCommand: definition.loginCommand,
+    experimental: definition.experimental,
     checkedAt,
   }
   const install: NextStep = { action: 'install', url: definition.installUrl }

@@ -25,6 +25,8 @@ export interface AgentDefinition {
   readonly loginCommand: string
   /** Official install page. */
   readonly installUrl: string
+  /** Support is still experimental; the UI labels it so. */
+  readonly experimental: boolean
 }
 
 export const AGENTS: Readonly<Record<AgentId, AgentDefinition>> = {
@@ -37,6 +39,7 @@ export const AGENTS: Readonly<Record<AgentId, AgentDefinition>> = {
     loginStatusArgs: ['auth', 'status'],
     loginCommand: 'claude auth login',
     installUrl: 'https://code.claude.com/docs/en/setup',
+    experimental: false,
   },
   codex: {
     id: 'codex',
@@ -47,6 +50,7 @@ export const AGENTS: Readonly<Record<AgentId, AgentDefinition>> = {
     loginStatusArgs: ['login', 'status'],
     loginCommand: 'codex login',
     installUrl: 'https://developers.openai.com/codex/cli',
+    experimental: false,
   },
   dsh: {
     id: 'dsh',
@@ -60,6 +64,7 @@ export const AGENTS: Readonly<Record<AgentId, AgentDefinition>> = {
     // `dsh web` opens DSH's own settings, where the Models page stores the key.
     loginCommand: 'dsh web',
     installUrl: 'https://github.com/deepseek-ai/deepseek-harness',
+    experimental: true,
   },
 }
 
