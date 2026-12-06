@@ -1,6 +1,6 @@
 export { RunManager, ProjectRun, agentIdOf, oneSentence } from './manager.js'
 export type { ReviewHook, ReviewOutcome, ReviewRequest, RunAgents, RunManagerOptions } from './manager.js'
-export { classifyFailure, DEFAULT_RETRY_DELAYS_MS, errorCategory } from './failure.js'
+export { decideOnFailure, DEFAULT_RETRY_DELAYS_MS, errorCategory } from './failure.js'
 export type { ErrorCategory, FailureAction } from './failure.js'
 export { memoryName, ProjectMemory } from './memory.js'
 export type { MemoryFile } from './memory.js'

@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
+import { installProcessCleanup, stopAllProcesses } from './proc.js'
 import { defaultProjectsRoot } from './projects.js'
 import { DEFAULT_PORT, startServer, type WebMiddleware } from './server.js'
 
@@ -26,6 +27,8 @@ async function main(): Promise<void> {
     console.log(USAGE)
     return
   }
+  // No agent outlives the service, however it exits.
+  installProcessCleanup()
   const portText = values.port ?? process.env.OMA_PROJECTS_PORT ?? String(DEFAULT_PORT)
   const port = Number(portText)
   if (!/^\d+$/.test(portText) || port > 65_535) throw new Error(`"${portText}" is not a valid port.`)
@@ -55,10 +58,12 @@ async function main(): Promise<void> {
   const stop = () => {
     if (stopping) return
     stopping = true
-    service.close().finally(() => process.exit(0))
+    // Agents get their grace period first; the exit hook kills anything left.
+    Promise.allSettled([stopAllProcesses(), service.close()]).finally(() => process.exit(0))
   }
   process.once('SIGINT', stop)
   process.once('SIGTERM', stop)
+  process.once('SIGHUP', stop)
 
   // Started by a parent over an IPC channel (the desktop app does this): tell
   // the parent where the service is, and stop through the same path as a

@@ -31,7 +31,7 @@ export function errorCategory(event: WorklineEventRecord): ErrorCategory | undef
  * retrying itself (`retrying: true`) do not count; the last final error wins.
  * `retriesSoFar` counts automatic retries already made.
  */
-export function classifyFailure(
+export function decideOnFailure(
   events: readonly WorklineEventRecord[],
   doneError: string | undefined,
   retriesSoFar: number,

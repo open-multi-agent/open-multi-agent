@@ -1,0 +1,62 @@
+{
+  "sources": {
+    "claude-code-errors": "Claude Code error reference, https://code.claude.com/docs/en/errors (read 2026-12-06): message wording from its error index.",
+    "claude-api-errors": "Claude API errors, https://platform.claude.com/docs/en/api/errors (read 2026-12-06): HTTP status and error type names, and the spend-limit example message.",
+    "openai-error-codes": "OpenAI API error codes, https://developers.openai.com/api/docs/guides/error-codes (read 2026-12-06): error titles.",
+    "codex-cli": "Codex CLI 0.162.1: codexErrorInfo values from `codex app-server generate-ts` (CodexErrorInfo.ts), messages from the strings in the installed binary. The apostrophe in \"You've\" is not readable in the binary and is written as ASCII here.",
+    "recorded": "Recorded from the real CLI on 2026-12-06; see tests/fixtures/drivers/README.md.",
+    "process": "What Node and the operating system report when a command cannot start: Node's spawn error, the shell's exit code 127, and cmd.exe's message and exit code 9009 for an unknown command. Written by hand.",
+    "control": "Written by hand: text that must not match any rule."
+  },
+  "cases": [
+    { "source": "recorded", "signals": { "text": "Not logged in · Please run /login", "claudeError": "authentication_failed" }, "expected": "signed_out" },
+    { "source": "recorded", "signals": { "text": "unexpected status 401 Unauthorized: Missing bearer or basic authentication in header, url: https://api.openai.com/v1/responses", "codexErrorInfo": { "httpConnectionFailed": { "httpStatusCode": 401 } } }, "expected": "signed_out" },
+    { "source": "recorded", "signals": { "text": "Reconnecting... 2/5", "codexErrorInfo": { "responseStreamDisconnected": { "httpStatusCode": 401 } } }, "expected": "signed_out" },
+    { "source": "recorded", "signals": { "text": "{\"detail\":\"The 'no-such-model-oma-fixture' model is not supported when using Codex with a ChatGPT account.\",\"error\":{\"type\":\"invalid_request_error\",\"code\":\"model_not_found\"}}", "codexErrorInfo": "other" }, "expected": "bad_config" },
+    { "source": "process", "signals": { "spawnErrorCode": "ENOENT", "text": "spawn codex ENOENT" }, "expected": "not_installed" },
+
+    { "source": "claude-code-errors", "signals": { "text": "API Error: 401 Invalid authentication credentials" }, "expected": "signed_out" },
+    { "source": "claude-code-errors", "signals": { "text": "Invalid API key" }, "expected": "signed_out" },
+    { "source": "claude-code-errors", "signals": { "text": "You've hit your session limit" }, "expected": "quota_exhausted" },
+    { "source": "claude-code-errors", "signals": { "text": "You've hit your weekly limit" }, "expected": "quota_exhausted" },
+    { "source": "claude-code-errors", "signals": { "text": "You've hit your Opus limit" }, "expected": "quota_exhausted" },
+    { "source": "claude-code-errors", "signals": { "text": "Credit balance is too low" }, "expected": "quota_exhausted" },
+    { "source": "claude-code-errors", "signals": { "text": "You've hit your monthly spend limit" }, "expected": "quota_exhausted" },
+    { "source": "claude-code-errors", "signals": { "text": "Server is temporarily limiting requests" }, "expected": "rate_limited" },
+    { "source": "claude-code-errors", "signals": { "text": "Request rejected (429)" }, "expected": "rate_limited" },
+    { "source": "claude-code-errors", "signals": { "text": "API Error: Repeated 529 Overloaded errors" }, "expected": "rate_limited" },
+    { "source": "claude-code-errors", "signals": { "text": "Opus is experiencing high load" }, "expected": "rate_limited" },
+    { "source": "claude-code-errors", "signals": { "text": "API Error: 500 Internal server error" }, "expected": "upstream" },
+
+    { "source": "claude-api-errors", "signals": { "text": "{\"type\":\"error\",\"error\":{\"type\":\"rate_limit_error\",\"message\":\"You have reached your API usage limits\",\"details\":{\"error_code\":\"enforced_spend_limit_reached\"}}}", "httpStatus": 429 }, "expected": "quota_exhausted" },
+    { "source": "claude-api-errors", "signals": { "text": "rate_limit_error", "httpStatus": 429, "claudeError": "rate_limit" }, "expected": "rate_limited" },
+    { "source": "claude-api-errors", "signals": { "text": "overloaded_error", "httpStatus": 529 }, "expected": "rate_limited" },
+    { "source": "claude-api-errors", "signals": { "text": "api_error", "httpStatus": 500, "claudeError": "server_error" }, "expected": "upstream" },
+    { "source": "claude-api-errors", "signals": { "text": "billing_error", "httpStatus": 402, "claudeError": "billing_error" }, "expected": "quota_exhausted" },
+    { "source": "claude-api-errors", "signals": { "text": "authentication_error", "httpStatus": 401 }, "expected": "signed_out" },
+
+    { "source": "openai-error-codes", "signals": { "text": "Incorrect API key provided" }, "expected": "signed_out" },
+    { "source": "openai-error-codes", "signals": { "text": "Rate limit reached for requests", "httpStatus": 429 }, "expected": "rate_limited" },
+    { "source": "openai-error-codes", "signals": { "text": "Slow down", "httpStatus": 429 }, "expected": "rate_limited" },
+    { "source": "openai-error-codes", "signals": { "text": "Credit balance exhausted", "httpStatus": 429 }, "expected": "quota_exhausted" },
+    { "source": "openai-error-codes", "signals": { "text": "Organization spend limit reached", "httpStatus": 429 }, "expected": "quota_exhausted" },
+    { "source": "openai-error-codes", "signals": { "text": "Organization usage limit reached", "httpStatus": 429 }, "expected": "quota_exhausted" },
+    { "source": "openai-error-codes", "signals": { "text": "insufficient_quota", "httpStatus": 429 }, "expected": "quota_exhausted" },
+    { "source": "openai-error-codes", "signals": { "text": "Model temporarily overloaded", "httpStatus": 503 }, "expected": "rate_limited" },
+    { "source": "openai-error-codes", "signals": { "text": "The server had an error while processing your request", "httpStatus": 500 }, "expected": "upstream" },
+
+    { "source": "codex-cli", "signals": { "text": "You've hit your usage limit. Upgrade to Plus to continue using Codex (https://chatgpt.com/explore/plus)", "codexErrorInfo": "usageLimitExceeded" }, "expected": "quota_exhausted" },
+    { "source": "codex-cli", "signals": { "text": "Quota exceeded. Check your plan and billing details." }, "expected": "quota_exhausted" },
+    { "source": "codex-cli", "signals": { "text": "rate limit exceeded", "codexErrorInfo": "rateLimitExceeded" }, "expected": "rate_limited" },
+    { "source": "codex-cli", "signals": { "text": "Selected model is at capacity. Please try a different model.", "codexErrorInfo": "serverOverloaded" }, "expected": "rate_limited" },
+    { "source": "codex-cli", "signals": { "text": "We're currently experiencing high demand, which may cause temporary errors." }, "expected": "rate_limited" },
+    { "source": "codex-cli", "signals": { "text": "internal server error", "codexErrorInfo": "internalServerError" }, "expected": "upstream" },
+    { "source": "codex-cli", "signals": { "text": "Reconnecting... 1/5", "codexErrorInfo": { "responseStreamDisconnected": { "httpStatusCode": 503 } } }, "expected": "upstream" },
+    { "source": "codex-cli", "signals": { "text": "stream disconnected before completion: error sending request" }, "expected": "upstream" },
+    { "source": "codex-cli", "signals": { "text": "unauthorized", "codexErrorInfo": "unauthorized" }, "expected": "signed_out" },
+
+    { "source": "process", "signals": { "text": "'codex' is not recognized as an internal or external command,\r\noperable program or batch file.", "exitCode": 1 }, "expected": "not_installed" },
+    { "source": "process", "signals": { "exitCode": 9009 }, "expected": "not_installed" },
+    { "source": "control", "signals": { "text": "the model produced 500 tokens of nonsense" }, "expected": "unknown" }
+  ]
+}

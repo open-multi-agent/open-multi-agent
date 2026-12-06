@@ -1,16 +1,13 @@
 /**
  * One-shot CLI calls for the coordinator: start the executable, write the
  * prompt to stdin, collect stdout lines, and stop the whole process tree on
- * timeout or abort. Process groups and stopping come from `src/proc.ts`; the
- * caller cleans the environment with `cleanAgentEnv` from `src/env.ts`.
+ * timeout or abort. Starting (including Windows `.cmd` shims), process groups,
+ * and stopping come from `src/proc.ts`; the caller cleans the environment with
+ * `cleanAgentEnv` from `src/env.ts`.
  */
-import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
-import { existsSync } from 'node:fs'
-import { delimiter, extname, join } from 'node:path'
+import type { ChildProcessWithoutNullStreams } from 'node:child_process'
 import { createInterface } from 'node:readline'
 import { clearProcessGroup, startProcess, stopProcessTree } from '../proc.js'
-
-const IS_WINDOWS = process.platform === 'win32'
 
 export interface CliInvocation {
   /** Executable path, or a bare command name looked up on `PATH`. */
@@ -37,44 +34,6 @@ export interface CliOutcome {
 /** Runs one CLI call. Tests replace it to feed recorded CLI output. */
 export type CliRunner = (invocation: CliInvocation) => Promise<CliOutcome>
 
-/** Quote one argument for `cmd.exe /d /s /c "..."`, neutralising `%VAR%` expansion. */
-export function quoteForCmd(arg: string): string {
-  return `"${arg.replace(/"/g, '""').replace(/%/g, '"^%"')}"`
-}
-
-/**
- * On Windows, Node finds only `.exe` and `.com` on `PATH` without a shell, but
- * npm installs CLIs as `.cmd` shims. Resolve a bare name through `PATH` and
- * `PATHEXT` the way a shell would. Elsewhere the name is used as given.
- */
-export function resolveExecutable(executable: string, env: NodeJS.ProcessEnv): string {
-  if (!IS_WINDOWS || /[\\/]/.test(executable) || extname(executable) !== '') return executable
-  const pathKey = Object.keys(env).find((key) => key.toUpperCase() === 'PATH') ?? 'PATH'
-  const exts = (env.PATHEXT ?? '.COM;.EXE;.BAT;.CMD').split(';').filter(Boolean)
-  for (const dir of (env[pathKey] ?? '').split(delimiter).filter(Boolean)) {
-    for (const ext of exts) {
-      const candidate = join(dir, executable + ext.toLowerCase())
-      if (existsSync(candidate)) return candidate
-    }
-  }
-  return executable
-}
-
-function start(invocation: CliInvocation): ChildProcessWithoutNullStreams {
-  const { args, cwd, env } = invocation
-  const executable = resolveExecutable(invocation.executable, env)
-  if (IS_WINDOWS && /\.(cmd|bat)$/i.test(executable)) {
-    // Node refuses to start batch shims (how npm installs CLIs on Windows) without a shell.
-    const line = [executable, ...args].map(quoteForCmd).join(' ')
-    const child = spawn(process.env.ComSpec ?? 'cmd.exe', ['/d', '/s', '/c', `"${line}"`], {
-      cwd, env, windowsVerbatimArguments: true, windowsHide: true,
-    })
-    child.stdin.on('error', () => {})
-    return child
-  }
-  return startProcess(executable, args, { cwd, env })
-}
-
 /**
  * Stop the CLI and everything it started. This also runs after the leader has
  * exited, since a child it left behind can still hold stdout open and keep the
@@ -92,7 +51,7 @@ export const runCliOnce: CliRunner = (invocation) =>
     }
     let child: ChildProcessWithoutNullStreams
     try {
-      child = start(invocation)
+      child = startProcess(invocation.executable, invocation.args, { cwd: invocation.cwd, env: invocation.env })
     } catch (error) {
       resolve({ exitCode: null, stdoutLines: [], stderr: String((error as Error).message ?? error), spawnErrorCode: (error as NodeJS.ErrnoException).code ?? 'ERR_SPAWN', timedOut: false, aborted: false })
       return
@@ -123,8 +82,9 @@ export const runCliOnce: CliRunner = (invocation) =>
       clearTimeout(timer)
       invocation.signal?.removeEventListener('abort', onAbort)
       // The leader is gone; stop anything it left in its group.
-      clearProcessGroup(child.pid)
-      resolve({ exitCode, stdoutLines, stderr, timedOut, aborted, ...(spawnErrorCode ? { spawnErrorCode } : {}) })
+      void clearProcessGroup(child.pid).catch(() => undefined).then(() => {
+        resolve({ exitCode, stdoutLines, stderr, timedOut, aborted, ...(spawnErrorCode ? { spawnErrorCode } : {}) })
+      })
     }
     child.once('error', (error: NodeJS.ErrnoException) => {
       spawnErrorCode = error.code ?? 'ERROR'

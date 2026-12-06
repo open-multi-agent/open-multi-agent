@@ -37,6 +37,8 @@ export interface WorklineBackendOptions {
   trackFiles?: boolean | { ignore?: readonly string[] }
   /** Passed to the process backend: cap on stdout plus stderr bytes. */
   maxOutputBytes?: number
+  /** See `StartWorklineOptions.stallAfterMs`. */
+  stallAfterMs?: number
 }
 
 /**
@@ -65,6 +67,7 @@ export function worklineRunnerArgs(options: WorklineBackendOptions): string[] {
     }
     for (const entry of ignore) args.push('--ignore', entry)
   }
+  if (options.stallAfterMs !== undefined) args.push('--stall-after-ms', String(options.stallAfterMs))
   // The process backend merges `env` into the host environment; naming these
   // keys tells the runner they were set on purpose and must survive cleaning.
   for (const key of Object.keys(options.env ?? {})) args.push('--keep-env', key)

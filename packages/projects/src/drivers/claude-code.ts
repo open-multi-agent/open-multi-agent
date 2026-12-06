@@ -19,6 +19,7 @@ import {
   WorklineInterjectError,
   WorklineSession,
   clip,
+  errorEvent,
   stripAnsi,
   type StartWorklineOptions,
   type WorklineRun,
@@ -86,6 +87,8 @@ export class ClaudeCodeTranslator {
   result: Json | undefined
   /** Number of `result` lines seen; one per user message. */
   results = 0
+  /** The `error` field of the last assistant message the CLI marked as an API error (`authentication_failed`, `rate_limit`, ...). */
+  apiError: string | undefined
   private readonly textParts: string[] = []
   private readonly pendingTools = new Map<string, { name: string; input: Json }>()
 
@@ -118,8 +121,12 @@ export class ClaudeCodeTranslator {
     }
     if (e.subtype === 'api_retry') {
       const message = String(e.error ?? `API request failed${e.error_status ? ` (${e.error_status})` : ''}; retrying`)
+      const signals = {
+        ...(typeof e.error_status === 'number' ? { httpStatus: e.error_status } : {}),
+        ...(typeof e.error === 'string' ? { claudeError: e.error } : {}),
+      }
       return [
-        { type: 'error', message, retrying: true, ...(e.error_status ? { code: String(e.error_status) } : {}) },
+        errorEvent(message, true, signals, e.error_status ? String(e.error_status) : undefined),
         { type: 'status', status: 'connecting', detail: message },
       ]
     }
@@ -128,6 +135,7 @@ export class ClaudeCodeTranslator {
 
   private assistant(e: Json): WorklineEvent[] {
     const events: WorklineEvent[] = []
+    if (typeof e.error === 'string' && e.error) this.apiError = e.error
     const fromSubagent = e.parent_tool_use_id !== null && e.parent_tool_use_id !== undefined
     for (const block of Array.isArray(e.message?.content) ? e.message.content : []) {
       if (block.type === 'text' && typeof block.text === 'string' && block.text) {
@@ -185,13 +193,18 @@ export class ClaudeCodeTranslator {
       ...(typeof e.total_cost_usd === 'number' ? { costUsd: e.total_cost_usd } : {}),
     }]
     if (e.is_error === true) {
-      events.push({
-        type: 'error',
-        message: String(e.result || e.subtype || 'Claude Code reported an error'),
-        retrying: false,
-        ...(e.api_error_status ? { code: String(e.api_error_status) } : {}),
-      })
+      events.push(errorEvent(
+        String(e.result || e.subtype || 'Claude Code reported an error'),
+        false,
+        {
+          ...(typeof e.api_error_status === 'number' ? { httpStatus: e.api_error_status } : {}),
+          ...(this.apiError ? { claudeError: this.apiError } : {}),
+        },
+        e.api_error_status ? String(e.api_error_status) : undefined,
+      ))
     }
+    // The API error belongs to this result; a later turn starts clean.
+    this.apiError = undefined
     return events
   }
 }
@@ -226,6 +239,7 @@ export function startClaudeCode(options: StartWorklineOptions): WorklineRun {
   let unanswered = 0
   let stderr = ''
   let spawnError: string | undefined
+  let spawnErrorCode: string | undefined
   let markSpawned: (started: boolean) => void = () => {}
   /** Resolves true once the CLI is started, false when the run ends first. */
   const spawned = new Promise<boolean>((resolve) => {
@@ -276,12 +290,16 @@ export function startClaudeCode(options: StartWorklineOptions): WorklineRun {
     const started = child
     const exited = waitForExit(started)
     session.emit({ type: 'status', status: 'connecting' })
-    started.once('error', (err) => {
+    started.once('error', (err: NodeJS.ErrnoException) => {
       spawnError = err.message
+      spawnErrorCode = err.code
     })
+    started.stdout.on('data', () => session.activity())
     started.stderr.on('data', (chunk: Buffer) => {
+      session.activity()
       stderr = (stderr + stripAnsi(chunk.toString('utf8'))).slice(-8192)
     })
+    session.startWatchdog()
     createInterface({ input: started.stdout, crlfDelay: Infinity }).on('line', (line) => {
       let e: Json
       try {
@@ -303,7 +321,7 @@ export function startClaudeCode(options: StartWorklineOptions): WorklineRun {
     const { code } = await exited
     inputClosed = true
     if (quietTimer) clearTimeout(quietTimer)
-    if ((options.processGroup ?? 'own') === 'own') clearProcessGroup(started.pid)
+    await clearProcessGroup(started.pid)
     await waitForOutput(started)
 
     const result = translator.result
@@ -321,14 +339,16 @@ export function startClaudeCode(options: StartWorklineOptions): WorklineRun {
       stderr.trim() ? clip(stderr.trim(), 2000) : undefined,
     ].filter((part): part is string => Boolean(part)).join('\n') || `Claude Code exited with code ${code}`
     // The result line already reported its own error event.
-    if (result?.is_error !== true) session.emit({ type: 'error', message: error, retrying: false })
+    if (result?.is_error !== true) {
+      session.emit(errorEvent(error, false, { ...(spawnErrorCode ? { spawnErrorCode } : {}), exitCode: code }))
+    }
     await session.finish({ ok: false, reason: 'failed', output: translator.output, error })
   }
 
   run().catch(async (err: Error) => {
     markSpawned(false)
     if (child) await stopProcessTree(child).catch(() => undefined)
-    session.emit({ type: 'error', message: `Could not run Claude Code: ${err.message}`, retrying: false })
+    session.emit(errorEvent(`Could not run Claude Code: ${err.message}`, false, { spawnErrorCode: (err as NodeJS.ErrnoException).code }))
     await session.finish({ ok: false, reason: 'failed', output: translator.output, error: err.message })
   })
 
