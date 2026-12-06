@@ -11,7 +11,7 @@ Answers one business decision about a market, such as "should we enter the Germa
 | `report/data.csv` | Every figure used, one row each, with its unit, period, source, and link; the text cites rows by id, such as `[M3]` |
 | `market/`, `competitors/`, `regulation/` | The three research files and their own data tables |
 
-Deliverables are written in the language of your goal. See [`examples/en/`](examples/en/) and [`examples/zh-CN/`](examples/zh-CN/) for one complete run in each language.
+Deliverables are written in the language of your goal. See [`examples/en/`](examples/en/) for one complete, unedited run.
 
 ## What to give it
 
@@ -20,7 +20,7 @@ Deliverables are written in the language of your goal. See [`examples/en/`](exam
 
 ## How it runs
 
-Three worklines research in parallel: **market** size and growth, **competitors**, and **regulation and policy**. When all three are done, **report** merges their data tables and writes the recommendation. Each workline is asked to finish within 15 minutes and keep each file under 1,500 words (2,500 for the report). A full run on Codex took RUNTIME_PLACEHOLDER.
+Three worklines research in parallel: **market** size and growth, **competitors**, and **regulation and policy**. When all three are done, **report** merges their data tables and writes the recommendation. Each workline is asked to finish within 15 minutes and keep each file under 1,500 words (2,500 for the report). A full run on Codex took 29 minutes, including two worklines redone once after review.
 
 ## How it is accepted
 

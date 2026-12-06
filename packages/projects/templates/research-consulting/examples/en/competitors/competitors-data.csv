@@ -1,0 +1,24 @@
+id,metric,value,unit,geography,period,source,url,kind,note
+C1,Heat pumps installed,10000,units,Germany,2025,thermondo press release,https://www.thermondo.de/unternehmen/presse/pressemitteilungen/thermondo-offen-fuer-shk-partner/,reported,Company says over 10000 installed; reported as floor
+C2,Heating installations overall,55000,installations,Germany,2026,thermondo company page,https://www.thermondo.de/unternehmen/ueber-uns/,reported,"Company reports more than 55000; cumulative total, not heat pumps only"
+C3,Enpal advertised start price after assumed subsidy,7999,EUR per unit,Germany,2026,Enpal Wärmepumpe,https://www.enpal.de/waermepumpe,reported,Maximum assumed subsidy; not a gross installed price
+C4,Air-to-water heat pump installed price low before subsidy,29000,EUR per unit,Germany,2026,Enpal Wärmepumpe,https://www.enpal.de/waermepumpe,reported,General company range; actual quote depends on home and scope
+C5,Air-to-water heat pump installed price high before subsidy,47000,EUR per unit,Germany,2026,Enpal Wärmepumpe,https://www.enpal.de/waermepumpe,reported,General company range; actual quote depends on home and scope
+C6,Heat pumps installed,10000,units,Germany,2026,Enpal Handwerkspartner Wärmepumpe,https://talent.enpal.de/hwp-wp,reported,Company says 10000+; reported as floor
+C7,Air-to-water heat pump installed price low before subsidy,17000,EUR per unit,Germany,2026,ntv 1KOMMA5° review,https://www.n-tv.de/energieeffizienz/photovoltaik/1komma5,reported,Third-party article based on provider price indications; individualized quotes required
+C8,Air-to-water heat pump installed price high before subsidy,37000,EUR per unit,Germany,2026,ntv 1KOMMA5° review,https://www.n-tv.de/energieeffizienz/photovoltaik/1komma5,reported,Third-party article based on provider price indications; individualized quotes required
+C9,Air-to-water heat pump installed price low after subsidy,9000,EUR per unit,Germany,2026,ntv 1KOMMA5° review,https://www.n-tv.de/energieeffizienz/photovoltaik/1komma5,reported,Third-party article based on provider price indications; not gross price
+C10,Air-to-water heat pump installed price high after subsidy,15000,EUR per unit,Germany,2026,ntv 1KOMMA5° review,https://www.n-tv.de/energieeffizienz/photovoltaik/1komma5,reported,Third-party article based on provider price indications; not gross price
+C11,Heat pumps sold,10000,units,Germany,2024-2026,1KOMMA5° press release,https://1komma5.com/de/magazin/pressemitteilungen/waermepumpen-nachfrage-steigt-1komma5-erreicht-10000-marke/,reported,Company says more than 10000 since early 2024; sales are not necessarily installed units
+C12,Aira advertised starting customer price after assumed subsidy,7206,EUR per unit,Germany,2026,Aira Luftwärmepumpe,https://www.airahome.com/de-de/waermepumpen,reported,Website advertises from price assuming up to 80 percent subsidy; not gross installed price
+C13,Aira all-inclusive plan annual price from year two,299,EUR per year,Germany,2026,Aira Luftwärmepumpe,https://www.airahome.com/de-de/waermepumpen,reported,Company page states first year free and 299 annual from second year
+C14,Aira German hubs,7,hubs,Germany,2026,Aira Kontakt,https://www.airahome.com/de-de/kontakt,reported,Company lists seven locations in Germany
+C15,Octopus average installation duration,2.4,days,Germany,2026,Octopus Wärmepumpen FAQ,https://octopusenergy.de/faq/waermepumpe/welche-vorteile-hat-eine-waermepumpe-gegenueber-gas-und-oelheizungen,reported,Company-reported average installation duration
+C16,SHK craft businesses,48000,businesses,Germany,2025,Zentralverband SHK SHK-Handwerk 2025 Bilanz,https://www.zvshk.de/presse/medien-center/pressemitteilungen/shk-handwerk-2025-umsatz-und-auftraege-ruecklaeufig-investitionsstau-bremst-branche,reported,Includes several SHK trades; not heat pump installers only
+C17,SHK craft sector employees,390000,people,Germany,2025,Zentralverband SHK SHK-Handwerk 2025 Bilanz,https://www.zvshk.de/presse/medien-center/pressemitteilungen/shk-handwerk-2025-umsatz-und-auftraege-ruecklaeufig-investitionsstau-bremst-branche,reported,Includes several SHK trades
+C18,Company revenue,9,EUR million,Netherlands,Project input,Project inputs,,internal,
+C19,Heat pumps installed annually,900,units per year,Netherlands,Project input,Project inputs,,internal,
+C20,Investment ceiling,1.5,EUR million,Netherlands,Project input,Project inputs,,internal,
+C21,Target payback period,3,year,Netherlands,Project input,Project inputs,,internal,
+C22,Required annual cash contribution for simple payback,0.5,EUR million per year,Netherlands,Derived,Project inputs,,derived,"(C20 / C21); simple payback, excludes tax and discounting"
+C23,Company size,40,people,Netherlands,Project input,Project inputs,,internal,

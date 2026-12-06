@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process'
+import { readdirSync } from 'node:fs'
 import { cp, mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
@@ -323,14 +324,20 @@ describe('acceptance scripts', () => {
 })
 
 describe('examples', () => {
-  for (const language of ['en', 'zh-CN']) {
+  const languages = readdirSync(join(TEMPLATE_DIR, 'examples'))
+  it('include an English run', () => expect(languages).toContain('en'))
+  for (const language of languages) {
     it(`${language} passes every offline acceptance script`, async () => {
       const root = join(tmp, language)
       await cp(join(TEMPLATE_DIR, 'examples', language), root, { recursive: true })
       for (const line of ['market', 'competitors', 'regulation']) expect(rules.checkResearchLine(join(root, line), line), line).toEqual([])
       expect(rules.checkReport(join(root, 'report'))).toEqual([])
-      const report = await readFile(join(root, 'report', 'report.md'), 'utf8')
-      expect(report).not.toMatch(/\/Users\/|\/private\/|\/var\/folders\/|[A-Z]:\\/)
+      const files = (await readdir(root, { recursive: true })).filter((f) => /\.(md|csv)$/.test(f))
+      expect(files.length).toBeGreaterThanOrEqual(10)
+      for (const file of files) {
+        const text = await readFile(join(root, file), 'utf8')
+        expect(text, file).not.toMatch(/\/Users\/|\/home\/|\/private\/|\/var\/folders\/|\/tmp\/|[A-Z]:\\/)
+      }
     })
   }
 })

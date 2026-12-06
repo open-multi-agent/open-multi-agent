@@ -27,7 +27,7 @@ When a source's definition differs from yours, say how in the row's `note`.
 ## 3. Growth
 
 - **History:** a compound annual growth rate from two reported points, as a `derived` row: `(end / start) ^ (1 / years) - 1`, written as a percentage.
-- **Forecast:** who forecasts it, the horizon, the rate, and the scenario if the source gives several. Record it as `estimate`.
+- **Forecast:** who forecasts it, the horizon, the rate, and the scenario if the source gives several. Record it as `estimate`. If the forecaster publishes volumes rather than a rate, state the implied annual rate from the latest actual year to the forecast year as a `derived` row, with the same formula. A forecast without a rate is incomplete.
 - Note recent breaks in the trend (a subsidy cut, a price shock) rather than smoothing over them.
 
 ## 4. Where the volume is
