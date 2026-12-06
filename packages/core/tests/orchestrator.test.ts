@@ -1495,6 +1495,33 @@ describe('OpenMultiAgent', () => {
       expect(synthesisPrompt).not.toContain('## Output Format')
     })
 
+    it('keeps the decomposition output out of the coordinator result', async () => {
+      const plan = '```json\n[{"title": "Plan", "description": "Plan", "assignee": "worker-a"}]\n```'
+      mockAdapterHandler = (options) => {
+        if (options.model === 'worker-model') return 'done'
+        return options.systemPrompt?.includes('## Output Format') ? plan : 'final answer'
+      }
+
+      const oma = new OpenMultiAgent({
+        defaultModel: 'mock-model',
+        defaultProvider: 'openai',
+      })
+      const team = oma.createTeam('t', teamCfg([
+        { ...agentConfig('worker-a'), model: 'worker-model' },
+      ]))
+
+      const result = await oma.runTeam(team, 'First implement, then verify')
+
+      expect(result.agentResults.get('coordinator')?.output).toBe('final answer')
+      expect(result.agentResults.get('coordinator:decompose')?.output).toBe(plan)
+      expect(result.agentResults.get('worker-a')?.output).toBe('done')
+      expect([...result.agentResults.keys()].sort()).toEqual([
+        'coordinator',
+        'coordinator:decompose',
+        'worker-a',
+      ])
+    })
+
     it('applies advanced coordinator options (maxTokens, temperature, tools, disallowedTools)', async () => {
       mockAdapterResponses = [
         '```json\n[{"title": "Inspect", "description": "Inspect", "assignee": "worker-a"}]\n```',
