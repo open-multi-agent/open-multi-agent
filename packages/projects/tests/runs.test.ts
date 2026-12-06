@@ -276,7 +276,7 @@ describe('errors', () => {
     await waitFor(() => h.fake.runs.length === 1, 'started')
     h.fake.last('a').fail('segfault')
     await waitFor(async () => (await stateOf('a')) === 'needs_you', 'needs you')
-    expect(run.view().worklines[0].attention).toEqual({ kind: 'error', code: 'failed', message: 'segfault' })
+    expect(run.view().worklines[0].attention).toEqual({ kind: 'error', code: 'unknown', message: 'segfault' })
     expect(notes).toEqual(['needs_you', 'workline_error'])
     expect(h.fake.of('b')).toHaveLength(0)
     // Handling it brings it back: a message starts the next attempt.
@@ -297,8 +297,38 @@ describe('errors', () => {
     const run = await h.manager.project(h.projectId)
     await run.start()
     await waitFor(async () => (await stateOf('a')) === 'needs_you', 'needs you')
-    expect(run.view().worklines[0].attention).toMatchObject({ kind: 'error', code: 'sign_in_required' })
+    expect(run.view().worklines[0].attention).toMatchObject({ kind: 'error', code: 'signed_out' })
     expect(h.fake.runs).toHaveLength(0)
+  })
+
+  it('flags a silent agent without stopping it and clears the flag when output resumes', async () => {
+    h = await harness([task('a')])
+    const run = await h.manager.project(h.projectId)
+    await run.start()
+    await waitFor(() => h.fake.runs.length === 1, 'running')
+    const fake = h.fake.last('a')
+    fake.emit({ type: 'stalled', silentMs: 600_000 } as never)
+    await waitFor(async () => (await stateOf('a')) === 'needs_you', 'stalled')
+    expect(run.view().worklines[0].attention).toEqual({ kind: 'error', code: 'stalled', message: 'No output for 10 minutes.' })
+    expect((await h.manager.inbox()).items.map((i) => i.kind)).toContain('error')
+    expect(fake.finished).toBe(false)
+
+    fake.emit({ type: 'status', status: 'running' })
+    await waitFor(async () => (await stateOf('a')) === 'running', 'running again')
+    expect(run.view().worklines[0].attention).toBeUndefined()
+    expect((await h.manager.inbox()).items).toHaveLength(0)
+    fake.finish()
+    await waitFor(() => run.view().done, 'done')
+    expect(run.view().worklines[0].state).toBe('completed')
+  })
+
+  it('treats an error without a known category as unknown and ignores errors the agent retries itself', async () => {
+    const { classifyFailure } = await import('../src/index.js')
+    const ev = (e: object) => ({ seq: 0, at: 0, ...e }) as never
+    expect(classifyFailure([ev({ type: 'error', message: 'slow down', retrying: true, category: 'rate_limited' }), ev({ type: 'error', message: 'expired', retrying: false, category: 'signed_out' })], undefined, 0)).toEqual({ action: 'needs_you', code: 'signed_out', message: 'expired' })
+    expect(classifyFailure([ev({ type: 'error', message: 'odd', retrying: false, category: 'made_up' })], undefined, 0)).toEqual({ action: 'needs_you', code: 'unknown', message: 'odd' })
+    expect(classifyFailure([], 'exit 1', 0)).toEqual({ action: 'needs_you', code: 'unknown', message: 'exit 1' })
+    expect(classifyFailure([ev({ type: 'error', message: 'limit', retrying: false, category: 'rate_limited' })], undefined, 2, [1, 1])).toEqual({ action: 'needs_you', code: 'rate_limited', message: 'limit' })
   })
 
   it('refuses agents that have no workline driver yet', async () => {

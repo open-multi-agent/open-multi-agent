@@ -32,27 +32,33 @@ export const WORKLINE_STATES: readonly WorklineState[] = [
 ]
 
 /**
- * Why an ended or failed run needs the person. `code` is stable and the UI words it:
- * - `sign_in_required`: the agent is signed out.
+ * Why an ended or failed run needs the person. `code` is stable and the UI words it.
+ * The first six are the drivers' error categories:
+ * - `signed_out`: the agent is signed out.
  * - `rate_limited`: still rate limited after the automatic retries.
  * - `upstream`: the agent's provider failed.
- * - `stalled`: the agent produced no output for too long.
+ * - `not_installed`: the agent's executable is missing.
+ * - `bad_config`: the agent's own settings are wrong.
+ * - `unknown`: any other failure.
+ * The rest come from running the workline:
+ * - `stalled`: the agent has produced no output for a while; it is still running, and output clears this.
  * - `time_limit`: the workline ran past its `maxMinutes` and was stopped.
  * - `agent_unavailable`: the agent is not installed or not ready.
  * - `agent_unsupported`: no workline driver exists yet for this agent.
- * - `workspace_failed`: the working folder or git worktree could not be prepared.
- * - `failed`: anything else.
+ * - `workspace_failed`: the working folder or git worktree could not be prepared, or its changes could not be committed.
  */
 export type WorklineErrorCode =
-  | 'sign_in_required'
+  | 'signed_out'
   | 'rate_limited'
   | 'upstream'
+  | 'not_installed'
+  | 'bad_config'
+  | 'unknown'
   | 'stalled'
   | 'time_limit'
   | 'agent_unavailable'
   | 'agent_unsupported'
   | 'workspace_failed'
-  | 'failed'
 
 /** A question the agent asked that the person has not answered yet. */
 export interface PendingQuestion {

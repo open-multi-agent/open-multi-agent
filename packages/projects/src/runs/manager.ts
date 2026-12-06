@@ -689,7 +689,7 @@ export class ProjectRun {
     this.live.set(task.id, live)
     this.emitWorkline(task)
     void this.runAttempt(task, rec, live, reason)
-      .catch((error: unknown) => this.endWithError(task, rec, live, 'failed', (error as Error).message ?? String(error)))
+      .catch((error: unknown) => this.endWithError(task, rec, live, 'unknown', (error as Error).message ?? String(error)))
       .finally(finish)
   }
 
@@ -708,7 +708,8 @@ export class ProjectRun {
       executable = await this.manager.options.agents.requireExecutable(agent)
     } catch (error) {
       if (error instanceof AgentUnavailableError) {
-        const code = error.status.state === 'signed_out' ? 'sign_in_required' : 'agent_unavailable'
+        const state = error.status.state
+        const code = state === 'signed_out' || state === 'not_installed' ? state : 'agent_unavailable'
         return this.endWithError(task, rec, live, code, error.message)
       }
       throw error
@@ -819,6 +820,17 @@ export class ProjectRun {
         live.events.push(event)
         changed = false
         break
+      case 'status':
+        // Output after a stall: the agent is working again.
+        if (event.status !== 'running' || rec.state !== 'needs_you' || rec.attention?.kind !== 'error' || rec.attention.code !== 'stalled') {
+          changed = false
+          break
+        }
+        delete rec.attention
+        rec.state = rec.questions.length > 0 ? 'needs_you' : 'running'
+        if (rec.questions.length > 0) rec.attention = { kind: 'question' }
+        this.manager.emit({ type: 'inbox_changed' })
+        break
       case 'question': {
         if (live.intent) break
         const id = `${live.attempt}-${event.id || rec.questions.length}`
@@ -829,7 +841,14 @@ export class ProjectRun {
         break
       }
       default:
-        changed = false
+        // The drivers' no-output watchdog. The agent keeps running; the person decides whether to wait or stop it.
+        if ((event as { type: string }).type === 'stalled' && !live.intent && rec.state === 'running') {
+          const minutes = Math.round(Number((event as { silentMs?: unknown }).silentMs ?? 0) / 60_000)
+          this.needsYou(task, rec, { kind: 'error', code: 'stalled', message: `No output for ${minutes} minutes.` })
+          this.manager.emit({ type: 'inbox_changed' })
+        } else {
+          changed = false
+        }
     }
     if (changed) {
       rec.updatedAt = iso()
@@ -940,7 +959,7 @@ export class ProjectRun {
         ...(this.settings.templateId ? { templateId: this.settings.templateId } : {}),
       })
     } catch (error) {
-      if (rec.state === 'reviewing') this.needsYou(task, rec, { kind: 'error', code: 'failed', message: `The review could not run: ${(error as Error).message}` })
+      if (rec.state === 'reviewing') this.needsYou(task, rec, { kind: 'error', code: 'unknown', message: `The review could not run: ${(error as Error).message}` })
       return
     }
     // The person may have stopped, closed, or rerun the workline while it was reviewed.
