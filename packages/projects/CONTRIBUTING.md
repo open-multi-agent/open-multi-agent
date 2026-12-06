@@ -29,7 +29,10 @@ CI runs the tests, the build, and the smoke test on Ubuntu, macOS, and Windows.
 ```
 src/                         local service (Node): HTTP API, project folders, CLI
 src/third_party/open-design/ code ported from Open Design, under Apache-2.0
-web/                         web UI (React); Vite builds it into dist/web
+web/                         web UI (React, Tailwind CSS 4, Radix); Vite builds it into dist/web
+web/src/app/                 app shell: router, sidebar, layouts, toasts, shared state
+web/src/pages/<screen>/      one folder per screen, with a routes.ts
+web/src/components/ui/       base components (button, dialog, select, ...)
 web/src/i18n/                UI string tables: en.ts and zh-CN.ts
 tests/                       unit tests
 scripts/smoke.mjs            smoke test for the built service
@@ -69,9 +72,45 @@ One project is one folder the user can see and back up:
 
 The folder is named after the project. Characters Windows forbids become `-`, leading dots and trailing dots or spaces are dropped, the name is cut at 80 characters, and a name already taken (compared the way the file system compares) gets ` 2`, ` 3`, and so on. `project.json` is written last, so a folder that has one is complete. Raise `schemaVersion` when a change would break a reader of the old format.
 
+## Web UI
+
+Import web modules through the `@/` alias, which points at `web/src/`.
+
+**Design rules** live at the top of `web/src/index.css`: six type sizes (11, 12, 13, 15, 17, 22 px; 13 is the base), greys plus ink, and colour only for state (amber `warn` waits on the user, emerald `brand` is done, red `destructive` failed). Shadows (`shadow-float`, `shadow-dialog`) are only for things that float: menus, popovers, dialogs, toasts. Use the theme tokens (`bg-sidebar`, `text-muted-foreground`, `text-subtle`, `bg-selected`, ...) rather than raw colours, so dark mode keeps working.
+
+**Components.** Build from these before writing new ones:
+
+| Import | What |
+|---|---|
+| `@/components/ui/button` | `Button` with variants `default`, `outline`, `ghost`, `secondary`, `destructive`, `link` and sizes `default`, `sm`, `xs`, `lg`, `icon` |
+| `@/components/ui/dialog` | `Dialog`, `DialogContent`, `DialogTitle`, ... (Radix) |
+| `@/components/ui/dropdown-menu` | `DropdownMenu`, `DropdownMenuContent`, `DropdownMenuItem`, ... (Radix) |
+| `@/components/ui/select` | `Select`, `SelectTrigger`, `SelectContent`, `SelectItem` (Radix) |
+| `@/components/ui/tooltip` | `Tooltip`, `TooltipTrigger`, `TooltipContent`; the provider is already mounted |
+| `@/components/ui/input` | `Input` |
+| `@/components/common` | `Logo`, `StatusIcon` (the four status visuals), `ProgressRing`, `FailedIcon` |
+| `@/components/settings-window` | `SettingsWindow`, `SettingsGroup`, `SettingsRow`: the settings dialog layout |
+| `@/app/toast` | `useToast()`: one-line receipts at the bottom of the window |
+| `@/app/shell` | `useShell()`: the project list (`projects`, `refreshProjects`), the app settings window, and the sidebar's "New project" requests |
+| `@/api/http` | `getJson`, `sendJson`, `ApiError` for calls to the service; put each area's calls in its own file under `web/src/api/` |
+| `@/lib/utils` | `cn()` to merge class names |
+
+**Screens.** Each screen lives in its own folder under `web/src/pages/` with a `routes.ts`:
+
+```ts
+import type { PageRoute } from '@/app/routes'
+import { Templates } from './Templates'
+
+export const routes: readonly PageRoute[] = [{ path: '/templates', component: Templates }]
+```
+
+The app finds every `pages/*/routes.ts` on its own, so adding a screen edits no shared file. Paths are [wouter](https://github.com/molefrog/wouter) patterns: read parameters with `useParams()` and move with `useLocation()` or `<Link>`. A screen sits beside the sidebar unless its route sets `layout: 'bare'`, which gives it the whole window. A path two screens claim is an error, and an unknown path goes to `/`.
+
 ## UI text
 
 The UI is in Chinese and English. Every string it shows comes from the tables in `web/src/i18n/`; components look strings up with `t('key')` and never write text inline. Add each new key to `en.ts` and `zh-CN.ts` together: the compiler rejects a table that is missing a key, and `tests/i18n.test.ts` fails on text written inline in a component.
+
+Both tables have one section per screen, in the same order. Name a key `<section>.<name>`, such as `home.composerPlaceholder` or `templates.useTemplate`, and add it only inside its screen's section, so work on different screens never edits the same lines. Words every screen shares go in the app shell section (`common.`, `nav.`, `status.`).
 
 ## Code from Open Design
 

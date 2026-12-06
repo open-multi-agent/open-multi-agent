@@ -25,7 +25,7 @@ describe('string tables', () => {
   })
 
   it('name each language in that language', () => {
-    expect(translate('zh-CN', 'language.name')).toBe('中文')
+    expect(translate('zh-CN', 'language.name')).toBe('简体中文')
     expect(translate('en', 'language.name')).toBe('English')
   })
 })
