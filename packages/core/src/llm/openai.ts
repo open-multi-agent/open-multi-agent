@@ -65,10 +65,41 @@ import {
   createToolCallSlotResolver,
 } from './openai-common.js'
 import { assertValidMessages } from './validate.js'
-import { incompleteStreamError } from '../errors.js'
+import { incompleteStreamError, StructuredOutputRejectedError } from '../errors.js'
 import type { ReasoningOutboundOptions } from './reasoning-fallback.js'
 import { extractToolCallsFromText } from '../tool/text-tool-extractor.js'
 import { createEgressFetch } from './egress.js'
+
+// ---------------------------------------------------------------------------
+// Native structured output
+// ---------------------------------------------------------------------------
+
+/** The only endpoint whose `json_schema` support OMA relies on. */
+const OPENAI_OFFICIAL_BASE_URL = 'https://api.openai.com/v1'
+
+/**
+ * Model families documented to accept `response_format: { type: 'json_schema' }`
+ * (gpt-4o-mini, gpt-4o-2024-08-06 and later snapshots, and newer families).
+ * A model outside this table never gets a response format.
+ */
+const OPENAI_STRUCTURED_OUTPUT_MODEL = /^(?:gpt-4o(?:-mini)?(?:-\d{4}-\d{2}-\d{2})?|gpt-4\.1(?:-[a-z0-9.-]+)?|gpt-5(?:[.-][a-z0-9.-]+)?|gpt-6(?:[.-][a-z0-9.-]+)?|o3(?:-[a-z0-9.-]+)?|o4-mini(?:-[a-z0-9.-]+)?)$/
+/** Snapshots inside those families that predate structured outputs. */
+const OPENAI_STRUCTURED_OUTPUT_EXCLUDED = new Set(['gpt-4o-2024-05-13'])
+
+/** @internal Exported for tests. */
+export function isOpenAIStructuredOutputModel(model: string): boolean {
+  return OPENAI_STRUCTURED_OUTPUT_MODEL.test(model) && !OPENAI_STRUCTURED_OUTPUT_EXCLUDED.has(model)
+}
+
+function normalizeBaseURL(url: string): string {
+  return url.trim().replace(/\/+$/, '')
+}
+
+/** HTTP statuses a refused response format can come back with. */
+function isRequestRejection(error: unknown): boolean {
+  const status = (error as { status?: unknown } | null)?.status
+  return status === 400 || status === 422
+}
 
 // ---------------------------------------------------------------------------
 // Adapter implementation
@@ -99,6 +130,8 @@ export class OpenAIAdapter implements LLMAdapter {
   }
 
   readonly #client: OpenAI
+  /** True when requests go to {@link OPENAI_OFFICIAL_BASE_URL}. */
+  readonly #officialEndpoint: boolean
 
   constructor(
     apiKey?: string,
@@ -106,6 +139,9 @@ export class OpenAIAdapter implements LLMAdapter {
     egressPolicy?: EgressPolicy,
     egressProvider = 'openai',
   ) {
+    // Same resolution order as the OpenAI SDK.
+    const effectiveBaseURL = baseURL ?? process.env['OPENAI_BASE_URL'] ?? OPENAI_OFFICIAL_BASE_URL
+    this.#officialEndpoint = normalizeBaseURL(effectiveBaseURL) === OPENAI_OFFICIAL_BASE_URL
     this.#client = new OpenAI({
       apiKey: apiKey ?? process.env['OPENAI_API_KEY'],
       baseURL,
@@ -146,6 +182,51 @@ export class OpenAIAdapter implements LLMAdapter {
   }
 
   /**
+   * Structured outputs are honored only for the `openai` provider talking to
+   * OpenAI's own endpoint with a model from the documented table. Subclasses
+   * for other OpenAI-compatible providers, and any custom `baseURL` or
+   * `OPENAI_BASE_URL`, report `false`: whether those servers accept
+   * `json_schema` is not something OMA can know.
+   */
+  supportsNativeStructuredOutput(model: string): boolean {
+    return this.name === 'openai' && this.#officialEndpoint && isOpenAIStructuredOutputModel(model)
+  }
+
+  /** `response_format` for this call, or `undefined` when none is sent. */
+  #responseFormat(options: LLMChatOptions): Record<string, unknown> | undefined {
+    const format = options.responseFormat
+    if (format === undefined || !this.supportsNativeStructuredOutput(options.model)) return undefined
+    return {
+      response_format: {
+        type: 'json_schema',
+        json_schema: { name: format.name, schema: format.schema, strict: format.strict },
+      },
+    }
+  }
+
+  /**
+   * Turn a refused request that carried a response format into
+   * {@link StructuredOutputRejectedError}. Any 400 or 422 counts: an
+   * unsupported schema, an unsupported model, and parameter conflicts all
+   * arrive that way, and resending without the format costs one request at
+   * worst.
+   */
+  async #send<T>(
+    responseFormat: Record<string, unknown> | undefined,
+    model: string,
+    request: () => PromiseLike<T> | T,
+  ): Promise<T> {
+    try {
+      return await request()
+    } catch (error) {
+      if (responseFormat !== undefined && isRequestRejection(error)) {
+        throw new StructuredOutputRejectedError(this.name, model, error)
+      }
+      throw error
+    }
+  }
+
+  /**
    * Build provider-specific request fields while preserving the caller's
    * `extraBody` as the final override layer.
    *
@@ -178,8 +259,9 @@ export class OpenAIAdapter implements LLMAdapter {
   async chat(messages: LLMMessage[], options: LLMChatOptions): Promise<LLMResponse> {
     assertValidMessages(messages)
     const openAIMessages = buildOpenAIMessageList(messages, options.systemPrompt, this.buildMessageOptions(options))
+    const responseFormat = this.#responseFormat(options)
 
-    const completion = await this.#client.chat.completions.create(
+    const completion = await this.#send(responseFormat, options.model, () => this.#client.chat.completions.create(
       {
         // Sampling params first so extraBody can override them. Structural
         // fields (model/messages/tools/stream) come after extraBody so users
@@ -197,6 +279,7 @@ export class OpenAIAdapter implements LLMAdapter {
         model: options.model,
         messages: openAIMessages,
         tools: options.tools ? options.tools.map(toOpenAITool) : undefined,
+        ...responseFormat,
         stream: false,
         // Cast covers `top_k` / `min_p` and arbitrary `extraBody` keys,
         // which local OpenAI-compatible servers (vLLM, llama-server) accept
@@ -205,7 +288,7 @@ export class OpenAIAdapter implements LLMAdapter {
       {
         signal: options.abortSignal,
       },
-    )
+    ))
 
     const toolNames = options.tools?.map(t => t.name)
     return fromOpenAICompletion(completion, toolNames, this.name)
@@ -231,9 +314,10 @@ export class OpenAIAdapter implements LLMAdapter {
   ): AsyncIterable<StreamEvent> {
     assertValidMessages(messages)
     const openAIMessages = buildOpenAIMessageList(messages, options.systemPrompt, this.buildMessageOptions(options))
+    const responseFormat = this.#responseFormat(options)
 
     // We request usage in the final chunk so we can include it in the `done` event.
-    const streamResponse = await this.#client.chat.completions.create(
+    const streamResponse = await this.#send(responseFormat, options.model, () => this.#client.chat.completions.create(
       {
         // See chat() above for the rationale behind this field ordering.
         ...openAIMaxTokensParam(options.model, options.maxTokens),
@@ -249,13 +333,14 @@ export class OpenAIAdapter implements LLMAdapter {
         model: options.model,
         messages: openAIMessages,
         tools: options.tools ? options.tools.map(toOpenAITool) : undefined,
+        ...responseFormat,
         stream: true,
         stream_options: { include_usage: true },
       } as ChatCompletionCreateParamsStreaming,
       {
         signal: options.abortSignal,
       },
-    )
+    ))
 
     // Accumulate state across chunks.
     let completionId = ''

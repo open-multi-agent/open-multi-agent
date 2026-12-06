@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+### Added
+
+- `AgentConfig.outputSchemaMode` and `CoordinatorConfig.outputSchemaMode`. The
+  default, `'prompt'`, is today's behavior. `'auto'` also asks the provider to
+  constrain the reply to `outputSchema` when the adapter supports the model;
+  among built-in adapters that is the `openai` provider on OpenAI's own
+  endpoint with a supported model, for agents without tools. The reply is
+  still validated against `outputSchema`. When the provider refuses the
+  format, the call is sent once more without it and `onWarning` reports the
+  refusal.
+- `LLMChatOptions.responseFormat`, the optional
+  `LLMAdapter.supportsNativeStructuredOutput(model)` method, and
+  `StructuredOutputRejectedError`, so custom adapters can honor a response
+  format and fall back the same way.
+
 ## 1.27.0 - 2026-12-04
 
 ### Breaking changes

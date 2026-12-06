@@ -164,6 +164,30 @@ export class StructuredOutputValidationError extends Error {
 }
 
 /**
+ * Thrown by an adapter when the provider refuses a request that carried
+ * {@link LLMChatOptions.responseFormat}. The agent runner catches it, stops
+ * sending a response format for the rest of that runner's life, and sends the
+ * same call once more without it, so the call proceeds exactly as an
+ * `outputSchemaMode: 'prompt'` call would. `cause` is the provider error.
+ */
+export class StructuredOutputRejectedError extends Error {
+  readonly code = 'STRUCTURED_OUTPUT_REJECTED'
+
+  constructor(
+    readonly provider: string,
+    readonly model: string,
+    readonly cause?: unknown,
+  ) {
+    const detail = cause instanceof Error ? `: ${cause.message}` : ''
+    super(
+      `${provider} rejected the response format for model "${model}"${detail}`,
+      cause !== undefined ? { cause } : undefined,
+    )
+    this.name = 'StructuredOutputRejectedError'
+  }
+}
+
+/**
  * Raised when a provider returns a tool-call type that OMA cannot execute.
  *
  * OMA exposes JSON-schema function tools. Failing loudly keeps an upstream

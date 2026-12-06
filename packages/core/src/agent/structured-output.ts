@@ -5,7 +5,7 @@
  * that agents can return typed, schema-validated output.
  */
 
-import type { ZodSchema } from '../types.js'
+import type { LLMResponseFormat, ZodSchema } from '../types.js'
 import { zodToJsonSchema } from '../tool/framework.js'
 import { formatValidationIssues } from '../utils/validation-issues.js'
 
@@ -137,4 +137,248 @@ export function validateOutput(schema: ZodSchema, data: unknown): unknown {
     rootLabel: '(root)',
   })
   throw new Error(`Output validation failed:\n${issues}`)
+}
+
+// ---------------------------------------------------------------------------
+// Provider-side (native) response format
+// ---------------------------------------------------------------------------
+
+/**
+ * A response format derived from an agent's `outputSchema`, plus the step that
+ * turns a reply written against it back into the shape `outputSchema` expects.
+ *
+ * @internal
+ */
+export interface NativeOutputPlan {
+  readonly responseFormat: LLMResponseFormat
+  /**
+   * Undo the strict-subset rewrite on a parsed reply: take the value out of
+   * the root wrapper (when the schema root is not an object) and drop `null`
+   * from properties that were optional but not nullable. Values that do not
+   * have the expected shape are returned unchanged for validation to reject.
+   */
+  readonly decode: (value: unknown) => unknown
+}
+
+/** Name sent with the response format. */
+const RESPONSE_FORMAT_NAME = 'response'
+
+/** Property that carries a non-object root through the object-only root rule. */
+const ROOT_WRAPPER_KEY = 'value'
+
+/** String formats OpenAI's strict mode accepts; others are dropped. */
+const STRICT_STRING_FORMATS = new Set([
+  'date-time', 'time', 'date', 'duration', 'email', 'hostname', 'ipv4', 'ipv6', 'uuid',
+])
+
+const PRIMITIVE_TYPES = new Set(['string', 'number', 'integer', 'boolean', 'null'])
+
+class UnsupportedSchemaError extends Error {}
+
+type Decoder = (value: unknown) => unknown
+const identity: Decoder = (value) => value
+
+interface StrictNode {
+  readonly schema: Record<string, unknown>
+  readonly decode: Decoder
+  readonly acceptsNull: boolean
+  readonly isObject: boolean
+  readonly keys?: ReadonlySet<string>
+}
+
+/**
+ * Build the provider-side response format for `schema`, or report why the
+ * schema cannot be expressed in the strict subset.
+ *
+ * The rewrite only ever loosens constraints the provider cannot express
+ * (`const` becomes a one-value `enum`, unsupported string formats and
+ * `default` are dropped): the reply is still validated against `schema`
+ * afterwards. Shapes the subset cannot describe at all (`any`, records,
+ * tuples, intersections, `not`) make the whole schema unsupported.
+ *
+ * @internal
+ */
+export function buildNativeOutputPlan(
+  schema: ZodSchema,
+): { readonly ok: true; readonly plan: NativeOutputPlan } | { readonly ok: false; readonly reason: string } {
+  let root: StrictNode
+  try {
+    root = toStrictNode(zodToJsonSchema(schema), '(root)')
+  } catch (error) {
+    if (error instanceof UnsupportedSchemaError) return { ok: false, reason: error.message }
+    throw error
+  }
+
+  if (root.isObject) {
+    return {
+      ok: true,
+      plan: {
+        responseFormat: { type: 'json_schema', name: RESPONSE_FORMAT_NAME, schema: root.schema, strict: true },
+        decode: root.decode,
+      },
+    }
+  }
+
+  const wrapped: Record<string, unknown> = {
+    type: 'object',
+    properties: { [ROOT_WRAPPER_KEY]: root.schema },
+    required: [ROOT_WRAPPER_KEY],
+    additionalProperties: false,
+  }
+  return {
+    ok: true,
+    plan: {
+      responseFormat: { type: 'json_schema', name: RESPONSE_FORMAT_NAME, schema: wrapped, strict: true },
+      decode: (value) => isPlainObject(value) && Object.keys(value).length === 1 && ROOT_WRAPPER_KEY in value
+        ? root.decode(value[ROOT_WRAPPER_KEY])
+        : value,
+    },
+  }
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+}
+
+function toStrictNode(node: unknown, path: string): StrictNode {
+  if (!isPlainObject(node)) throw new UnsupportedSchemaError(`${path}: not a schema object`)
+  const out: Record<string, unknown> = {}
+  if (typeof node.description === 'string') out.description = node.description
+
+  for (const key of Object.keys(node)) {
+    if (![
+      'description', 'type', 'enum', 'const', 'format', 'default',
+      'properties', 'required', 'additionalProperties', 'items', 'anyOf',
+    ].includes(key)) {
+      throw new UnsupportedSchemaError(`${path}: "${key}" is not supported`)
+    }
+  }
+
+  if (Array.isArray(node.anyOf)) {
+    if (node.type !== undefined || node.properties !== undefined || node.items !== undefined) {
+      throw new UnsupportedSchemaError(`${path}: "anyOf" beside other keywords is not supported`)
+    }
+    const options = node.anyOf.map((option, index) => toStrictNode(option, `${path}.anyOf[${index}]`))
+    out.anyOf = options.map((option) => option.schema)
+    return {
+      schema: out,
+      acceptsNull: options.some((option) => option.acceptsNull),
+      isObject: false,
+      decode: (value) => {
+        if (Array.isArray(value)) {
+          const branch = options.find((option) => option.schema.type === 'array')
+          return branch ? branch.decode(value) : value
+        }
+        if (isPlainObject(value)) {
+          const keys = Object.keys(value)
+          const branch = options.find((option) => option.isObject
+            && option.keys!.size === keys.length
+            && keys.every((key) => option.keys!.has(key)))
+          return branch ? branch.decode(value) : value
+        }
+        return value
+      },
+    }
+  }
+
+  if ('const' in node) {
+    const value = node.const
+    if (value === null) return { schema: { ...out, type: 'null' }, acceptsNull: true, isObject: false, decode: identity }
+    const type = typeof value === 'string' ? 'string'
+      : typeof value === 'number' ? 'number'
+      : typeof value === 'boolean' ? 'boolean'
+      : undefined
+    if (type === undefined) throw new UnsupportedSchemaError(`${path}: non-primitive "const" is not supported`)
+    return { schema: { ...out, type, enum: [value] }, acceptsNull: false, isObject: false, decode: identity }
+  }
+
+  if (Array.isArray(node.enum)) {
+    if (!node.enum.every((value) => value === null || ['string', 'number', 'boolean'].includes(typeof value))) {
+      throw new UnsupportedSchemaError(`${path}: non-primitive "enum" values are not supported`)
+    }
+    const valueTypes = new Set(node.enum.filter((value) => value !== null).map((value) => typeof value))
+    if (typeof node.type === 'string') out.type = node.type
+    else if (valueTypes.size === 1) out.type = [...valueTypes][0]
+    out.enum = [...node.enum]
+    return { schema: out, acceptsNull: node.enum.includes(null), isObject: false, decode: identity }
+  }
+
+  const types = typeof node.type === 'string' ? [node.type]
+    : Array.isArray(node.type) ? node.type
+    : []
+  if (types.length === 0) throw new UnsupportedSchemaError(`${path}: a schema without a type is not supported`)
+  const acceptsNull = types.includes('null')
+  const nonNull = types.filter((type) => type !== 'null')
+
+  if (nonNull.length === 1 && nonNull[0] === 'object') {
+    if (node.additionalProperties !== undefined && typeof node.additionalProperties !== 'boolean') {
+      throw new UnsupportedSchemaError(`${path}: objects with schema-valued "additionalProperties" are not supported`)
+    }
+    const properties = isPlainObject(node.properties) ? node.properties : {}
+    const required = new Set(Array.isArray(node.required) ? node.required as string[] : [])
+    const outProperties: Record<string, unknown> = {}
+    const decoders = new Map<string, Decoder>()
+    const dropNull = new Set<string>()
+    for (const [key, child] of Object.entries(properties)) {
+      const strict = toStrictNode(child, `${path}.${key}`)
+      decoders.set(key, strict.decode)
+      if (required.has(key) || strict.acceptsNull) {
+        outProperties[key] = strict.schema
+      } else {
+        outProperties[key] = withNull(strict.schema)
+        dropNull.add(key)
+      }
+    }
+    out.type = 'object'
+    out.properties = outProperties
+    out.required = Object.keys(outProperties)
+    out.additionalProperties = false
+    return {
+      schema: acceptsNull ? withNull(out) : out,
+      acceptsNull,
+      isObject: !acceptsNull,
+      keys: new Set(Object.keys(outProperties)),
+      decode: (value) => {
+        if (!isPlainObject(value)) return value
+        const decoded: Record<string, unknown> = {}
+        for (const [key, item] of Object.entries(value)) {
+          if (item === null && dropNull.has(key)) continue
+          const decode = decoders.get(key)
+          decoded[key] = decode ? decode(item) : item
+        }
+        return decoded
+      },
+    }
+  }
+
+  if (nonNull.length === 1 && nonNull[0] === 'array') {
+    if (node.items === undefined) throw new UnsupportedSchemaError(`${path}: arrays without "items" are not supported`)
+    const items = toStrictNode(node.items, `${path}[]`)
+    out.type = 'array'
+    out.items = items.schema
+    return {
+      schema: acceptsNull ? withNull(out) : out,
+      acceptsNull,
+      isObject: false,
+      decode: (value) => Array.isArray(value) ? value.map(items.decode) : value,
+    }
+  }
+
+  if (!nonNull.every((type) => PRIMITIVE_TYPES.has(type))) {
+    throw new UnsupportedSchemaError(`${path}: type ${JSON.stringify(node.type)} is not supported`)
+  }
+  out.type = node.type
+  if (typeof node.format === 'string' && STRICT_STRING_FORMATS.has(node.format)) out.format = node.format
+  return { schema: out, acceptsNull, isObject: false, decode: identity }
+}
+
+/** Add `null` to a strict schema, for a property the model may leave empty. */
+function withNull(schema: Record<string, unknown>): Record<string, unknown> {
+  if (typeof schema.type === 'string' && PRIMITIVE_TYPES.has(schema.type) && schema.enum === undefined) {
+    return { ...schema, type: [schema.type, 'null'] }
+  }
+  if (Array.isArray(schema.anyOf)) {
+    return { ...schema, anyOf: [...schema.anyOf, { type: 'null' }] }
+  }
+  return { anyOf: [schema, { type: 'null' }] }
 }
