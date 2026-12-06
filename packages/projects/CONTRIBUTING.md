@@ -45,6 +45,7 @@ web/src/pages/<screen>/      one folder per screen, with a routes.ts
 web/src/settings/            the app settings window
 web/src/components/ui/       base components (button, dialog, select, ...)
 web/src/i18n/                UI string tables: en.ts and zh-CN.ts
+desktop/                     desktop app (Electron): its own package and lockfile, outside the npm workspaces
 tests/                       unit tests
 scripts/smoke.mjs            smoke test for the built service
 scripts/live-workline.ts     live checks of the drivers against a signed-in agent (never in CI)
@@ -88,6 +89,45 @@ The service runs agents that act on this computer, so it is reachable only from 
 | `DELETE` | `/api/projects/:id/memory/:name` | Removes one memory entry |
 
 Errors are `{ "error": { "code", "message" } }`. Run routes answer `400` (`invalid_input`), `404` (`not_found`), or `409` (`conflict`: the action does not fit the workline's or project's state).
+
+## Desktop app
+
+`desktop/` packages the service and the web UI as a desktop app. It is a window onto the service and adds nothing between the two: the window loads the service's own origin, so the three local-safety properties above hold unchanged.
+
+`desktop/` is a separate npm package with its own `package-lock.json`, and it is not one of the repository's workspaces. Electron and electron-builder are installed only when you work on the app and in the `Projects desktop` workflow; `npm ci` at the root, the CI workflow, and `npm run verify` never download them.
+
+```bash
+npm run build -w @open-multi-agent/projects   # at the repository root: the service the app runs
+cd packages/projects/desktop
+npm ci                                        # downloads Electron, so `npm start` can run it
+npm start                                     # builds the main process and opens the app on this checkout's service
+npm run pack:mac                              # stages the service and builds a dmg for this Mac in out/
+```
+
+To keep Electron's downloads off a full disk, set `ELECTRON_CACHE` and `ELECTRON_BUILDER_CACHE` to a folder on another volume first.
+
+- **Service.** The app starts `dist/cli.js` from `Resources/service` with its own Electron binary running as Node (`ELECTRON_RUN_AS_NODE=1`) and an IPC channel. Over that channel the service sends `{ type: "ready", url }` once it listens, or `{ type: "error", code, message }` if it cannot start; it stops on `{ type: "stop" }` and when the channel closes, so a crashed app never leaves it running. Both paths are the same stop as `SIGTERM`: `RunningServer.close()`, then exit. Anything the service must clean up on exit, such as the agent processes of running worklines, belongs on that path, and the app quitting reaches it. `ELECTRON_RUN_AS_NODE` stays set for the service's children, so a workline runner started with `process.execPath` runs as Node too; `cleanAgentEnv` removes it before any agent starts, so an agent can still run Electron apps.
+- **Port.** The first launch asks for port `0`; later launches ask for the port the service had last time and fall back to `0` when it is taken. A stable port keeps the UI's local storage, which belongs to one origin, across launches.
+- **Staging.** `npm run stage` copies the built service into `desktop/stage/service`: `dist/`, `templates/`, the Open Design `LICENSE` next to the ported code, and a `node_modules/` holding exactly the production dependencies, at the versions the root lockfile installed. Optional peer dependencies of core stay out, so in the app the coordinator's API fallback supports only providers that need no optional SDK. It then starts a copy of the staged service outside the checkout and loads its home page, so a missing dependency fails the build. A new runtime dependency of the service needs no change here.
+- **Window.** Context isolation and the renderer sandbox are on; the page gets no Node access. Links to other origins open in the default browser, and nothing else can be loaded in the window.
+- **Data.** The service keeps its folders: projects in `~/OMA Projects`, settings in the folder described under [Agents](#agents). Electron's own data goes in a `Desktop` subfolder of that settings folder, and the service log in `~/Library/Logs/OMA Projects/service.log` on macOS.
+
+### What the app gives the web UI
+
+The UI must also work in a plain browser, so it treats both of these as optional:
+
+- **Back in front.** Each time the app comes back to the foreground (macOS: the app becomes active; elsewhere: one of its windows gets focus), the window receives a DOM event, `window.addEventListener('oma:foreground', ...)`. Rescanning agents on it is the UI's job (`POST /api/agents/rescan`).
+- **`window.omaDesktop`.** Present only in the app; the type is `OmaDesktopBridge` in `desktop/src/bridge.ts`.
+
+| Method | Result |
+|---|---|
+| `getAppInfo()` | `{ version, platform, arch }` of the app |
+| `getUpdate()` | The `UpdateCheck` from the check the app starts at launch, waiting for it if it is still running |
+| `checkForUpdate()` | Checks again and returns the new `UpdateCheck` |
+
+`UpdateCheck` is `{ status, currentVersion, latestVersion, releaseUrl, checkedAt, error? }`. `status` is `available` when GitHub has a newer published release tagged `projects-v<version>`, `up_to_date`, or `unknown` when the check failed, in which case the UI shows nothing. `releaseUrl` is always a `https://github.com/` release page; the UI can link to it, and the app opens it in the browser. The check never downloads anything, has a 10-second limit, and never delays or fails the launch.
+
+Releases, signing, and the secrets they need are in [`desktop/RELEASING.md`](desktop/RELEASING.md).
 
 ## Agents
 
@@ -264,7 +304,9 @@ A template is a folder with a `template.yaml` that fixes a project's worklines, 
 - Ported code lives only in `src/third_party/open-design/`.
 - Each ported file keeps the upstream copyright and license header it had, and adds a header naming the upstream path and commit and stating that we changed it.
 - Each ported file is listed in that folder's [README](src/third_party/open-design/README.md), which also has the exact header to use.
-- The upstream `LICENSE` sits in that folder, and any distribution of OMA Projects ships it.
+- The upstream `LICENSE` sits in that folder, and any distribution of OMA Projects ships it. The desktop app's staging step copies it next to the compiled ported code.
+
+`desktop/` follows Open Design's desktop packaging in approach (the service started by the app's own binary as Node, ad hoc signing for unsigned builds, the entitlements, notarization through electron-builder) but contains no code copied from it. Code ported into `desktop/` later goes in `desktop/src/third_party/open-design/` under the same four rules, with its own `LICENSE` and README.
 
 ## License of contributions
 

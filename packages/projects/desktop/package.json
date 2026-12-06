@@ -1,0 +1,25 @@
+{
+  "name": "oma-projects-desktop",
+  "productName": "OMA Projects",
+  "version": "0.0.0",
+  "private": true,
+  "description": "OMA Projects desktop app: a window onto the local service.",
+  "type": "module",
+  "main": "dist/main.js",
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "stage": "node scripts/stage.mjs",
+    "start": "npm run build && electron .",
+    "pack:mac": "npm run build && npm run stage && electron-builder --mac --config electron-builder.config.mjs --publish never"
+  },
+  "license": "MIT",
+  "author": "OMA Projects authors",
+  "homepage": "https://github.com/open-multi-agent/open-multi-agent/tree/main/packages/projects",
+  "devDependencies": {
+    "@types/node": "22.19.15",
+    "electron": "45.4.1",
+    "electron-builder": "26.18.0",
+    "typescript": "5.9.3"
+  }
+}
