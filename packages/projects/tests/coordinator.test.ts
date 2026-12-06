@@ -2,6 +2,7 @@ import { spawn, type ChildProcess } from 'node:child_process'
 import { chmod, copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import type { LLMAdapter, LLMChatOptions, LLMMessage, LLMResponse, StreamEvent } from '@open-multi-agent/core'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import {
@@ -14,6 +15,7 @@ import {
   savePlanAndBriefs,
   shouldReport,
   parseTemplateSpec,
+  loadTemplate,
   type CoordinatorAdapterFactory,
   type TemplateSpec,
   type WorklineAgent,
@@ -134,6 +136,7 @@ describe('Coordinator.planProject without a template', () => {
     const error = await failureOf(new Coordinator({ adapter: factory }).planProject({ goal: GOAL, agents: AGENTS }))
     expect(error.code).toBe('plan_empty')
     expect(error.message).toBe('The coordinator returned a plan with no worklines.')
+    expect(error.reply).toBe('[]')
   })
 
   it('rejects a reply that is not a task array as plan_invalid', async () => {
@@ -141,6 +144,7 @@ describe('Coordinator.planProject without a template', () => {
     const error = await failureOf(new Coordinator({ adapter: factory }).planProject({ goal: GOAL, agents: AGENTS }))
     expect(error.code).toBe('plan_invalid')
     expect(error.message).toMatch(/^The coordinator returned a plan that cannot run: /)
+    expect(error.reply).toBe('I would start with market research.')
   })
 
   it('rejects a dependency cycle as plan_invalid', async () => {
@@ -235,6 +239,68 @@ describe('Coordinator.planProject with a template', () => {
     expect(error.code).toBe('plan_invalid')
     expect(error.details).toEqual(['input "region" (Region to cover) is required'])
     expect(calls).toHaveLength(0)
+  })
+})
+
+// Planning replies recorded from Codex on the research-consulting template with
+// a Chinese goal. Only the first 300 characters of the unusable one were kept
+// when it failed, which is why the coordinator now keeps the whole reply.
+describe('Coordinator.planProject on recorded Codex replies', () => {
+  const REPLIES = fileURLToPath(new URL('./fixtures/coordinator/plan-replies/', import.meta.url))
+  const CODEX: WorklineAgent[] = [{ name: 'codex', description: 'Codex CLI agent with web search.' }]
+  const ZH_GOAL = '我们是一家深圳的户用储能设备厂商，正在考虑 2027 年以自有品牌、通过当地安装商渠道进入澳大利亚户用储能（家用电池）市场。'
+  let template: TemplateSpec
+  let valid: string
+  let unusablePrefix: string
+  beforeEach(async () => {
+    template = await loadTemplate(fileURLToPath(new URL('../templates/research-consulting/', import.meta.url)))
+    valid = await readFile(join(REPLIES, 'codex-zh-valid.txt'), 'utf8')
+    unusablePrefix = await readFile(join(REPLIES, 'codex-zh-unusable-first-300.txt'), 'utf8')
+  })
+  const plan = (reply: string) => new Coordinator({ adapter: scripted([reply]).factory }).planProject({ goal: ZH_GOAL, agents: CODEX, template })
+
+  it('turns a recorded valid reply into the template plan', async () => {
+    const result = await plan(valid)
+    expect(result.tasks.map((t) => [t.id, t.assignee, t.dependsOn])).toEqual([
+      ['market', 'codex', undefined],
+      ['competitors', 'codex', undefined],
+      ['regulation', 'codex', undefined],
+      ['report', 'codex', ['market', 'competitors', 'regulation']],
+    ])
+    expect(result.tasks[0]!.description).toContain('仅覆盖澳大利亚户用电池市场及与该决策直接相关的细分')
+    expect(result.tasks[3]!.description).toContain('不得做新研究')
+  })
+
+  it('keeps the whole recorded unusable reply and says where JSON parsing stopped', async () => {
+    expect(unusablePrefix).toHaveLength(300)
+    const error = await failureOf(plan(unusablePrefix))
+    expect(error.code).toBe('reply_invalid')
+    expect(error.message).toBe("The coordinator's workline briefs was not JSON.")
+    expect(error.reply).toBe(unusablePrefix)
+    expect(error.details[0]).toBe(unusablePrefix)
+    expect(error.details[1]).toMatch(/^JSON\.parse: Unterminated string in JSON at position 300/)
+  })
+
+  it('keeps a long malformed reply whole, beyond the 300-character preview', async () => {
+    // Constructed from the valid reply: an unescaped quote pair inside a brief.
+    const marker = '按 competitive-brief 技能'
+    expect(valid).toContain(marker)
+    const malformed = valid.replace(marker, '按 "competitive-brief" 技能')
+    const error = await failureOf(plan(malformed))
+    expect(error.code).toBe('reply_invalid')
+    expect(error.reply).toBe(malformed)
+    expect(error.reply!.length).toBeGreaterThan(1000)
+    expect(error.details[0]).toBe(malformed.slice(0, 300))
+    const position = malformed.indexOf('"competitive-brief"') + 1
+    expect(error.details[1]).toMatch(new RegExp(`^JSON\\.parse: .* at position ${position} `))
+  })
+
+  it('keeps the reply when a workline brief is missing', async () => {
+    const reply = JSON.stringify({ worklines: { ...JSON.parse(valid).worklines, report: undefined } })
+    const error = await failureOf(plan(reply))
+    expect(error.code).toBe('reply_invalid')
+    expect(error.details).toEqual(['no brief for workline "report"'])
+    expect(error.reply).toBe(reply)
   })
 })
 
@@ -390,6 +456,7 @@ describe('Coordinator.review', () => {
     const error = await failureOf(new Coordinator({ adapter: factory }).review({ deliverable, checklist }))
     expect(error.code).toBe('reply_invalid')
     expect(error.message).toBe('The review left out checklist item 2.')
+    expect(error.reply).toBe('{"results":[{"item":1,"pass":true,"why":"ok"}]}')
   })
 })
 

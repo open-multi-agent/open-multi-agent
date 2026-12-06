@@ -16,7 +16,9 @@
  * reviews (codex or claude). The project folder is created under the system
  * temp directory unless --dir is given. It prints one line per event and
  * writes `.oma/live-template.json` in the project folder: timings, attempts,
- * and every acceptance result.
+ * and every acceptance result. A coordinator planning reply that could not be
+ * used is saved whole as `.oma/plan-reply-<n>.txt`, then planning is asked
+ * once more.
  */
 import { spawn } from 'node:child_process'
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
@@ -213,15 +215,32 @@ const planInput = {
   ...(inputs.materials && Array.isArray(inputs.materials) ? { materials: inputs.materials } : {}),
   signal: stopRun.signal,
 }
+// Every unusable planning reply is saved whole to .oma/plan-reply-<n>.txt and
+// listed in the record, so a failed plan can be diagnosed from the reply itself.
+const planFailures: { code: string; message: string; details: readonly string[]; replyFile?: string }[] = []
+async function planOnce(): Promise<PlanArtifact> {
+  try {
+    return await coordinator.planProject(planInput)
+  } catch (error) {
+    if (isCoordinatorError(error) && error.reply !== undefined) {
+      const replyFile = join(stateDir, `plan-reply-${planFailures.length + 1}.txt`)
+      writeFileSync(replyFile, error.reply)
+      planFailures.push({ code: error.code, message: error.message, details: error.details, replyFile })
+      log(`coordinator reply saved to ${replyFile}`)
+    }
+    throw error
+  }
+}
 let plan: PlanArtifact
 try {
-  plan = await coordinator.planProject(planInput)
+  plan = await planOnce()
 } catch (error) {
-  // A reply that is not valid JSON (an unescaped quote in a long brief) is
-  // usually a one-off; ask once more before giving up.
+  // The cause of an unusable planning reply is not known yet (the replies are
+  // saved above for that). It has been intermittent, so ask once more rather
+  // than lose a long run.
   if (!isCoordinatorError(error) || error.code !== 'reply_invalid' || stopRun.signal.aborted) throw error
   log(`coordinator reply was not usable (${error.message}); asking once more`)
-  plan = await coordinator.planProject(planInput)
+  plan = await planOnce()
 }
 const planMs = Date.now() - planStarted
 await savePlanAndBriefs(projectDir, plan)
@@ -380,6 +399,7 @@ const report = {
   workerEffort: effort ?? 'agent default',
   projectDir,
   planMs,
+  planFailures,
   totalMs: Date.now() - t0,
   omaSuccess: result.success,
   missingDeliverables: missing,

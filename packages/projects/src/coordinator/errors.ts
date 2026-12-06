@@ -45,18 +45,26 @@ export class CoordinatorError extends Error {
   readonly details: readonly string[]
   /** For a failed CLI call: the failure category shared with workline error events. */
   readonly category?: FailureCategory
+  /**
+   * For `reply_invalid`, `plan_invalid`, and `plan_empty`: the coordinator's
+   * whole reply, so a failed call can be diagnosed afterwards. `details` shows
+   * only its first 300 characters. It is model output and may repeat the
+   * goal or the materials the coordinator read.
+   */
+  readonly reply?: string
 
   constructor(
     code: CoordinatorErrorCode,
     message: string,
     details: readonly string[] = [],
-    options?: { cause?: unknown; category?: FailureCategory },
+    options?: { cause?: unknown; category?: FailureCategory; reply?: string },
   ) {
     super(message, options)
     this.name = 'CoordinatorError'
     this.code = code
     this.details = details
     if (options?.category) this.category = options.category
+    if (options?.reply) this.reply = options.reply
   }
 }
 

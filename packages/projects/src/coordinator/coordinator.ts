@@ -150,15 +150,38 @@ function textOf(response: LLMResponse): string {
   return response.content.map((b) => (b.type === 'text' ? b.text : '')).join('').trim()
 }
 
+/** How much of a reply an error's `details` shows; the whole reply stays on `CoordinatorError.reply`. */
+const REPLY_PREVIEW = 300
+
+function replyPreview(text: string): string {
+  return text.slice(0, REPLY_PREVIEW)
+}
+
+/** A `reply_invalid` error that keeps the coordinator's whole reply for diagnosis. */
+function unusable(message: string, text: string, details: readonly string[] = [replyPreview(text)]): CoordinatorError {
+  return new CoordinatorError('reply_invalid', message, details, { reply: text })
+}
+
+/** Where strict JSON parsing of the reply stops, e.g. `Expected ',' or '}' after property value in JSON at position 1234`. */
+function jsonParseError(text: string): string | undefined {
+  try {
+    JSON.parse(text.trim())
+    return undefined
+  } catch (error) {
+    return `JSON.parse: ${(error as Error).message}`
+  }
+}
+
 function parseObject(text: string, what: string): Record<string, unknown> {
   let value: unknown
   try {
     value = extractJSON(text)
   } catch {
-    throw new CoordinatorError('reply_invalid', `The coordinator's ${what} was not JSON.`, [text.slice(0, 300)])
+    const where = jsonParseError(text)
+    throw unusable(`The coordinator's ${what} was not JSON.`, text, [replyPreview(text), ...(where ? [where] : [])])
   }
   if (typeof value !== 'object' || value === null || Array.isArray(value)) {
-    throw new CoordinatorError('reply_invalid', `The coordinator's ${what} was not a JSON object.`, [text.slice(0, 300)])
+    throw unusable(`The coordinator's ${what} was not a JSON object.`, text)
   }
   return value as Record<string, unknown>
 }
@@ -334,7 +357,7 @@ export class Coordinator {
     const reply = parseObject(text, 'workline briefs')
     const lines = reply.worklines
     if (typeof lines !== 'object' || lines === null || Array.isArray(lines)) {
-      throw new CoordinatorError('reply_invalid', 'The coordinator\'s workline briefs had no "worklines" object.', [text.slice(0, 300)])
+      throw unusable('The coordinator\'s workline briefs had no "worklines" object.', text)
     }
     const briefs: Record<string, string> = {}
     const assignees: Record<string, string> = {}
@@ -350,7 +373,7 @@ export class Coordinator {
       assignees[workline.id] = chosen !== undefined && names.includes(chosen) ? chosen : names[0]!
     }
     if (missing.length > 0) {
-      throw new CoordinatorError('reply_invalid', `The coordinator left out a brief: ${missing[0]}.`, missing)
+      throw unusable(`The coordinator left out a brief: ${missing[0]}.`, text, missing)
     }
     return assertRunnablePlan(toPlan(briefs, assignees), names)
   }
@@ -374,10 +397,10 @@ export class Coordinator {
       if (!preview.success) {
         if (isCoordinatorError(adapter.lastError)) throw adapter.lastError
         if (isEmptyArray(adapter.lastText)) {
-          throw new CoordinatorError('plan_empty', 'The coordinator returned a plan with no worklines.')
+          throw new CoordinatorError('plan_empty', 'The coordinator returned a plan with no worklines.', [], { reply: adapter.lastText })
         }
         const detail = preview.errorInfo?.message ?? preview.errorInfo?.code ?? 'planning failed'
-        throw new CoordinatorError('plan_invalid', `The coordinator returned a plan that cannot run: ${detail}`, [detail, adapter.lastText.slice(0, 300)].filter(Boolean))
+        throw new CoordinatorError('plan_invalid', `The coordinator returned a plan that cannot run: ${detail}`, [detail, replyPreview(adapter.lastText)].filter(Boolean), { reply: adapter.lastText })
       }
       let plan: PlanArtifact
       try {
@@ -426,23 +449,23 @@ export class Coordinator {
     ].join('\n')
     const text = await this.ask({ system, prompt, readDirs: readDirsFor(input.materials), ...(input.signal ? { signal: input.signal } : {}) })
     const reply = parseObject(text, 'reply')
-    if (!nonEmptyString(reply.message)) throw new CoordinatorError('reply_invalid', 'The coordinator\'s reply had no message.', [text.slice(0, 300)])
+    if (!nonEmptyString(reply.message)) throw unusable('The coordinator\'s reply had no message.', text)
     const message = reply.message.trim()
     if (reply.action === 'answer') return { action: 'answer', message }
     if (reply.action === 'new_workline') {
       const w = reply.workline as Record<string, unknown> | undefined
       if (!w || !nonEmptyString(w.title) || !nonEmptyString(w.brief) || typeof w.agent !== 'string' || !names.includes(w.agent)) {
-        throw new CoordinatorError('reply_invalid', 'The coordinator opened a workline without a title, a brief, or a known agent.', [text.slice(0, 300)])
+        throw unusable('The coordinator opened a workline without a title, a brief, or a known agent.', text)
       }
       return { action: 'new_workline', message, workline: { title: w.title.trim(), brief: w.brief.trim(), agent: w.agent } }
     }
     if (reply.action === 'assign') {
       if (typeof reply.worklineId !== 'string' || !ids.includes(reply.worklineId) || !nonEmptyString(reply.instruction)) {
-        throw new CoordinatorError('reply_invalid', 'The coordinator handed work to an unknown workline or gave no instruction.', [text.slice(0, 300)])
+        throw unusable('The coordinator handed work to an unknown workline or gave no instruction.', text)
       }
       return { action: 'assign', message, worklineId: reply.worklineId, instruction: reply.instruction.trim() }
     }
-    throw new CoordinatorError('reply_invalid', `The coordinator's reply had an unknown action.`, [text.slice(0, 300)])
+    throw unusable(`The coordinator's reply had an unknown action.`, text)
   }
 
   /** The result card once the worklines are finished: Markdown, opening with the answer to the goal. */
@@ -487,12 +510,12 @@ export class Coordinator {
     const text = await this.ask({ system, prompt, readDirs: [dirname(input.deliverable)], ...(input.signal ? { signal: input.signal } : {}) })
     const reply = parseObject(text, 'review')
     const raw = Array.isArray(reply.results) ? (reply.results as Record<string, unknown>[]) : undefined
-    if (!raw) throw new CoordinatorError('reply_invalid', 'The review had no "results" list.', [text.slice(0, 300)])
+    if (!raw) throw unusable('The review had no "results" list.', text)
     const results = input.checklist.map((criterion, i) => {
       // Match by item number; fall back to position only for an entry that carries no number.
       const entry = raw.find((r) => r?.item === i + 1) ?? (raw[i] !== undefined && raw[i]?.item === undefined ? raw[i] : undefined)
       if (!entry || typeof entry.pass !== 'boolean') {
-        throw new CoordinatorError('reply_invalid', `The review left out checklist item ${i + 1}.`, [text.slice(0, 300)])
+        throw unusable(`The review left out checklist item ${i + 1}.`, text)
       }
       return { criterion, pass: entry.pass, why: typeof entry.why === 'string' ? entry.why.trim() : '' }
     })
@@ -530,7 +553,7 @@ export class Coordinator {
     const reply = parseObject(text, 'template recommendation')
     const id = reply.templateId
     if (id !== null && (typeof id !== 'string' || !templates.some((t) => t.id === id))) {
-      throw new CoordinatorError('reply_invalid', 'The coordinator recommended a template that does not exist.', [text.slice(0, 300)])
+      throw unusable('The coordinator recommended a template that does not exist.', text)
     }
     return { templateId: id, reason: typeof reply.reason === 'string' ? reply.reason.trim() : '' }
   }
