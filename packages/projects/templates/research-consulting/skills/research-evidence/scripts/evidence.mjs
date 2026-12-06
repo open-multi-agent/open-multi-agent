@@ -10,8 +10,8 @@ export const COLUMNS = ['id', 'metric', 'value', 'unit', 'geography', 'period', 
 /**
  * `reported`: the source states the figure. `estimate`: the source's own
  * forecast or estimate. `derived`: calculated in this project; `note` holds the
- * formula over other row ids. `internal`: from the client's own materials;
- * `source` names the file.
+ * formula over other row ids. `internal`: from the decision-maker (their
+ * materials or the project inputs); `source` names where.
  */
 export const KINDS = ['reported', 'estimate', 'derived', 'internal']
 
@@ -135,7 +135,8 @@ const sameNumber = (a, b) => Math.abs(Math.abs(a) - Math.abs(b)) <= 1e-9 * Math.
  * Returns `{ ids, problems }`: every id cited, and a problem for each id not in
  * `rowsById` and for each citation whose clause has no number equal to the
  * row's value. The clause is the text back to the previous sentence end,
- * table cell border, or citation.
+ * table cell border, or citation. A cited figure of six or more digits in a
+ * row, such as 20000000, is a problem too: readers need a unit or separators.
  */
 export function checkCitations(markdown, rowsById, { file = 'file' } = {}) {
   const problems = []
@@ -155,7 +156,8 @@ export function checkCitations(markdown, rowsById, { file = 'file' } = {}) {
       return last
     }))
     if (boundary > 0) clause = clause.slice(boundary)
-    const numbers = (clause.match(/\d[\d,]*(\.\d+)?/g) ?? []).map(numberValue)
+    const written = clause.match(/\d[\d,]*(\.\d+)?/g) ?? []
+    const numbers = written.map(numberValue)
     for (const match of matches.slice(i, j + 1)) {
       const id = match[1]
       ids.push(id)
@@ -164,9 +166,12 @@ export function checkCitations(markdown, rowsById, { file = 'file' } = {}) {
         problems.push(`${file}: [${id}] is not a row of the data table`)
         continue
       }
-      if (!numbers.some((n) => sameNumber(n, Number(row.value)))) {
+      const at = numbers.findIndex((n) => sameNumber(n, Number(row.value)))
+      if (at === -1) {
         const context = clause.trim().slice(-80)
         problems.push(`${file}: [${id}] follows "${context}", which does not contain the row's value ${row.value} (${row.unit}); write the figure exactly as in the table, right before its id`)
+      } else if (/\d{6}/.test(written[at])) {
+        problems.push(`${file}: [${id}] quotes ${written[at]}; write a figure this long with a larger unit (such as million or 万) or with thousands separators`)
       }
     }
     lastGroupEnd = end(matches[j])

@@ -8,7 +8,7 @@
  * the reasons; if it fails again, OMA skips the worklines that depend on it.
  * It calls real agents and uses their quota, so it is not part of `npm test`.
  *
- *   npx tsx scripts/live-template.ts --goal "..." [--agent codex] [--coordinator codex]
+ *   npm run live:template -w @open-multi-agent/projects -- --goal "..." [--agent codex] [--coordinator codex]
  *     [--template templates/research-consulting] [--input id=value ...] [--assign line=agent,...]
  *     [--worker-effort high] [--dir /tmp/somewhere] [--label run1]
  *
@@ -23,6 +23,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } fr
 import { mkdtemp } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 import { OpenMultiAgent, type AgentConfig, type AgentRunResult, type PlanArtifact } from '@open-multi-agent/core'
 import {
@@ -41,7 +42,7 @@ import {
 
 const { values } = parseArgs({
   options: {
-    template: { type: 'string', default: 'templates/research-consulting' },
+    template: { type: 'string', default: fileURLToPath(new URL('../templates/research-consulting/', import.meta.url)) },
     goal: { type: 'string' },
     input: { type: 'string', multiple: true, default: [] },
     agent: { type: 'string', default: 'codex' },

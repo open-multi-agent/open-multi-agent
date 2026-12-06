@@ -206,6 +206,14 @@ describe('evidence rules', () => {
     expect(bad.problems[2]).toBe('m.md: [M9] is not a row of the data table')
   })
 
+  it('asks for a unit or separators on a cited figure of six or more digits', () => {
+    const rows = new Map([['D1', { value: '20000000', unit: 'CNY' }]] as [string, Record<string, string>][])
+    expect(evidence.checkCitations('Budget 20,000,000 CNY [D1].', rows).problems).toEqual([])
+    expect(evidence.checkCitations('Budget 20000000 CNY [D1].', rows, { file: 'r.md' }).problems).toEqual([
+      'r.md: [D1] quotes 20000000; write a figure this long with a larger unit (such as million or 万) or with thousands separators',
+    ])
+  })
+
   it('does not let one citation borrow the number of the citation before it', () => {
     const rows = new Map([['M1', { value: '5', unit: 'x' }], ['M2', { value: '5', unit: 'x' }]] as [string, Record<string, string>][])
     expect(evidence.checkCitations('A is 5 [M1] and B is large [M2].', rows).problems).toHaveLength(1)

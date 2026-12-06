@@ -15,7 +15,8 @@
     "lint": "tsc --noEmit -p tsconfig.lint.json && tsc --noEmit -p web/tsconfig.json",
     "test": "vitest run",
     "smoke": "node scripts/smoke.mjs",
-    "live:workline": "tsx scripts/live-workline.ts"
+    "live:workline": "tsx scripts/live-workline.ts",
+    "live:template": "tsx scripts/live-template.ts"
   },
   "license": "MIT",
   "repository": {

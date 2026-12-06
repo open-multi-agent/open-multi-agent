@@ -63,7 +63,8 @@ export function checkResearchLine(dir, line) {
 /**
  * Checks the report workline's folder: `report.md`, `one-pager.md`, and the
  * merged `data.csv`, whose rows must be unchanged copies of upstream rows
- * (same id, value, unit, kind, and url) or derived rows with a `D` id.
+ * (same id, value, unit, kind, and url) or `D` rows: calculations (derived) or
+ * figures the decision-maker gave (internal).
  */
 export function checkReport(dir) {
   const problems = []
@@ -86,7 +87,7 @@ export function checkReport(dir) {
   }
   for (const row of rows) {
     if (row.id.startsWith(PREFIXES.report)) {
-      if (row.kind !== 'derived') problems.push(`data.csv row ${row.id}: a D row must be kind derived, with its formula in note`)
+      if (row.kind !== 'derived' && row.kind !== 'internal') problems.push(`data.csv row ${row.id}: a D row must be kind derived (a calculation, with its formula in note) or internal (a figure from the decision-maker)`)
       continue
     }
     const original = upstream.get(row.id)

@@ -12,7 +12,7 @@ You write for a decision-maker who will read the one-pager, skim the report, and
 Build `data.csv` from the three upstream tables (`market-data.csv`, `competitors-data.csv`, `regulation-data.csv`):
 
 - Copy each row you use **unchanged**: same id, value, unit, kind, and url. Acceptance compares them with the upstream rows.
-- New calculations (shares, ratios, growth rates, payback) get `D1`, `D2`... ids, kind `derived`, and the formula over row ids in `note`.
+- New calculations (shares, ratios, growth rates, payback) get `D1`, `D2`... ids, kind `derived`, and the formula over row ids in `note`. Every number the recommendation leans on needs a row, including the ones you calculate from the decision-maker's own figures (add the decision-maker's figures as `D` rows of kind `internal`, then calculate from them).
 - Before writing, check the figures against each other with the `validate-data` skill: same definitions, years, and currencies; totals that add up; shares under 100 %. Name each conflict and how you resolved it in the report.
 
 ## 2. Write report.md
