@@ -3,7 +3,10 @@ import { stat } from 'node:fs/promises'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { extname, join, resolve, sep } from 'node:path'
+import { AGENT_IDS, isAgentId } from './agents/catalog.js'
+import { AgentRegistry } from './agents/registry.js'
 import { ProjectFormatError, ProjectInputError, ProjectStore, type CreateProjectInput } from './projects.js'
+import { defaultConfigDir, SETTINGS_FILE } from './settings.js'
 
 /** Port the service listens on when the caller does not pick one. */
 export const DEFAULT_PORT = 7420
@@ -26,6 +29,10 @@ export interface StartServerOptions {
   readonly webRoot?: string
   /** Serves the web UI instead of `webRoot`, for example Vite in middleware mode. */
   readonly webMiddleware?: WebMiddleware
+  /** App settings file. Defaults to `settings.json` in {@link defaultConfigDir}. Ignored when `agents` is given. */
+  readonly settingsFile?: string
+  /** Agent registry to serve, for example one with fake detection in tests. */
+  readonly agents?: AgentRegistry
 }
 
 export interface RunningServer {
@@ -33,6 +40,8 @@ export interface RunningServer {
   readonly url: string
   readonly port: number
   readonly store: ProjectStore
+  /** Agents on this computer; the run machinery takes executables from here. */
+  readonly agents: AgentRegistry
   readonly server: Server
   close(): Promise<void>
 }
@@ -59,6 +68,7 @@ export async function startServer(options: StartServerOptions): Promise<RunningS
     throw new Error(`OMA Projects only listens on a loopback address (127.0.0.1 or ::1), not "${host}".`)
   }
   const store = new ProjectStore(options.projectsRoot)
+  const agents = options.agents ?? new AgentRegistry({ settingsFile: options.settingsFile ?? join(defaultConfigDir(), SETTINGS_FILE) })
   const server = createServer((req, res) => {
     handle(req, res).catch((error: unknown) => sendError(res, error))
   })
@@ -89,7 +99,7 @@ export async function startServer(options: StartServerOptions): Promise<RunningS
       if (method !== 'GET' && method !== 'HEAD' && origin !== undefined && !allowedOrigins.has(origin)) {
         throw new HttpError(403, 'forbidden_origin', 'Cross-origin writes are not allowed.')
       }
-      const { status, body } = await routeApi(store, method, url.pathname, req)
+      const { status, body } = await routeApi({ store, agents }, method, url.pathname, req)
       sendJson(res, status, body)
       return
     }
@@ -104,6 +114,7 @@ export async function startServer(options: StartServerOptions): Promise<RunningS
     url,
     port,
     store,
+    agents,
     server,
     close: () =>
       new Promise<void>((resolveClose, rejectClose) => {
@@ -113,7 +124,12 @@ export async function startServer(options: StartServerOptions): Promise<RunningS
   }
 }
 
-async function routeApi(store: ProjectStore, method: string, pathname: string, req: IncomingMessage): Promise<ApiResponse> {
+interface Services {
+  readonly store: ProjectStore
+  readonly agents: AgentRegistry
+}
+
+async function routeApi({ store, agents }: Services, method: string, pathname: string, req: IncomingMessage): Promise<ApiResponse> {
   if (pathname === '/api/health') {
     allow(method, ['GET'])
     return { status: 200, body: { ok: true } }
@@ -134,6 +150,31 @@ async function routeApi(store: ProjectStore, method: string, pathname: string, r
     const snapshot = await store.read(match[1])
     if (snapshot === undefined) throw new HttpError(404, 'project_not_found', 'No project has this id.')
     return { status: 200, body: snapshot }
+  }
+  if (pathname === '/api/agents') {
+    allow(method, ['GET'])
+    return { status: 200, body: await agents.list() }
+  }
+  if (pathname === '/api/agents/rescan') {
+    allow(method, ['POST'])
+    await readJsonBody(req)
+    return { status: 200, body: await agents.rescan() }
+  }
+  if (pathname === '/api/agents/default') {
+    allow(method, ['PUT'])
+    const body = (await readJsonBody(req)) as { agent?: unknown } | null
+    const agent = body !== null && typeof body === 'object' ? body.agent : undefined
+    if (agent !== null && !isAgentId(agent)) {
+      throw new HttpError(400, 'invalid_input', `"agent" must be null or one of ${AGENT_IDS.join(', ')}.`)
+    }
+    return { status: 200, body: await agents.setPreferredAgent(agent) }
+  }
+  const agentTest = /^\/api\/agents\/([^/]+)\/test$/.exec(pathname)
+  if (agentTest) {
+    allow(method, ['POST'])
+    if (!isAgentId(agentTest[1])) throw new HttpError(404, 'agent_not_found', 'No agent has this id.')
+    await readJsonBody(req)
+    return { status: 200, body: await agents.testConnection(agentTest[1]) }
   }
   throw new HttpError(404, 'not_found', `No API route for ${pathname}.`)
 }

@@ -20,8 +20,8 @@ const HOST_SESSION_PATTERNS: readonly RegExp[] = [
 ]
 
 /**
- * User configuration that shares the `CLAUDE_CODE_` prefix and selects how the
- * user signs in; kept even inside a host session.
+ * User configuration that shares the `CLAUDE_CODE_` prefix (how the user signs
+ * in, where Git Bash is on Windows); kept even inside a host session.
  */
 const USER_SETTINGS: ReadonlySet<string> = new Set([
   'CLAUDE_CODE_USE_BEDROCK',
@@ -30,6 +30,8 @@ const USER_SETTINGS: ReadonlySet<string> = new Set([
   'CLAUDE_CODE_SKIP_BEDROCK_AUTH',
   'CLAUDE_CODE_SKIP_VERTEX_AUTH',
   'CLAUDE_CODE_SKIP_FOUNDRY_AUTH',
+  'CLAUDE_CODE_OAUTH_TOKEN',
+  'CLAUDE_CODE_GIT_BASH_PATH',
 ])
 
 export interface CleanEnvResult {
