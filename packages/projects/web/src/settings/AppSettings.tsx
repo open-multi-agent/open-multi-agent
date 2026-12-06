@@ -109,7 +109,7 @@ function UpdateRow() {
   return (
     <SettingsRow label={t('settings.update')} desc={desc}>
       {latest !== null ? (
-        <Button asChild size="sm">
+        <Button asChild variant="outline" size="sm">
           <a href={latest.url} target="_blank" rel="noreferrer">
             {t('settings.updateDownload')}
           </a>
