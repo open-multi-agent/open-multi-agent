@@ -9,10 +9,12 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { ServiceStartError, startService, type RunningService } from '../desktop/src/service.js'
 
 // The desktop app starts the real service CLI as a child over IPC. These
-// tests run src/cli.ts the same way, through tsx's loader.
+// tests run src/cli.ts the same way, through tsx's loader, with core resolved
+// to its sources so the tests need no build first.
 const cliPath = fileURLToPath(new URL('../src/cli.ts', import.meta.url))
 const tsxLoader = pathToFileURL(join(dirname(createRequire(import.meta.url).resolve('tsx/cli')), 'loader.mjs')).href
-const execArgv = ['--import', tsxLoader]
+const coreSource = new URL('./fixtures/desktop/core-source.mjs', import.meta.url).href
+const execArgv = ['--import', tsxLoader, '--import', coreSource]
 
 let base: string
 let running: RunningService | undefined
