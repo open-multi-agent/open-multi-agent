@@ -1,6 +1,6 @@
 export { CliLLMAdapter, DEFAULT_CLI_TIMEOUT_MS, parseClaudeStream, parseCodexStream, renderPrompt } from './cli-adapter.js'
 export type { CliCallRecord, CliLLMAdapterOptions } from './cli-adapter.js'
-export { cleanCliEnv, runCliOnce } from './cli-process.js'
+export { runCliOnce } from './cli-process.js'
 export type { CliInvocation, CliOutcome, CliRunner } from './cli-process.js'
 export { Coordinator, shouldReport } from './coordinator.js'
 export type {

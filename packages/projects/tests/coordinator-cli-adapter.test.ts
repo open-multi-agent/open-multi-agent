@@ -4,7 +4,6 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import {
   CliLLMAdapter,
-  cleanCliEnv,
   CoordinatorError,
   type CliInvocation,
   type CliOutcome,
@@ -186,25 +185,6 @@ describe('CliLLMAdapter.chat', () => {
       env: { PATH: '/bin', CLAUDECODE: '1', CLAUDE_CODE_ENTRYPOINT: 'desktop', ANTHROPIC_BASE_URL: 'http://127.0.0.1:9/session', OPENAI_API_KEY: 'kept' },
     }).chat(userMessage('x'), { model: 'm' })
     expect(calls[0]!.env).toEqual({ PATH: '/bin', OPENAI_API_KEY: 'kept' })
-  })
-})
-
-describe('cleanCliEnv', () => {
-  it('changes nothing outside a host session', () => {
-    const env = { ANTHROPIC_BASE_URL: 'https://gateway.example', CLAUDE_CODE_USE_BEDROCK: '1', CLAUDE_CODE_OAUTH_TOKEN: 't', HOME: '/h' }
-    expect(cleanCliEnv(env)).toEqual(env)
-  })
-
-  it('inside a host session keeps the user\'s provider settings and drops the session\'s own variables', () => {
-    expect(cleanCliEnv({
-      CLAUDE_CODE_ENTRYPOINT: 'claude-desktop',
-      CLAUDE_CODE_SIMPLE: '1',
-      CLAUDE_CODE_OAUTH_TOKEN: 'session-token',
-      CLAUDE_CODE_USE_BEDROCK: '1',
-      CLAUDE_CODE_GIT_BASH_PATH: 'C:\\Git\\bin\\bash.exe',
-      ANTHROPIC_BASE_URL: 'http://127.0.0.1:9/session',
-      HOME: '/h',
-    })).toEqual({ CLAUDE_CODE_USE_BEDROCK: '1', CLAUDE_CODE_GIT_BASH_PATH: 'C:\\Git\\bin\\bash.exe', HOME: '/h' })
   })
 })
 

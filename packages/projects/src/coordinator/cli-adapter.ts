@@ -27,7 +27,8 @@ import type {
   LLMStreamOptions,
   StreamEvent,
 } from '@open-multi-agent/core'
-import { cleanCliEnv, runCliOnce, type CliOutcome, type CliRunner } from './cli-process.js'
+import { cleanAgentEnv } from '../env.js'
+import { runCliOnce, type CliOutcome, type CliRunner } from './cli-process.js'
 import type { CoordinatorCliAgent } from './effort.js'
 import { CoordinatorError } from './errors.js'
 
@@ -213,7 +214,7 @@ export class CliLLMAdapter implements LLMAdapter {
         args,
         stdin,
         cwd,
-        env: cleanCliEnv(this.options.env),
+        env: cleanAgentEnv(this.options.env).env,
         timeoutMs: this.options.timeoutMs ?? DEFAULT_CLI_TIMEOUT_MS,
         ...(options.abortSignal ? { signal: options.abortSignal } : {}),
       })

@@ -1,53 +1,16 @@
 /**
- * One-shot CLI calls for the coordinator: start the executable with a clean
- * environment, write the prompt to stdin, collect stdout lines, and stop the
- * whole process tree on timeout or abort.
- *
- * The shared process and environment helpers for worklines live in
- * `src/proc.ts` and `src/env.ts`; once they exist this file should call them
- * instead of keeping its own copy.
+ * One-shot CLI calls for the coordinator: start the executable, write the
+ * prompt to stdin, collect stdout lines, and stop the whole process tree on
+ * timeout or abort. Process groups and stopping come from `src/proc.ts`; the
+ * caller cleans the environment with `cleanAgentEnv` from `src/env.ts`.
  */
-import { spawn, spawnSync, type ChildProcess } from 'node:child_process'
+import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { delimiter, extname, join } from 'node:path'
 import { createInterface } from 'node:readline'
+import { clearProcessGroup, startProcess, stopProcessTree } from '../proc.js'
 
 const IS_WINDOWS = process.platform === 'win32'
-
-/**
- * Variables a host Claude Code session exports to its children. A child
- * `claude` that inherits them stops reading the user's own sign-in and reports
- * "Not logged in", so coordinator calls start without them.
- */
-const HOST_SESSION_VARIABLES = [
-  /^CLAUDECODE$/,
-  /^CLAUDE_CODE_/,
-  /^CLAUDE_AGENT_SDK_/,
-  /^CLAUDE_EFFORT$/,
-  /^CLAUDE_PID$/,
-  /^CLAUDE_PREVIEW_/,
-]
-
-/** User configuration that shares the `CLAUDE_CODE_` prefix and is kept even inside a host session. */
-const USER_SETTINGS = new Set(['CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX', 'CLAUDE_CODE_GIT_BASH_PATH'])
-
-/**
- * `base` without the variables of a host Claude Code session. Outside a host
- * session nothing is removed, so a user's own `CLAUDE_CODE_*` settings reach
- * the CLI.
- */
-export function cleanCliEnv(base: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
-  const insideHostSession = base.CLAUDECODE === '1' || base.CLAUDE_CODE_ENTRYPOINT !== undefined
-  if (!insideHostSession) return { ...base }
-  const env: NodeJS.ProcessEnv = {}
-  for (const [key, value] of Object.entries(base)) {
-    if (!USER_SETTINGS.has(key) && HOST_SESSION_VARIABLES.some((pattern) => pattern.test(key))) continue
-    // Inside a host session this is the session's own proxy.
-    if (key === 'ANTHROPIC_BASE_URL') continue
-    env[key] = value
-  }
-  return env
-}
 
 export interface CliInvocation {
   /** Executable path, or a bare command name looked up on `PATH`. */
@@ -97,18 +60,19 @@ export function resolveExecutable(executable: string, env: NodeJS.ProcessEnv): s
   return executable
 }
 
-function start(invocation: CliInvocation): ChildProcess {
+function start(invocation: CliInvocation): ChildProcessWithoutNullStreams {
   const { args, cwd, env } = invocation
   const executable = resolveExecutable(invocation.executable, env)
   if (IS_WINDOWS && /\.(cmd|bat)$/i.test(executable)) {
     // Node refuses to start batch shims (how npm installs CLIs on Windows) without a shell.
     const line = [executable, ...args].map(quoteForCmd).join(' ')
-    return spawn(process.env.ComSpec ?? 'cmd.exe', ['/d', '/s', '/c', `"${line}"`], {
+    const child = spawn(process.env.ComSpec ?? 'cmd.exe', ['/d', '/s', '/c', `"${line}"`], {
       cwd, env, windowsVerbatimArguments: true, windowsHide: true,
     })
+    child.stdin.on('error', () => {})
+    return child
   }
-  // Its own process group on POSIX, so the whole tree can be stopped at once.
-  return spawn(executable, [...args], { cwd, env, detached: !IS_WINDOWS, windowsHide: true })
+  return startProcess(executable, args, { cwd, env })
 }
 
 /**
@@ -116,18 +80,8 @@ function start(invocation: CliInvocation): ChildProcess {
  * exited, since a child it left behind can still hold stdout open and keep the
  * call from finishing.
  */
-function killTree(child: ChildProcess): void {
-  const pid = child.pid
-  if (pid === undefined) return
-  if (IS_WINDOWS) {
-    spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true })
-    return
-  }
-  try {
-    process.kill(-pid, 'SIGKILL')
-  } catch {
-    if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL')
-  }
+function killTree(child: ChildProcessWithoutNullStreams): void {
+  void stopProcessTree(child, { graceMs: 1000 })
 }
 
 export const runCliOnce: CliRunner = (invocation) =>
@@ -136,7 +90,7 @@ export const runCliOnce: CliRunner = (invocation) =>
       resolve({ exitCode: null, stdoutLines: [], stderr: '', timedOut: false, aborted: true })
       return
     }
-    let child: ChildProcess
+    let child: ChildProcessWithoutNullStreams
     try {
       child = start(invocation)
     } catch (error) {
@@ -148,14 +102,11 @@ export const runCliOnce: CliRunner = (invocation) =>
     let timedOut = false
     let aborted = false
     let spawnErrorCode: string | undefined
-    child.stderr?.on('data', (chunk: Buffer) => {
+    child.stderr.on('data', (chunk: Buffer) => {
       stderr = (stderr + chunk.toString()).slice(-8192)
     })
-    if (child.stdout) createInterface({ input: child.stdout, crlfDelay: Infinity }).on('line', (line) => stdoutLines.push(line))
-    child.stdin?.on('error', () => {
-      // The CLI exited before reading its prompt; the exit code says why.
-    })
-    child.stdin?.end(invocation.stdin)
+    createInterface({ input: child.stdout, crlfDelay: Infinity }).on('line', (line) => stdoutLines.push(line))
+    child.stdin.end(invocation.stdin)
     const timer = setTimeout(() => {
       timedOut = true
       killTree(child)
@@ -172,13 +123,7 @@ export const runCliOnce: CliRunner = (invocation) =>
       clearTimeout(timer)
       invocation.signal?.removeEventListener('abort', onAbort)
       // The leader is gone; stop anything it left in its group.
-      if (!IS_WINDOWS && child.pid !== undefined) {
-        try {
-          process.kill(-child.pid, 'SIGKILL')
-        } catch {
-          // group already empty
-        }
-      }
+      clearProcessGroup(child.pid)
       resolve({ exitCode, stdoutLines, stderr, timedOut, aborted, ...(spawnErrorCode ? { spawnErrorCode } : {}) })
     }
     child.once('error', (error: NodeJS.ErrnoException) => {
