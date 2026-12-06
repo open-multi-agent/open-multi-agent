@@ -7,7 +7,7 @@ export type ProjectsState =
   | { readonly status: 'unavailable' }
 
 /** Tabs of the app settings window (P08). */
-export type AppSettingsTab = 'general'
+export type AppSettingsTab = 'agents' | 'general'
 
 interface ShellValue {
   /** The project list the sidebar shows. */
@@ -29,7 +29,7 @@ const ShellContext = createContext<ShellValue | null>(null)
 export function ShellProvider({ children }: { children: ReactNode }) {
   const [projects, setProjects] = useState<ProjectsState>({ status: 'loading' })
   const [reload, setReload] = useState(0)
-  const [settings, setSettings] = useState<{ open: boolean; tab: AppSettingsTab }>({ open: false, tab: 'general' })
+  const [settings, setSettings] = useState<{ open: boolean; tab: AppSettingsTab }>({ open: false, tab: 'agents' })
   const [newProjectRequest, setNewProjectRequest] = useState(0)
 
   useEffect(() => {

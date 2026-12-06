@@ -7,6 +7,11 @@ import { AGENT_IDS, isAgentId } from './agents/catalog.js'
 import { AgentRegistry } from './agents/registry.js'
 import { ProjectFormatError, ProjectInputError, ProjectStore, type CreateProjectInput } from './projects.js'
 import { defaultConfigDir, SETTINGS_FILE } from './settings.js'
+import { createCoordinator, DEFAULT_COORDINATOR_SETTINGS, loadCoordinatorSettings, type CoordinatorSettings } from './coordinator/settings.js'
+import type { Coordinator } from './coordinator/coordinator.js'
+import { RunManager, type ReviewHook } from './runs/manager.js'
+import { RunInputError } from './runs/store.js'
+import type { RunUpdate } from './runs/types.js'
 
 /** Port the service listens on when the caller does not pick one. */
 export const DEFAULT_PORT = 7420
@@ -33,6 +38,10 @@ export interface StartServerOptions {
   readonly settingsFile?: string
   /** Agent registry to serve, for example one with fake detection in tests. */
   readonly agents?: AgentRegistry
+  /** Run manager to serve, for example one with stand-in agents in tests. Built from `agents` when absent. */
+  readonly runs?: RunManager
+  /** Checks a finished workline's deliverables; passed to the run manager built here. */
+  readonly review?: ReviewHook
 }
 
 export interface RunningServer {
@@ -42,6 +51,10 @@ export interface RunningServer {
   readonly store: ProjectStore
   /** Agents on this computer; the run machinery takes executables from here. */
   readonly agents: AgentRegistry
+  /** Runs worklines; every workline route goes through it. */
+  readonly runs: RunManager
+  /** The coordinator the service's routes share; restarting it stops its calls in flight. */
+  readonly coordinator: Coordinator
   readonly server: Server
   close(): Promise<void>
 }
@@ -68,7 +81,18 @@ export async function startServer(options: StartServerOptions): Promise<RunningS
     throw new Error(`OMA Projects only listens on a loopback address (127.0.0.1 or ::1), not "${host}".`)
   }
   const store = new ProjectStore(options.projectsRoot)
-  const agents = options.agents ?? new AgentRegistry({ settingsFile: options.settingsFile ?? join(defaultConfigDir(), SETTINGS_FILE) })
+  const settingsFile = options.settingsFile ?? join(defaultConfigDir(), SETTINGS_FILE)
+  const agents = options.agents ?? new AgentRegistry({ settingsFile })
+  let coordinatorSettings: CoordinatorSettings = DEFAULT_COORDINATOR_SETTINGS
+  try {
+    coordinatorSettings = await loadCoordinatorSettings(settingsFile)
+  } catch (error) {
+    console.error(`Coordinator settings in ${settingsFile} are invalid; using the default. ${(error as Error).message}`)
+  }
+  const coordinator = createCoordinator(coordinatorSettings)
+  const runs =
+    options.runs ??
+    new RunManager({ store, agents, ...(options.review ? { review: options.review } : {}), restartCoordinator: () => coordinator.restart() })
   const server = createServer((req, res) => {
     handle(req, res).catch((error: unknown) => sendError(res, error))
   })
@@ -99,7 +123,12 @@ export async function startServer(options: StartServerOptions): Promise<RunningS
       if (method !== 'GET' && method !== 'HEAD' && origin !== undefined && !allowedOrigins.has(origin)) {
         throw new HttpError(403, 'forbidden_origin', 'Cross-origin writes are not allowed.')
       }
-      const { status, body } = await routeApi({ store, agents }, method, url.pathname, req)
+      if (url.pathname === '/api/events') {
+        if (method !== 'GET') throw new HttpError(405, 'method_not_allowed', 'Use GET.')
+        streamUpdates(runs, req, res)
+        return
+      }
+      const { status, body } = await routeApi({ store, agents, runs }, method, url, req)
       sendJson(res, status, body)
       return
     }
@@ -115,21 +144,28 @@ export async function startServer(options: StartServerOptions): Promise<RunningS
     port,
     store,
     agents,
+    runs,
+    coordinator,
     server,
-    close: () =>
-      new Promise<void>((resolveClose, rejectClose) => {
+    close: async () => {
+      // Agents stop first, so their worklines are saved as paused before the service goes away.
+      await runs.close()
+      await new Promise<void>((resolveClose, rejectClose) => {
         server.close((error) => (error ? rejectClose(error) : resolveClose()))
         server.closeAllConnections()
-      }),
+      })
+    },
   }
 }
 
 interface Services {
   readonly store: ProjectStore
   readonly agents: AgentRegistry
+  readonly runs: RunManager
 }
 
-async function routeApi({ store, agents }: Services, method: string, pathname: string, req: IncomingMessage): Promise<ApiResponse> {
+async function routeApi({ store, agents, runs }: Services, method: string, url: URL, req: IncomingMessage): Promise<ApiResponse> {
+  const pathname = url.pathname
   if (pathname === '/api/health') {
     allow(method, ['GET'])
     return { status: 200, body: { ok: true } }
@@ -176,7 +212,131 @@ async function routeApi({ store, agents }: Services, method: string, pathname: s
     await readJsonBody(req)
     return { status: 200, body: await agents.testConnection(agentTest[1]) }
   }
+  if (pathname === '/api/inbox') {
+    allow(method, ['GET'])
+    return { status: 200, body: await runs.inbox() }
+  }
+  if (pathname === '/api/inbox/dismiss') {
+    allow(method, ['POST'])
+    const body = (await readJsonBody(req)) as { id?: unknown } | null
+    if (typeof body?.id !== 'string') throw new HttpError(400, 'invalid_input', '"id" must be an inbox item id.')
+    return { status: 200, body: await runs.dismiss(body.id) }
+  }
+  const projectRoute = /^\/api\/projects\/([^/]+)\/(.+)$/.exec(pathname)
+  if (projectRoute) return routeProject(runs, method, projectRoute[1], projectRoute[2], url, req)
   throw new HttpError(404, 'not_found', `No API route for ${pathname}.`)
+}
+
+/** Routes under `/api/projects/:id/`: the run, its worklines, activity, and memory. */
+async function routeProject(runs: RunManager, method: string, projectId: string, rest: string, url: URL, req: IncomingMessage): Promise<ApiResponse> {
+  const ok = (body: unknown): ApiResponse => ({ status: 200, body })
+  const project = () => runs.project(projectId)
+  switch (rest) {
+    case 'run':
+      allow(method, ['GET'])
+      return ok((await project()).view())
+    case 'run/start':
+    case 'run/pause':
+    case 'run/resume': {
+      allow(method, ['POST'])
+      await readJsonBody(req)
+      const run = await project()
+      return ok(rest === 'run/start' ? await run.start() : rest === 'run/pause' ? await run.pause() : await run.resume())
+    }
+    case 'run/settings': {
+      allow(method, ['GET', 'PATCH'])
+      const run = await project()
+      if (method === 'GET') return ok(run.view().settings)
+      return ok(await run.updateSettings(await readJsonBody(req)))
+    }
+    case 'activity':
+      allow(method, ['GET'])
+      return ok({ entries: await (await project()).activity(intParam(url, 'after') ?? -1) })
+    case 'coordinator/restart':
+      allow(method, ['POST'])
+      await readJsonBody(req)
+      ;(await project()).restartCoordinator()
+      return ok({ restarted: true })
+    case 'memory': {
+      allow(method, ['GET', 'POST'])
+      const { memory } = await project()
+      if (method === 'GET') return ok({ index: await memory.index(), entries: await memory.files() })
+      return { status: 201, body: await memory.add(((await readJsonBody(req)) ?? {}) as { name?: unknown; text?: unknown }) }
+    }
+  }
+  const memoryEntry = /^memory\/([^/]+)$/.exec(rest)
+  if (memoryEntry) {
+    allow(method, ['DELETE'])
+    await (await project()).memory.remove(decodeSegment(memoryEntry[1]))
+    return { status: 200, body: { deleted: true } }
+  }
+  const workline = /^worklines\/([^/]+)(?:\/([a-z]+))?$/.exec(rest)
+  if (workline) {
+    const worklineId = decodeSegment(workline[1])
+    const action = workline[2]
+    const run = await project()
+    if (action === undefined) {
+      allow(method, ['GET'])
+      return ok(await run.detail(worklineId))
+    }
+    if (action === 'events') {
+      allow(method, ['GET'])
+      return ok(await run.events(worklineId, intParam(url, 'attempt'), intParam(url, 'after') ?? -1))
+    }
+    allow(method, ['POST'])
+    const body = ((await readJsonBody(req)) ?? {}) as Record<string, unknown>
+    switch (action) {
+      case 'interject':
+        return ok(await run.interject(worklineId, body.text))
+      case 'answer': {
+        const via = body.via === 'inbox' ? 'inbox' : 'board'
+        return ok(await run.answer(worklineId, body.questionId, body.answer, via))
+      }
+      case 'stop':
+        return ok(await run.stop(worklineId))
+      case 'rerun':
+        return ok(await run.rerun(worklineId))
+      case 'close':
+        return ok(await run.close(worklineId))
+    }
+  }
+  throw new HttpError(404, 'not_found', `No API route for /api/projects/${projectId}/${rest}.`)
+}
+
+function intParam(url: URL, name: string): number | undefined {
+  const text = url.searchParams.get(name)
+  if (text === null) return undefined
+  if (!/^-?\d+$/.test(text)) throw new HttpError(400, 'invalid_input', `"${name}" must be a whole number.`)
+  return Number(text)
+}
+
+function decodeSegment(segment: string): string {
+  try {
+    return decodeURIComponent(segment)
+  } catch {
+    throw new HttpError(400, 'bad_path', 'The path is not valid.')
+  }
+}
+
+/** `GET /api/events`: live run updates as server-sent events, one JSON `RunUpdate` per event. */
+function streamUpdates(runs: RunManager, req: IncomingMessage, res: ServerResponse): void {
+  res.writeHead(200, {
+    'content-type': 'text/event-stream; charset=utf-8',
+    'cache-control': 'no-store',
+    connection: 'keep-alive',
+    'x-content-type-options': 'nosniff',
+  })
+  res.write('retry: 2000\n\n')
+  const send = (update: RunUpdate) => res.write(`data: ${JSON.stringify(update)}\n\n`)
+  const unsubscribe = runs.subscribe(send)
+  // Comments keep idle connections from being closed by the browser or a proxy.
+  const ping = setInterval(() => res.write(': ping\n\n'), 20_000)
+  const end = () => {
+    clearInterval(ping)
+    unsubscribe()
+  }
+  req.on('close', end)
+  res.on('error', end)
 }
 
 function allow(method: string, methods: readonly string[]): void {
@@ -282,6 +442,9 @@ function sendError(res: ServerResponse, error: unknown): void {
     sendJson(res, error.status, { error: { code: error.code, message: error.message } })
   } else if (error instanceof ProjectInputError) {
     sendJson(res, 400, { error: { code: 'invalid_input', message: error.message } })
+  } else if (error instanceof RunInputError) {
+    const status = error.code === 'not_found' ? 404 : error.code === 'conflict' ? 409 : 400
+    sendJson(res, status, { error: { code: error.code, message: error.message } })
   } else if (error instanceof ProjectFormatError) {
     sendJson(res, 500, { error: { code: 'project_unreadable', message: error.message } })
   } else {

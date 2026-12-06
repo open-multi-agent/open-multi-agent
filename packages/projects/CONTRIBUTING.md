@@ -32,6 +32,7 @@ src/agents/                  agent detection, login checks, connection tests, de
 src/settings.ts              app settings file
 src/coordinator/             the coordinator and reviewer on local CLI agents
 src/drivers/                 workline drivers: run Claude Code and Codex headless, translate their output into events
+src/runs/                    run management: queueing, working folders and worktrees, workline state, inbox, project memory
 src/proc.ts, src/env.ts      starting and stopping agent processes; the environment they start with
 src/templates/               project template format: loader, validation, plan, skill install
 src/third_party/open-design/ code ported from Open Design, under Apache-2.0
@@ -69,8 +70,24 @@ The service runs agents that act on this computer, so it is reachable only from 
 | `POST` | `/api/agents/rescan` | Body `{}`. Detects every agent again and answers `AgentsOverview`; the UI calls it when the app returns to the foreground |
 | `PUT` | `/api/agents/default` | Body `{ "agent": "claude" \| "codex" \| "dsh" \| null }`; `null` returns to automatic. Answers `AgentsOverview`, `400` for anything else |
 | `POST` | `/api/agents/:id/test` | Body `{}`. Asks the agent to reply "ok" and answers `ConnectionTestResponse`: `{ result, agent }`. Takes up to 180 s; `404` for an unknown id |
+| `GET` | `/api/events` | Server-sent events, one JSON `RunUpdate` per `data:` line: `workline`, `workline_event`, `run`, `activity`, `inbox_changed`, `notification`. See [Runs](#runs) |
+| `GET` | `/api/inbox` | `InboxOverview`: `{ items, total, projects }` across every project, newest item first |
+| `POST` | `/api/inbox/dismiss` | Body `{ id }`. Only a `deliverables_ready` item can be dismissed (`409` otherwise); answers `InboxOverview` |
+| `GET` | `/api/projects/:id/run` | `ProjectRunView`: `{ projectId, started, paused, done, settings, worklines, counts, startedAt?, doneAt? }`, worklines in plan order |
+| `POST` | `/api/projects/:id/run/start` | Body `{}`. Starts the plan, or adds worklines the plan gained since; answers `ProjectRunView`. `409` when the plan is empty or invalid, or a code project's folder is not a git repository |
+| `POST` | `/api/projects/:id/run/pause`, `/run/resume` | Body `{}`. Pauses or continues the whole project; answers `ProjectRunView` |
+| `GET`, `PATCH` | `/api/projects/:id/run/settings` | `RunSettings`: `{ maxParallel, workspace, materials, templateId? }`. `PATCH` takes any of these fields; the workspace cannot change once started |
+| `GET` | `/api/projects/:id/activity?after=<seq>` | `{ entries }`: the coordinator conversation's event lines (`ActivityRecord`), after `seq` when given |
+| `POST` | `/api/projects/:id/coordinator/restart` | Body `{}`. Stops the coordinator's calls in flight; worklines keep running. Answers `{ restarted: true }` |
+| `GET` | `/api/projects/:id/worklines/:wid` | `WorklineDetail`: the workline view plus `brief` (the full text the coordinator wrote) and `attemptLog` |
+| `GET` | `/api/projects/:id/worklines/:wid/events?attempt=<n>&after=<seq>` | `{ attempt, events }`: the driver's `WorklineEvent`s of one attempt, the latest by default |
+| `POST` | `/api/projects/:id/worklines/:wid/interject` | Body `{ text }`. To the running agent, or to the next attempt (which a stopped, failed, or finished workline then starts) |
+| `POST` | `/api/projects/:id/worklines/:wid/answer` | Body `{ questionId, answer, via: "inbox" \| "board" }`. `409` when the question was already answered |
+| `POST` | `/api/projects/:id/worklines/:wid/stop`, `/rerun`, `/close` | Body `{}`. Each answers the `WorklineView` |
+| `GET`, `POST` | `/api/projects/:id/memory` | `GET`: `{ index, entries }`. `POST` body `{ name?, text }` adds an entry and answers it with `201` |
+| `DELETE` | `/api/projects/:id/memory/:name` | Removes one memory entry |
 
-Errors are `{ "error": { "code", "message" } }`.
+Errors are `{ "error": { "code", "message" } }`. Run routes answer `400` (`invalid_input`), `404` (`not_found`), or `409` (`conflict`: the action does not fit the workline's or project's state).
 
 ## Desktop app
 
@@ -194,6 +211,25 @@ Stopping sends the agent's own stop first, then signals the agent's process grou
 To run a workline as a task in an OMA task graph, give the agent `backend: worklineBackend({ agent, cwd, eventsFile, inboxFile? })`, with absolute paths. It is an OMA `process` backend whose command is `src/drivers/runner.ts`: the task prompt arrives on stdin, every event is appended to `eventsFile` as JSON Lines (`readWorklineEvents` parses it), and the final answer becomes the task output; a failed or stopped run fails the task, and OMA skips its dependents. `interjectWorkline(inboxFile, text)` adds a message to the running task; a `user_message` event confirms delivery. The agent runs in the runner's process group, which OMA kills when it stops the run, so stopping the OMA run stops the agent and everything it started.
 
 Unit tests replay recorded output through the translators and run the drivers against stand-ins in `tests/fixtures/drivers/` (POSIX only); their README says where each fixture comes from. `npm run live:workline -w @open-multi-agent/projects -- --agent codex` checks the drivers against the real agent and can record a new fixture with `--record`.
+
+## Runs
+
+`src/runs/` runs a project's plan. The service owns one `RunManager` at `RunningServer.runs`; `runs.project(id)` returns a `ProjectRun` with every action the routes above call. Types are exported from `src/index.ts`.
+
+- **Scheduling.** The plan is the OMA `PlanArtifact` in `plan.json`, checked with `planProblems` before it starts. A workline starts once every dependency is `completed` or `closed`, at most `maxParallel` at once (default 3, 1 to 16; raising it starts queued worklines at once). A workline coming back (continue, redo, resume) goes before one that has not started. The run manager schedules worklines itself instead of calling `runFromPlan`, because one workline has to stop, rerun, or wait for a person's answer while the others go on.
+- **States.** `queued`, `running`, `reviewing`, `completed`, `needs_you`, `paused`, `stopped`, `closed`. `needs_you` carries `attention`: `question`; `error` with a `code` (the drivers' categories `signed_out`, `rate_limited`, `upstream`, `not_installed`, `bad_config`, `unknown`, plus `stalled`, `time_limit`, `agent_unavailable`, `agent_unsupported`, `workspace_failed`); `quota_exhausted` with the agent; or `review_failed` with the reviewer's feedback. State follows the driver's events only.
+- **Agents.** A task's `assignee` (`claude`, `claude-code`, `codex`, `dsh`) picks the agent; anything else uses the default agent. The executable comes from `agents.requireExecutable`. DeepSeek Harness has no workline driver yet and gives `agent_unsupported`.
+- **Working folders.** A project works in folders by default: each workline in `outputs/<id>/`. With `workspace: { kind: "git", repo }` each workline gets a git worktree at `.oma/worktrees/<id>/` on branch `oma/<first 8 characters of the project id>/<id>` (`..` and a trailing `.lock` in the id become `-` and `-lock`), started from the commit the repository was on when the run started, or from its dependency's branch when it has exactly one. When the workline completes, its changes (without installed skills) are committed to its branch. Only `git worktree` and commands inside the worktree run, so the person's branch, commit, and uncommitted changes stay as they were, and the person's other worktrees are never pruned. Materials are listed by path in the prompt and never copied.
+- **Prompt.** The brief from `briefs/<id>.md` first, then `instructions.md`, where to work, the project memory, materials, what each dependency concluded (with its output folder and branch), and on a later attempt why it started again and the person's messages. Each attempt's prompt is kept in `.oma/runs/<id>/<n>.prompt.md`.
+- **Templates.** With `templateId` set, each workline's skills are installed into its working folder before every attempt, and `limits.maxMinutes` stops the agent at the limit (`time_limit`; limits past about 24 days are not enforced). Installed skill and plugin folders are left out of "files changed" and of deliverables.
+- **Questions.** A `question` event puts the workline in `needs_you` at once, while the agent may still run. It stays there until the person answers, however its session ended; nothing answers for the person and nothing times out. An answer goes to the running agent as an interjection, or into the next attempt's prompt. Either place in the UI may answer; the question then disappears from both, and a second answer gets `409`.
+- **Failures.** The decision reads the `category` of the last `error` event with `retrying: false`, never message text: `rate_limited` retries on its own after 30 s, 2 min, and 5 min (`retryAt` shows when), then becomes `needs_you`; `quota_exhausted` never retries; the rest go to `needs_you` with the category as `code`, and an error without a known category is `unknown`. A driver `stalled` event (no output for a while) puts a running workline in `needs_you` with `stalled` while the agent keeps running; its next output returns it to `running`. A message to a failed, stopped, or finished workline starts its next attempt.
+- **Review.** `StartServerOptions.review` takes a `ReviewHook`. A workline whose agent finished is `reviewing` while the hook runs; a fail redoes it once with the feedback, a second fail is `review_failed`. Without a hook, or when the hook returns `null`, the workline completes.
+- **Pause and restart.** Pausing stops every running agent and keeps those worklines `paused`; continuing resumes them. A workline with an open question stays `needs_you` through the pause, and its answer continues it once the project runs again. A message sent while a workline is reviewed or committed starts another attempt instead of being dropped. When the service stops, running worklines are stopped and saved as `paused` with the project paused; after a crash they are read back the same way. Nothing starts again until the person continues the project.
+- **On disk.** `.oma/run-settings.json`, `.oma/runs/state.json` (rewritten atomically), `.oma/runs/<id>/<n>.jsonl` (events of attempt `n`), `.oma/runs/<id>/output.md` (the latest final answer), and `.oma/activity.jsonl`.
+- **Conversation and notifications.** The activity log has one line per event the coordinator conversation shows: `run_started`, `workline_done` (title and one sentence from the final answer), `workline_needs_you`, `answered`, `project_paused`, `project_resumed`, `project_done`, `coordinator_message`, `coordinator_restarted`. `ProjectRun.recordCoordinatorMessage(text)` adds a coordinator message. `notification` updates (`coordinator_message`, `workline_error`, `needs_you`) are what a desktop shell turns into system notifications.
+- **Inbox.** Kinds: `question` (one item per question, with options), `plan_ready` (a plan not started yet), `error`, `quota_exhausted`, `review_failed`, `deliverables_ready` (until dismissed). `projects` gives each project's `waiting` count (the sidebar dot) and its counts per state.
+- **Memory.** `memory/` holds one Markdown file per entry and `MEMORY.md`, an index rebuilt from the files whenever an entry changes and after every attempt, so files an agent adds show up. `ProjectMemory` implements OMA's `MemoryStore`.
 
 ## Web UI
 
