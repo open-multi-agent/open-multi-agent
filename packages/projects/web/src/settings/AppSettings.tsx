@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useState, type ReactNode } from 'react'
 import { Check, LoaderCircle, RotateCw } from 'lucide-react'
 import { AGENT_IDS, AGENT_NAMES, type AgentId } from '@/api/agents'
 import { APP_VERSION, checkForUpdate, type UpdateCheck } from '@/api/updates'
@@ -12,6 +12,9 @@ import { Button } from '@/components/ui/button'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { isLocale, LOCALES, translate } from '@/i18n'
 import { useI18n } from '@/i18n/I18nProvider'
+
+/** Between the parts of an agent's detail line. */
+const SEPARATOR = '\u00a0·\u00a0'
 
 function AgentsPane() {
   const { t } = useI18n()
@@ -63,15 +66,21 @@ function AgentsPane() {
     )
   }
 
-  const details = (id: AgentId): string | null => {
+  // Version and test result stay whole; only the path gives way when the row is narrow.
+  const details = (id: AgentId): ReactNode => {
     const status = statuses[id]
-    if (status === null || status.executable === null) return null
-    const parts = [status.version, status.executable.path]
+    if (status === null || status.executable === null) return undefined
     const connection = status.connection
-    if (connection !== null) {
-      parts.push(connection.ok ? t('agent.testPassed', { ms: connection.latencyMs }) : t('agent.testFailed'))
-    }
-    return parts.filter((part) => part !== null).join(' · ')
+    const result = connection === null ? null : connection.ok ? t('agent.testPassed', { ms: connection.latencyMs }) : t('agent.testFailed')
+    return (
+      <span className="flex min-w-0">
+        {status.version !== null && <span className="shrink-0 font-mono">{status.version}{SEPARATOR}</span>}
+        <span className="truncate font-mono" title={status.executable.path}>
+          {status.executable.path}
+        </span>
+        {result !== null && <span className="shrink-0">{SEPARATOR}{result}</span>}
+      </span>
+    )
   }
 
   return (
@@ -86,7 +95,6 @@ function AgentsPane() {
       <SettingsGroup>
         {AGENT_IDS.map((id) => {
           const status = statuses[id]
-          const desc = details(id)
           return (
             <SettingsRow
               key={id}
@@ -97,7 +105,7 @@ function AgentsPane() {
                   <ExperimentalTag status={status} />
                 </span>
               }
-              desc={desc !== null ? <span className="font-mono">{desc}</span> : undefined}
+              desc={details(id)}
             >
               {outcome(id)}
             </SettingsRow>
