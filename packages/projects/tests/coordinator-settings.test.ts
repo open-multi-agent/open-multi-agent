@@ -140,11 +140,11 @@ describe('coordinatorAdapterFactory', () => {
     expect((adapter as CliLLMAdapter).claudeArgs()).toContain('/p/materials')
   })
 
-  it('hands the call\'s output schema to the CLI adapter', () => {
-    const outputSchema = { type: 'object', properties: {}, required: [], additionalProperties: false }
-    const factory = coordinatorAdapterFactory({ kind: 'cli', agent: 'codex' }, { env: { CODEX_HOME: join(dir, 'none') } })
-    expect((factory({ readDirs: [], outputSchema }) as CliLLMAdapter).outputSchema).toEqual(outputSchema)
-    expect((factory({ readDirs: [] }) as CliLLMAdapter).outputSchema).toBeUndefined()
+  it('builds CLI adapters that take a response format and API adapters that do not', () => {
+    const cli = coordinatorAdapterFactory({ kind: 'cli', agent: 'codex' }, { env: { CODEX_HOME: join(dir, 'none') } })({ readDirs: [] })
+    expect(cli.supportsNativeStructuredOutput?.('coordinator')).toBe(true)
+    const api = coordinatorAdapterFactory({ kind: 'api', provider: 'openai', model: 'gpt-5.5', apiKeyEnv: 'OMA_TEST_KEY' }, { env: { OMA_TEST_KEY: 'sk-test' } })({ readDirs: [] })
+    expect(api.supportsNativeStructuredOutput).toBeUndefined()
   })
 
   it('keeps an explicit effort', () => {

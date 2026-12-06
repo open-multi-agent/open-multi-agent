@@ -70,6 +70,8 @@ const SCHEMA = {
   additionalProperties: false,
 }
 
+const FORMAT = { type: 'json_schema', name: 'response', schema: SCHEMA, strict: true } as const
+
 const codexAnswer = (text: string) => [
   '{"type":"turn.started"}',
   JSON.stringify({ type: 'item.completed', item: { id: 'item_1', type: 'agent_message', text } }),
@@ -101,8 +103,8 @@ describe('CliLLMAdapter with an output schema', () => {
     const { runner, calls, schemas } = sequence([{ stdoutLines: codexAnswer('{"answer":"yes"}') }])
     const cwd = await mkdtemp(join(tmpdir(), 'oma-coordinator-schema-'))
     try {
-      const adapter = new CliLLMAdapter({ agent: 'codex', runner, cwd, effort: 'low', outputSchema: SCHEMA })
-      const response = await adapter.chat(userMessage('x'), { model: 'm' })
+      const adapter = new CliLLMAdapter({ agent: 'codex', runner, cwd, effort: 'low' })
+      const response = await adapter.chat(userMessage('x'), { model: 'm', responseFormat: FORMAT })
       expect(response.content).toEqual([{ type: 'text', text: '{"answer":"yes"}' }])
       const file = calls[0]!.args[calls[0]!.args.indexOf('--output-schema') + 1]!
       expect(calls[0]!.args).toEqual([
@@ -120,15 +122,15 @@ describe('CliLLMAdapter with an output schema', () => {
 
   it('passes claude the schema inline and reads structured_output instead of the result text', async () => {
     const { runner, calls } = sequence([{ stdoutLines: claudeResult({ result: 'Done, see the answer.', structured_output: { answer: 'yes' } }) }])
-    const adapter = new CliLLMAdapter({ agent: 'claude', runner, outputSchema: SCHEMA })
-    const response = await adapter.chat(userMessage('x'), { model: 'm' })
+    const adapter = new CliLLMAdapter({ agent: 'claude', runner })
+    const response = await adapter.chat(userMessage('x'), { model: 'm', responseFormat: FORMAT })
     expect(response.content).toEqual([{ type: 'text', text: '{"answer":"yes"}' }])
     expect(calls[0]!.args.slice(-2)).toEqual(['--json-schema', JSON.stringify(SCHEMA)])
   })
 
   it('falls back to the claude result text when structured_output is missing', async () => {
     const { runner, calls } = sequence([{ stdoutLines: claudeResult({ result: '{"answer":"from text"}' }) }])
-    const response = await new CliLLMAdapter({ agent: 'claude', runner, outputSchema: SCHEMA }).chat(userMessage('x'), { model: 'm' })
+    const response = await new CliLLMAdapter({ agent: 'claude', runner }).chat(userMessage('x'), { model: 'm', responseFormat: FORMAT })
     expect(response.content).toEqual([{ type: 'text', text: '{"answer":"from text"}' }])
     expect(calls).toHaveLength(1)
   })
@@ -141,8 +143,8 @@ describe('CliLLMAdapter with an output schema', () => {
   ] as const)('runs once more without the schema when %s', async (_, agent, rejected) => {
     const answer = agent === 'codex' ? { stdoutLines: codexAnswer('{"answer":"plain"}') } : { stdoutLines: claudeResult({ result: '{"answer":"plain"}' }) }
     const { runner, calls } = sequence([rejected, answer])
-    const adapter = new CliLLMAdapter({ agent, runner, outputSchema: SCHEMA })
-    const response = await adapter.chat(userMessage('x'), { model: 'm' })
+    const adapter = new CliLLMAdapter({ agent, runner })
+    const response = await adapter.chat(userMessage('x'), { model: 'm', responseFormat: FORMAT })
     expect(response.content).toEqual([{ type: 'text', text: '{"answer":"plain"}' }])
     expect(calls).toHaveLength(2)
     expect(calls[0]!.args.join(' ')).toMatch(/--output-schema|--json-schema/)
@@ -154,9 +156,29 @@ describe('CliLLMAdapter with an output schema', () => {
     expect(adapter.calls[1]!.outputSchema).toBeUndefined()
   })
 
+  it('declares native structured output and sends no schema without a response format', async () => {
+    const { runner, calls } = sequence([{ stdoutLines: codexAnswer('plain') }])
+    const adapter = new CliLLMAdapter({ agent: 'codex', runner })
+    expect(adapter.supportsNativeStructuredOutput()).toBe(true)
+    await adapter.chat(userMessage('x'), { model: 'm' })
+    expect(calls[0]!.args).not.toContain('--output-schema')
+    expect(adapter.calls[0]!.outputSchema).toBeUndefined()
+  })
+
+  it('sends no schema on later calls once the CLI rejected one', async () => {
+    const { runner, calls } = sequence([
+      { exitCode: 1, stderr: 'Error: --json-schema is not a valid JSON Schema' },
+      { stdoutLines: claudeResult({ result: '{"answer":"plain"}' }) },
+    ])
+    const adapter = new CliLLMAdapter({ agent: 'claude', runner })
+    await adapter.chat(userMessage('x'), { model: 'm', responseFormat: FORMAT })
+    await adapter.chat(userMessage('y'), { model: 'm', responseFormat: FORMAT })
+    expect(calls.map((c) => c.args.includes('--json-schema'))).toEqual([true, false, false])
+  })
+
   it('does not run again for a failure that has nothing to do with the schema', async () => {
     const { runner, calls } = sequence([{ exitCode: 1, stdoutLines: ['{"type":"error","message":"unexpected status 429 Too Many Requests"}'] }])
-    const error = await failureOf(new CliLLMAdapter({ agent: 'codex', runner, outputSchema: SCHEMA }).chat(userMessage('x'), { model: 'm' }))
+    const error = await failureOf(new CliLLMAdapter({ agent: 'codex', runner }).chat(userMessage('x'), { model: 'm', responseFormat: FORMAT }))
     expect(error.code).toBe('cli_rate_limited')
     expect(calls).toHaveLength(1)
   })
@@ -166,7 +188,7 @@ describe('CliLLMAdapter with an output schema', () => {
       { exitCode: 1, stderr: 'Error: --json-schema is not a valid JSON Schema' },
       { exitCode: 1, stdoutLines: await fixtureLines('claude-signed-out.jsonl') },
     ])
-    const error = await failureOf(new CliLLMAdapter({ agent: 'claude', runner, outputSchema: SCHEMA }).chat(userMessage('x'), { model: 'm' }))
+    const error = await failureOf(new CliLLMAdapter({ agent: 'claude', runner }).chat(userMessage('x'), { model: 'm', responseFormat: FORMAT }))
     expect(error.code).toBe('cli_signed_out')
     expect(calls).toHaveLength(2)
   })
@@ -329,10 +351,9 @@ describe.skipIf(process.platform === 'win32')('CliLLMAdapter with a real process
       agent: 'codex',
       executable: fakeCli,
       cwd: work,
-      outputSchema: SCHEMA,
       env: { ...process.env, FAKE_CLI_RECORD: record, FAKE_CLI_OUTPUT: join(FIXTURES, 'codex-reply.jsonl') },
     })
-    await adapter.chat(userMessage('Plan it.'), { model: 'm' })
+    await adapter.chat(userMessage('Plan it.'), { model: 'm', responseFormat: FORMAT })
     const [call] = await records(record)
     const at = call!.args.indexOf('--output-schema')
     expect(call!.args[at + 1]).toMatch(/schema-.*\.json$/)

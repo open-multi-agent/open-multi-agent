@@ -1,5 +1,5 @@
 import { spawn, type ChildProcess } from 'node:child_process'
-import { chmod, copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { chmod, copyFile, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -9,6 +9,8 @@ import {
   BRIEFS_DIR,
   CliLLMAdapter,
   Coordinator,
+  type CliInvocation,
+  type CliRunner,
   CoordinatorError,
   PLAN_FILE,
   planProblems,
@@ -35,16 +37,20 @@ interface SeenCall {
 
 /**
  * A coordinator model that replies from a script, one reply per call (the last
- * one repeats), and records every prompt it was given.
+ * one repeats), and records every prompt and response-format schema it was
+ * given. Like the CLI adapter it declares native structured output unless
+ * `native` is false.
  */
-function scripted(replies: Array<string | Error>): { factory: CoordinatorAdapterFactory; calls: SeenCall[] } {
+function scripted(replies: Array<string | Error>, native = true): { factory: CoordinatorAdapterFactory; calls: SeenCall[] } {
   const calls: SeenCall[] = []
   let next = 0
-  const factory: CoordinatorAdapterFactory = ({ readDirs, outputSchema }) => {
+  const factory: CoordinatorAdapterFactory = ({ readDirs }) => {
     const adapter: LLMAdapter = {
       name: 'scripted',
+      ...(native ? { supportsNativeStructuredOutput: () => true } : {}),
       async chat(messages: LLMMessage[], options: LLMChatOptions): Promise<LLMResponse> {
         const prompt = messages.flatMap((m) => m.content).map((b) => (b.type === 'text' ? b.text : '')).join('\n')
+        const outputSchema = options.responseFormat?.schema
         calls.push({ prompt, systemPrompt: options.systemPrompt ?? '', readDirs, ...(outputSchema ? { outputSchema } : {}) })
         const reply = replies[Math.min(next++, replies.length - 1)]!
         if (reply instanceof Error) throw reply
@@ -132,6 +138,28 @@ describe('Coordinator.planProject without a template', () => {
     expect(calls[0]!.systemPrompt).toContain('complete brief that agent receives')
   })
 
+  it('hands OMA\'s task-list schema to an adapter that can enforce it, and plans from the wrapped reply', async () => {
+    const { factory, calls } = scripted([JSON.stringify({ value: JSON.parse(DECOMPOSITION) })])
+    const plan = await new Coordinator({ adapter: factory }).planProject({ goal: GOAL, agents: AGENTS })
+    expect(plan.tasks.map((t) => [t.title, t.assignee])).toEqual([['Market', 'claude'], ['Unit economics', 'codex'], ['Memo', 'claude']])
+    expect(plan.tasks[2]!.dependsOn).toEqual([plan.tasks[0]!.id, plan.tasks[1]!.id])
+    const schema = calls[0]!.outputSchema as { type: string; required: string[]; properties: { value: { type: string } } }
+    expect(schema.type).toBe('object')
+    expect(schema.required).toEqual(['value'])
+    expect(schema.properties.value.type).toBe('array')
+  })
+
+  it('sends no schema to an adapter that cannot enforce one', async () => {
+    const { factory, calls } = scripted([DECOMPOSITION], false)
+    await new Coordinator({ adapter: factory }).planProject({ goal: GOAL, agents: AGENTS })
+    expect(calls[0]!.outputSchema).toBeUndefined()
+  })
+
+  it('rejects the wrapped empty plan {"value": []} as plan_empty', async () => {
+    const { factory } = scripted(['{"value":[]}'])
+    expect((await failureOf(new Coordinator({ adapter: factory }).planProject({ goal: GOAL, agents: AGENTS }))).code).toBe('plan_empty')
+  })
+
   it('rejects the empty plan [] as plan_empty', async () => {
     const { factory } = scripted(['[]'])
     const error = await failureOf(new Coordinator({ adapter: factory }).planProject({ goal: GOAL, agents: AGENTS }))
@@ -181,6 +209,76 @@ describe('Coordinator.planProject without a template', () => {
     const { factory, calls } = scripted([DECOMPOSITION])
     expect((await failureOf(new Coordinator({ adapter: factory }).planProject({ goal: GOAL, agents: [] }))).code).toBe('plan_invalid')
     expect(calls).toHaveLength(0)
+  })
+})
+
+// The planner without a template, through the real CLI adapter with recorded CLI output.
+describe('Coordinator.planProject without a template on a CLI agent', () => {
+  const TASKS = [
+    { title: 'Market', description: 'Size the German heat-pump market for 2027 and write market.md.', assignee: 'claude', dependsOn: [] },
+    { title: 'Memo', description: 'Write a go or no-go memo from the market result.', assignee: 'codex', dependsOn: ['Market'] },
+  ]
+  const codexAnswer = (text: string) => [
+    JSON.stringify({ type: 'item.completed', item: { id: 'item_1', type: 'agent_message', text } }),
+    '{"type":"turn.completed","usage":{"input_tokens":5,"output_tokens":1}}',
+  ]
+  const claudeAnswer = (fields: Record<string, unknown>) =>
+    [JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: '', usage: { input_tokens: 1, output_tokens: 1 }, ...fields })]
+
+  /** Answers each CLI call in turn and keeps its arguments and, for Codex, the schema file it was given. */
+  function cli(outcomes: { stdoutLines?: string[]; stderr?: string; exitCode?: number }[]) {
+    const invocations: CliInvocation[] = []
+    const schemas: (string | null)[] = []
+    const runner: CliRunner = async (invocation) => {
+      const at = invocation.args.indexOf('--output-schema')
+      schemas.push(at === -1 ? null : await readFile(invocation.args[at + 1]!, 'utf8'))
+      const outcome = outcomes[Math.min(invocations.length, outcomes.length - 1)]!
+      invocations.push(invocation)
+      return { exitCode: 0, stdoutLines: [], stderr: '', timedOut: false, aborted: false, ...outcome }
+    }
+    return { runner, invocations, schemas }
+  }
+  const planWith = (agent: 'codex' | 'claude', runner: CliRunner) =>
+    new Coordinator({ adapter: ({ readDirs }) => new CliLLMAdapter({ agent, readDirs, runner, cwd: dir }) }).planProject({ goal: GOAL, agents: AGENTS })
+  const expectPlan = (plan: Awaited<ReturnType<typeof planWith>>) => {
+    expect(plan.tasks.map((t) => [t.title, t.assignee])).toEqual([['Market', 'claude'], ['Memo', 'codex']])
+    expect(plan.tasks[1]!.dependsOn).toEqual([plan.tasks[0]!.id])
+  }
+
+  it('gives codex the task-list schema in a file and plans from the wrapped answer', async () => {
+    const { runner, invocations, schemas } = cli([{ stdoutLines: codexAnswer(JSON.stringify({ value: TASKS })) }])
+    expectPlan(await planWith('codex', runner))
+    expect(invocations).toHaveLength(1)
+    expect(invocations[0]!.args).toContain('--output-schema')
+    const schema = JSON.parse(schemas[0]!) as Record<string, any>
+    expect(schema).toMatchObject({ type: 'object', required: ['value'], additionalProperties: false })
+    expect(schema.properties.value.type).toBe('array')
+    expect(schema.properties.value.items).toMatchObject({ type: 'object', additionalProperties: false })
+    expect(schema.properties.value.items.required).toEqual(expect.arrayContaining(['title', 'description', 'assignee', 'dependsOn']))
+    expect(await readdir(dir)).toEqual([])
+  })
+
+  it('gives claude the schema inline and plans from structured_output', async () => {
+    const { runner, invocations } = cli([{ stdoutLines: claudeAnswer({ result: 'Here is the plan.', structured_output: { value: TASKS } }) }])
+    expectPlan(await planWith('claude', runner))
+    expect(invocations).toHaveLength(1)
+    const schema = JSON.parse(invocations[0]!.args[invocations[0]!.args.indexOf('--json-schema') + 1]!) as Record<string, any>
+    expect(schema.required).toEqual(['value'])
+  })
+
+  it('plans from the claude result text, as today, when structured_output is missing', async () => {
+    const { runner, invocations } = cli([{ stdoutLines: claudeAnswer({ result: JSON.stringify(TASKS) }) }])
+    expectPlan(await planWith('claude', runner))
+    expect(invocations).toHaveLength(1)
+  })
+
+  it('runs the CLI exactly twice when it rejects the schema: once with it, once without', async () => {
+    const { runner, invocations } = cli([
+      { exitCode: 1, stdoutLines: ['{"type":"turn.failed","error":{"message":"Invalid schema for response_format \'codex_output_schema\'"}}'] },
+      { stdoutLines: codexAnswer(JSON.stringify(TASKS)) },
+    ])
+    expectPlan(await planWith('codex', runner))
+    expect(invocations.map((i) => i.args.includes('--output-schema'))).toEqual([true, false])
   })
 })
 

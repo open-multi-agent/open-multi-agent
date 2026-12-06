@@ -14,6 +14,7 @@ import {
   type LLMChatOptions,
   type LLMMessage,
   type LLMResponse,
+  type LLMResponseFormat,
   type LLMStreamOptions,
   type PlanArtifact,
   type StreamEvent,
@@ -24,16 +25,14 @@ import { templateToPlan } from '../templates/plan.js'
 import { TemplatePlanError, type TemplateSpec } from '../templates/types.js'
 import { assertRunnablePlan, type WorklineAgent } from './plan.js'
 
+/** The model name coordinator calls carry; the adapter decides the real model. */
+const COORDINATOR_MODEL = 'coordinator'
+
 /** A JSON Schema object, as the coordinator hands it to the CLI. */
 export type JsonSchema = Readonly<Record<string, unknown>>
 
-/**
- * Gives the adapter for one call; `readDirs` are the folders that call may
- * read. `outputSchema`, when given, is the shape the reply must have; an
- * adapter that cannot enforce it ignores it, since the reply is parsed and
- * checked either way.
- */
-export type CoordinatorAdapterFactory = (access: { readonly readDirs: readonly string[]; readonly outputSchema?: JsonSchema }) => LLMAdapter
+/** Gives the adapter for one call; `readDirs` are the folders that call may read. */
+export type CoordinatorAdapterFactory = (access: { readonly readDirs: readonly string[] }) => LLMAdapter
 
 export interface CoordinatorOptions {
   readonly adapter: CoordinatorAdapterFactory
@@ -194,10 +193,17 @@ function parseObject(text: string, what: string): Record<string, unknown> {
   return value as Record<string, unknown>
 }
 
+/**
+ * True for the empty plan `[]`, also in the `{ "value": [] }` form OMA's
+ * response format asks for when the reply's root is an array.
+ */
 function isEmptyArray(text: string): boolean {
   try {
-    const value = extractJSON(text)
-    return Array.isArray(value) && value.length === 0
+    const value = extractJSON(text) as unknown
+    const plan = value !== null && typeof value === 'object' && !Array.isArray(value) && Object.keys(value).length === 1 && 'value' in value
+      ? (value as { value: unknown }).value
+      : value
+    return Array.isArray(plan) && plan.length === 0
   } catch {
     return false
   }
@@ -244,6 +250,9 @@ class RecordingAdapter implements LLMAdapter {
   lastText = ''
   constructor(private readonly inner: LLMAdapter) {
     this.name = inner.name
+  }
+  supportsNativeStructuredOutput(model: string): boolean {
+    return this.inner.supportsNativeStructuredOutput?.(model) === true
   }
   async chat(messages: LLMMessage[], options: LLMChatOptions): Promise<LLMResponse> {
     try {
@@ -324,10 +333,14 @@ export class Coordinator {
     readonly signal?: AbortSignal
   }): Promise<string> {
     return this.guarded(input.signal, async (signal) => {
-      const adapter = this.adapterFor({ readDirs: input.readDirs ?? [], ...(input.outputSchema ? { outputSchema: input.outputSchema } : {}) })
+      const adapter = this.adapterFor({ readDirs: input.readDirs ?? [] })
+      // The schema goes to the adapter only when it declares it can enforce one, as OMA's own runner does.
+      const responseFormat: LLMResponseFormat | undefined = input.outputSchema && adapter.supportsNativeStructuredOutput?.(COORDINATOR_MODEL) === true
+        ? { type: 'json_schema', name: 'response', schema: { ...input.outputSchema }, strict: true }
+        : undefined
       const response = await adapter.chat(
         [{ role: 'user', content: [{ type: 'text', text: input.prompt }] }],
-        { model: 'coordinator', systemPrompt: input.system, abortSignal: signal },
+        { model: COORDINATOR_MODEL, systemPrompt: input.system, abortSignal: signal, ...(responseFormat ? { responseFormat } : {}) },
       )
       return textOf(response)
     })
@@ -427,7 +440,7 @@ export class Coordinator {
     return this.guarded(input.signal, async (signal) => {
       const adapter = new RecordingAdapter(this.adapterFor({ readDirs: readDirsFor(input.materials) }))
       const roster: AgentConfig[] = input.agents.map((a) => ({ name: a.name, description: a.description, model: a.name }))
-      const oma = new OpenMultiAgent({ defaultModel: 'coordinator' })
+      const oma = new OpenMultiAgent({ defaultModel: COORDINATOR_MODEL })
       const team = oma.createTeam('project', { name: 'project', agents: roster })
       const instructions = [
         'Each task is one workline run by a coding agent on this computer. Write each task description as the complete brief that agent receives: what to find out or make, what to cover, what to leave out, the deliverable and its length. The agent knows nothing but the description. Write titles and descriptions in the language of the goal.',
@@ -437,7 +450,8 @@ export class Coordinator {
       const preview = await oma.runTeam(team, input.goal, {
         planOnly: true,
         abortSignal: signal,
-        coordinator: { adapter, instructions },
+        // 'auto' lets OMA hand its task-list schema to an adapter that can enforce it.
+        coordinator: { adapter, instructions, outputSchemaMode: 'auto' },
       })
       if (!preview.success) {
         if (isCoordinatorError(adapter.lastError)) throw adapter.lastError

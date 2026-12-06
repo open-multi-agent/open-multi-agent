@@ -154,11 +154,10 @@ export function coordinatorAdapterFactory(
   const env = options.env ?? process.env
   if (settings.kind === 'cli') {
     const effort = settings.effort ?? coordinatorEffort(settings.agent, settings.workerEffort, env)
-    return ({ readDirs, outputSchema }) => new CliLLMAdapter({
+    return ({ readDirs }) => new CliLLMAdapter({
       agent: settings.agent,
       effort,
       readDirs,
-      ...(outputSchema ? { outputSchema } : {}),
       env,
       ...(settings.executable ? { executable: settings.executable } : {}),
       ...(settings.model ? { model: settings.model } : {}),
@@ -190,8 +189,8 @@ export function coordinatorAdapterFactory(
       throw error
     }
   }
-  // An API model cannot open local files, so `readDirs` does not apply. The output
-  // schema does not apply either: the reply is parsed and checked as before.
+  // An API model cannot open local files, so `readDirs` does not apply. This
+  // adapter declares no native structured output, so it never gets a schema.
   return () => ({
     name: `api:${provider}`,
     chat: async (messages, chatOptions) => {
