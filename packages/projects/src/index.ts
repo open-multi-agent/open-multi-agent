@@ -27,17 +27,24 @@ export { cleanAgentEnv } from './env.js'
 export type { CleanEnvResult } from './env.js'
 export {
   clearProcessGroup,
+  commandInvocation,
+  installProcessCleanup,
+  killAllProcessesSync,
   killGroupMembers,
   listProcessGroup,
+  resolveCommand,
   signalProcessGroup,
   startProcess,
+  stopAllProcesses,
   stopProcessTree,
   waitForExit,
   waitForOutput,
 } from './proc.js'
 export type { StartProcessOptions } from './proc.js'
+export { classifyFailure, FAILURE_NEXT_STEP } from './failure.js'
+export type { FailureCategory, FailureClassification, FailureNextStep, FailureSignals } from './failure.js'
 export { startWorkline, WORKLINE_AGENTS } from './drivers/index.js'
-export { WorklineInterjectError } from './drivers/session.js'
+export { DEFAULT_STALL_AFTER_MS, WorklineInterjectError } from './drivers/session.js'
 export type { StartWorklineOptions, WorklineResult, WorklineRun } from './drivers/session.js'
 export type {
   WorklineAgentId,
@@ -62,3 +69,4 @@ export {
 } from './drivers/backend.js'
 export type { WorklineBackendOptions } from './drivers/backend.js'
 export * from './templates/index.js'
+export * from './runs/index.js'
