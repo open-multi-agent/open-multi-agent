@@ -40,6 +40,8 @@ A full `systemPrompt` is never exposed. The prompt says so explicitly, so the mo
 
 Decomposition uses the agent's structured-output path: `buildCoordinatorTaskSpecsSchema()` builds a Zod schema from the live roster and passes it as `outputSchema`, so an invalid plan gets the Agent's single corrective retry before anything else runs. The schema is `.strict()` and rejects unknown keys, unknown assignees (when `strictAssignees` is on), and `dependsOn` references that do not resolve to exactly one task title. It also caps the plan at 200 tasks, `dependsOn` at 200 entries, and `requires.requiredTools` and `requires.requiredCapabilities` at 64 entries each.
 
+With `coordinator: { outputSchemaMode: 'auto' }` the decomposition call also asks the provider to constrain the reply to this schema, when the coordinator model qualifies (today: the `openai` provider on OpenAI's own endpoint with a supported model, and a coordinator without tools). The provider sees the task array wrapped as `{ "value": [...] }` with every optional task field written as nullable, and the plan is unwrapped and validated against the same Zod schema afterwards. The default, `'prompt'`, sends nothing extra. See [structured output](structured-output.md).
+
 After parsing, three more checks run in order, and each failure ends the run rather than degrading to a different topology:
 
 - **Assignee check.** `strictAssignees` defaults to `true`: a plan naming an agent outside the roster fails validation with `INVALID_ASSIGNEE`. Set it to `false` for the legacy behavior of emitting a warning, clearing that assignment, and letting the scheduler choose.
@@ -78,6 +80,7 @@ const result = await orchestrator.runTeam(team, goal, {
 | `shellExecutor` | `OrchestratorConfig.defaultShellExecutor` |
 | `cwd` | `OrchestratorConfig.defaultCwd`; pass `null` to disable the sandbox for the coordinator only |
 | `loopDetection`, `timeoutMs`, `callTimeoutMs` | unset |
+| `outputSchemaMode` | `'prompt'`; see [structured output](structured-output.md) |
 
 Two prompt-override modes, and they do not compose. `systemPrompt` **replaces** the preamble and decomposition guidance; the roster, output-format, and synthesis sections are still appended afterwards, so a full override cannot break the JSON contract or hide the roster. `instructions` instead appends an `## Additional Instructions` section to the default prompt, and is ignored entirely when `systemPrompt` is set.
 

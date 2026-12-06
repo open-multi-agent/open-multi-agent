@@ -48,6 +48,7 @@ import type {
   BeforeRunHookContext,
   BeforeRunHookResult,
   ContentBlock,
+  LLMAdapter,
   LLMMessage,
   StreamEvent,
   TokenUsage,
@@ -75,9 +76,11 @@ import { createAdapter } from '../llm/adapter.js'
 import { normalizeEgressPolicy, rejectUnsupportedEgress } from '../llm/egress.js'
 import { AgentRunner, type AgentBackend, type RunnerOptions, type RunOptions, type RunResult } from './runner.js'
 import {
+  buildNativeOutputPlan,
   buildStructuredOutputInstruction,
   extractJSON,
   validateOutput,
+  type NativeOutputPlan,
 } from './structured-output.js'
 import {
   copyMessages,
@@ -115,6 +118,7 @@ type PromptRunOptions = Omit<
   | 'onApprovalRequest'
   | 'onApprovalPrepare'
   | 'onApprovalConsumed'
+  | 'responseFormat'
 >
 
 /**
@@ -126,6 +130,8 @@ export class Agent {
   readonly config: AgentConfig
 
   private backend: AgentBackend | null = null
+  /** Set by `getBackend()` when `outputSchemaMode: 'auto'` can use the provider. */
+  private nativeOutputPlan: NativeOutputPlan | undefined
   private state: AgentState
   private readonly _toolRegistry: ToolRegistry
   private readonly _toolExecutor: ToolExecutor
@@ -266,6 +272,7 @@ export class Agent {
       compressReasoningText: this.config.compressReasoningText,
     }
 
+    this.nativeOutputPlan = this.resolveNativeOutputPlan(adapter)
     this.backend = new AgentRunner(
       adapter,
       this._toolRegistry,
@@ -274,6 +281,29 @@ export class Agent {
     )
 
     return this.backend
+  }
+
+  /**
+   * The provider-side response format for `outputSchemaMode: 'auto'`, when
+   * every explicit condition holds: the adapter declares support for this
+   * model, the caller did not set its own `response_format` in `extraBody`, and
+   * the schema fits the strict subset. Tools are checked per run by the runner.
+   */
+  private resolveNativeOutputPlan(adapter: LLMAdapter): NativeOutputPlan | undefined {
+    const schema = this.config.outputSchema
+    if (schema === undefined || this.config.outputSchemaMode !== 'auto') return undefined
+    if (adapter.supportsNativeStructuredOutput?.(this.config.model!) !== true) return undefined
+    if (this.config.extraBody !== undefined && 'response_format' in this.config.extraBody) return undefined
+    const built = buildNativeOutputPlan(schema)
+    return built.ok ? built.plan : undefined
+  }
+
+  /** Parse a reply, undoing the strict-subset rewrite when it was constrained. */
+  private parseStructuredReply(result: RunResult): unknown {
+    const parsed = extractJSON(result.output)
+    return result.nativeStructuredOutput === true && this.nativeOutputPlan !== undefined
+      ? this.nativeOutputPlan.decode(parsed)
+      : parsed
   }
 
   /**
@@ -513,6 +543,9 @@ export class Agent {
         ...(effectiveRunId ? { runId: effectiveRunId } : undefined),
         ...(effectiveSpanId ? { traceSpanId: effectiveSpanId } : undefined),
         ...(effectiveAbort ? { abortSignal: effectiveAbort } : undefined),
+        // Only the Agent's own plan may set it: a reply under a response format
+        // is decoded with that plan before validation.
+        responseFormat: this.nativeOutputPlan?.responseFormat,
       }
       effectiveTraceOptions = runOptions
 
@@ -737,7 +770,7 @@ export class Agent {
     // First attempt
     let firstAttemptError: unknown
     try {
-      const parsed = extractJSON(result.output)
+      const parsed = this.parseStructuredReply(result)
       const validated = validateOutput(schema, parsed)
       this.transitionTo('completed')
       return this.toAgentRunResult(result, true, validated, identity, statusOnly('ok'))
@@ -806,7 +839,7 @@ export class Agent {
     }
 
     try {
-      const parsed = extractJSON(retryResult.output)
+      const parsed = this.parseStructuredReply(retryResult)
       const validated = validateOutput(schema, parsed)
       this.transitionTo('completed')
       return {

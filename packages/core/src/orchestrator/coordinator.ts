@@ -558,6 +558,9 @@ export function buildCoordinatorBaseConfig(
     loopDetection: coordinatorOverrides?.loopDetection,
     timeoutMs: coordinatorOverrides?.timeoutMs,
     callTimeoutMs: coordinatorOverrides?.callTimeoutMs,
+    ...(coordinatorOverrides?.outputSchemaMode !== undefined
+      ? { outputSchemaMode: coordinatorOverrides.outputSchemaMode }
+      : {}),
   }
 }
 

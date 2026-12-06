@@ -116,6 +116,12 @@ Where it surfaces depends on which one fired. Input preparation runs outside `ex
 
 Constructed by `Agent` when `outputSchema` is set and the output still fails validation after the built-in single corrective retry. The validation message, which the corrective retry also shows the model, lists at most 20 issues and counts the rest. It is never thrown: the agent returns a failed result with `status`, `errorInfo` (classified with `kind: 'validation'`), and `error`. Terminal for orchestrator-level retries by design, because re-running the same prompt is not a transport recovery strategy.
 
+### `StructuredOutputRejectedError`
+
+`code: 'STRUCTURED_OUTPUT_REJECTED'`. Carries `provider`, `model`, and `cause` (the provider error).
+
+Thrown by an adapter when the provider refuses a request that carried `LLMChatOptions.responseFormat`; the OpenAI adapter throws it for any 400 or 422 on such a request. The agent runner always catches it, calls `onWarning`, stops sending a response format for that agent, and sends the same call once more without it, so it never reaches a run result. The resent call's own error, if any, is reported unchanged. See [structured output](structured-output.md#when-the-provider-refuses-the-format).
+
 ### `InvalidTaskRequirementsError`
 
 `code: 'INVALID_TASK_REQUIREMENTS'`. Carries `issues: readonly TaskRequirementIssue[]`.
@@ -222,6 +228,7 @@ Two more error classes ship on the public surface but belong to their own subsys
 | `RoutingDeclarationRequiredError` | root | Hybrid routing infers high-risk semantics needing an explicit topology | No | Thrown from `runTeam` |
 | `InvalidMessageError` | root | Malformed `LLMMessage[]`, uncloneable input, or a disallowed `beforeRun` rewrite | No | Thrown from input preparation; a failed result with `kind: 'callback'` from `beforeRun` |
 | `StructuredOutputValidationError` | root | `outputSchema` still unsatisfied after the corrective retry | No | Failed run result with `kind: 'validation'` |
+| `StructuredOutputRejectedError` | root | A provider refused a request that carried a response format | Handled: resent once without the format | Never; the runner catches it and calls `onWarning` |
 | `UnsupportedToolCallError` | root | A provider returned a tool-call type OMA cannot execute | No | Failed run result, `errorInfo.code: 'UNSUPPORTED_TOOL_CALL'` |
 | `ImageModelError` | root | An image adapter call failed; `type` says how | Per `retryable` | Attempt records and the failed `runImage()` result; thrown only from a direct adapter call |
 | `EgressPolicyError` | root | Invalid policy, denied origin, unenforceable adapter, or unresolved target | No | `status.code: 'rejected'`; also rejects `createAdapter()` |

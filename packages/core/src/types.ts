@@ -1316,6 +1316,22 @@ export interface AgentConfig {
    */
   readonly outputSchema?: ZodSchema
   /**
+   * How {@link outputSchema} is enforced. Default `'prompt'`.
+   *
+   * - `'prompt'`: the schema is written into the system prompt and the reply
+   *   is parsed and validated afterwards. Nothing is sent to the provider.
+   * - `'auto'`: additionally asks the provider to constrain the reply to the
+   *   schema when the adapter declares support for the model
+   *   ({@link LLMAdapter.supportsNativeStructuredOutput}), the agent has no
+   *   tools, `extraBody` has no `response_format`, and the schema can be
+   *   expressed in the provider's strict subset. Otherwise it behaves exactly
+   *   like `'prompt'`. The reply is still parsed and validated against
+   *   `outputSchema`, and the system prompt is the same in both modes.
+   *
+   * Applies to `run()` and `prompt()`; `stream()` always uses `'prompt'`.
+   */
+  readonly outputSchemaMode?: OutputSchemaMode
+  /**
    * Called before each agent run. Receives a defensive copy of the complete
    * messages plus the backwards-compatible text `prompt` view and agent config.
    * Return a (possibly modified) context to continue, or throw to abort the run.
@@ -2898,6 +2914,11 @@ export interface CoordinatorConfig {
   readonly timeoutMs?: number
   /** See {@link AgentConfig.callTimeoutMs}. Bounds each coordinator LLM call. */
   readonly callTimeoutMs?: number
+  /**
+   * See {@link AgentConfig.outputSchemaMode}. Applies to the decomposition
+   * pass, whose task-list schema the framework owns. Default `'prompt'`.
+   */
+  readonly outputSchemaMode?: OutputSchemaMode
 }
 
 // ---------------------------------------------------------------------------
@@ -3154,6 +3175,34 @@ export interface LLMChatOptions {
   readonly promptCaching?: boolean
   readonly systemPrompt?: string
   readonly abortSignal?: AbortSignal
+  /**
+   * Ask the provider to constrain the reply text to a JSON Schema. Set only
+   * when {@link LLMAdapter.supportsNativeStructuredOutput} returned `true` for
+   * this model; an adapter that does not support it for the model ignores it.
+   * The agent runner sends it only on model turns of tool-less agents.
+   */
+  readonly responseFormat?: LLMResponseFormat
+}
+
+/** How an agent enforces {@link AgentConfig.outputSchema}. */
+export type OutputSchemaMode = 'prompt' | 'auto'
+
+/**
+ * Provider-side constraint on the reply text, carried by
+ * {@link LLMChatOptions.responseFormat}.
+ *
+ * `schema` is already in the strict subset that OpenAI's structured outputs
+ * and similar services accept: the root is an object, every object lists all
+ * of its properties in `required` and sets `additionalProperties: false`, and
+ * a property that may be left out is written as a union with `null`. An
+ * adapter only maps it onto its provider's request field.
+ */
+export interface LLMResponseFormat {
+  readonly type: 'json_schema'
+  /** Schema name, `[A-Za-z0-9_-]`, at most 64 characters. */
+  readonly name: string
+  readonly schema: Record<string, unknown>
+  readonly strict: true
 }
 
 /**
@@ -3220,4 +3269,16 @@ export interface LLMAdapter {
   readonly capabilities?: {
     readonly echoesReasoning: 'never' | 'own-issued' | 'tool-use-only'
   }
+
+  /**
+   * Whether this adapter honors {@link LLMChatOptions.responseFormat} for
+   * `model`. Decided from configuration and a model table, never by probing
+   * the provider. Omitted means no: agents then enforce `outputSchema`
+   * through the prompt only.
+   *
+   * When the provider refuses a request because of the response format, the
+   * adapter should throw {@link StructuredOutputRejectedError} so the runner
+   * can send the same call once more without it.
+   */
+  supportsNativeStructuredOutput?(model: string): boolean
 }

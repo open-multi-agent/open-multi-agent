@@ -26,6 +26,7 @@ import type {
   TeamInfo,
   LLMAdapter,
   LLMChatOptions,
+  LLMResponseFormat,
   LLMResponse,
   TraceEvent,
   LoopDetectionConfig,
@@ -42,7 +43,12 @@ import type {
   ApprovalRequest,
   ToolCallApprovalContent,
 } from '../types.js'
-import { JournalLineageError, LLMCallTimeoutError, TokenBudgetExceededError } from '../errors.js'
+import {
+  JournalLineageError,
+  LLMCallTimeoutError,
+  StructuredOutputRejectedError,
+  TokenBudgetExceededError,
+} from '../errors.js'
 import type {
   ContextStrategyKind,
   RequestBlockDescriptor,
@@ -261,6 +267,12 @@ export interface RunOptions {
    * Injected by the orchestrator during `runTeam` / `runTasks` pool runs.
    */
   readonly team?: TeamInfo
+  /**
+   * Internal: response format the Agent derived from `outputSchema` under
+   * `outputSchemaMode: 'auto'`. Sent only on model turns, and only when the
+   * agent has no tools. Custom backends may ignore it.
+   */
+  readonly responseFormat?: LLMResponseFormat
 }
 
 /** The aggregated result returned when a full run completes. */
@@ -287,6 +299,12 @@ export interface RunResult {
   readonly suspended?: boolean
   /** Exact requests that stopped this runner before tool execution. */
   readonly pendingApprovals?: readonly ApprovalRequest[]
+  /**
+   * Internal: true when `output` came from a model call that carried
+   * {@link RunOptions.responseFormat}, so it follows that format's schema
+   * rather than the agent's own `outputSchema` shape.
+   */
+  readonly nativeStructuredOutput?: boolean
 }
 
 /**
@@ -628,6 +646,11 @@ export class AgentRunner implements AgentBackend {
      */
     journalReplace?: { recorder: JournalRecorder; seq: number }
   } | null = null
+  /**
+   * Set once the provider refused a response format; this runner then never
+   * sends one again, so later turns and runs go straight to the prompt path.
+   */
+  private responseFormatRejected = false
 
   constructor(
     private readonly adapter: LLMAdapter,
@@ -800,6 +823,7 @@ export class AgentRunner implements AgentBackend {
         'oma.llm.provider': this.adapter.name,
         'oma.phase': phase,
         'oma.llm.turn': turn,
+        ...(chatOptions.responseFormat ? { 'oma.llm.structured_output': 'native' } : {}),
         ...(options.taskId ? { 'oma.task.id': options.taskId } : {}),
       },
     })
@@ -855,6 +879,37 @@ export class AgentRunner implements AgentBackend {
     } finally {
       span.ensureEnded()
     }
+  }
+
+  /**
+   * One model turn. With a response format, send it; when the provider refuses
+   * it, stop using it for this runner and send the same call once more without
+   * it. That second call is exactly the call `outputSchemaMode: 'prompt'`
+   * makes, so its result or error is what that mode would have produced.
+   */
+  private async chatModelTurn(
+    messages: LLMMessage[],
+    chatOptions: LLMChatOptions,
+    responseFormat: LLMResponseFormat | undefined,
+    options: RunOptions,
+    turn: number,
+  ): Promise<{ readonly response: LLMResponse; readonly native: boolean }> {
+    if (responseFormat === undefined || this.responseFormatRejected) {
+      return { response: await this.tracedChat(messages, chatOptions, options, 'turn', turn), native: false }
+    }
+    try {
+      const response = await this.tracedChat(
+        messages, { ...chatOptions, responseFormat }, options, 'turn', turn,
+      )
+      return { response, native: true }
+    } catch (error) {
+      if (!(error instanceof StructuredOutputRejectedError)) throw error
+      this.responseFormatRejected = true
+      options.onWarning?.(
+        `${error.message}. Continuing with the prompt-only structured output path.`,
+      )
+    }
+    return { response: await this.tracedChat(messages, chatOptions, options, 'turn', turn), native: false }
   }
 
   private async summarizeMessages(
@@ -1187,6 +1242,10 @@ export class AgentRunner implements AgentBackend {
 
     // Per-call abortSignal takes precedence over the static one.
     const effectiveAbortSignal = options.abortSignal ?? this.options.abortSignal
+
+    // A provider-side response format is never combined with tools.
+    const responseFormat = toolDefs.length === 0 ? options.responseFormat : undefined
+    let outputNative = false
 
     const persistCheckpoint = async (strict = false): Promise<void> => {
       if (!options.onCheckpoint || !options.taskId) return
@@ -1568,8 +1627,8 @@ export class AgentRunner implements AgentBackend {
               ...journalRequestConfig,
             })
           : undefined
-        const response = await this.tracedChat(
-          conversationMessages, baseChatOptions, options, 'turn', nextTurn,
+        const { response, native } = await this.chatModelTurn(
+          conversationMessages, baseChatOptions, responseFormat, options, nextTurn,
         )
 
         totalUsage = addTokenUsage(totalUsage, response.usage)
@@ -1605,6 +1664,7 @@ export class AgentRunner implements AgentBackend {
         // Yield text deltas so streaming callers can display them promptly.
         const turnText = extractText(response.content)
         finalOutput = turnText
+        outputNative = native
         if (turnText.length > 0) {
           yield { type: 'text', data: turnText } satisfies StreamEvent
         }
@@ -1789,6 +1849,7 @@ export class AgentRunner implements AgentBackend {
       ...(budgetExceeded ? { budgetExceeded: true } : {}),
       ...(aborted ? { aborted: true } : {}),
       ...(suspended ? { suspended: true } : {}),
+      ...(outputNative ? { nativeStructuredOutput: true } : {}),
       ...(suspended
         ? {
             pendingApprovals: pendingToolCalls
