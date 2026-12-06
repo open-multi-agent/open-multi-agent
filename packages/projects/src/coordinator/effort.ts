@@ -43,8 +43,8 @@ export function codexConfiguredEffort(env: NodeJS.ProcessEnv = process.env): str
  * The effort for a coordinator call: one level below `workerEffort` on the
  * agent's ladder, never below the floor. Without `workerEffort` it steps down
  * from the CLI's configured default (Codex `config.toml`) or, failing that,
- * from the level the CLI is assumed to default to. An unknown level is
- * returned unchanged, since the CLI is the authority on its own levels.
+ * from the level the CLI is assumed to default to. A level that is not on
+ * this agent's ladder is ignored the same way.
  */
 export function coordinatorEffort(
   agent: CoordinatorCliAgent,
@@ -52,9 +52,10 @@ export function coordinatorEffort(
   env: NodeJS.ProcessEnv = process.env,
 ): string {
   const ladder = EFFORT_LEVELS[agent]
-  const from = workerEffort ?? (agent === 'codex' ? codexConfiguredEffort(env) : undefined) ?? ASSUMED_DEFAULT[agent]
-  const index = ladder.indexOf(from)
-  if (index < 0) return from
+  const configured = agent === 'codex' ? codexConfiguredEffort(env) : undefined
+  const candidates = [workerEffort, configured, ASSUMED_DEFAULT[agent]]
+  // A level from another CLI's ladder (worklines on Claude at `max`, coordinator on Codex) is skipped.
+  const index = candidates.map((level) => (level === undefined ? -1 : ladder.indexOf(level))).find((i) => i >= 0)!
   const floor = ladder.indexOf(FLOOR[agent])
   return ladder[Math.max(floor, index - 1)]!
 }

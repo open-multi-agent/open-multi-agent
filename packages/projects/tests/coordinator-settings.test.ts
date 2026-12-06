@@ -42,7 +42,7 @@ describe('coordinatorEffort', () => {
     ['claude', 'max', 'xhigh'],
     ['claude', 'high', 'medium'],
     ['claude', 'low', 'low'],
-    ['claude', 'turbo', 'turbo'],
+    ['claude', 'turbo', 'medium'],
   ] as const)('%s at worker effort %s coordinates at %s', (agent, worker, expected) => {
     expect(coordinatorEffort(agent, worker, { CODEX_HOME: join(dir, 'none') })).toBe(expected)
   })
@@ -51,6 +51,12 @@ describe('coordinatorEffort', () => {
     await writeFile(join(dir, 'config.toml'), 'model = "gpt-5.5"\nmodel_reasoning_effort = "xhigh"\n\n[profiles.fast]\nmodel_reasoning_effort = "low"\n')
     expect(codexConfiguredEffort({ CODEX_HOME: dir })).toBe('xhigh')
     expect(coordinatorEffort('codex', undefined, { CODEX_HOME: dir })).toBe('high')
+  })
+
+  it('ignores a worker level from the other CLI\'s ladder', () => {
+    const env = { CODEX_HOME: join(dir, 'none') }
+    expect(coordinatorEffort('codex', 'max', env)).toBe('low')
+    expect(coordinatorEffort('claude', 'minimal', env)).toBe('medium')
   })
 
   it('falls back to the CLI defaults when nothing is configured', () => {
@@ -145,6 +151,18 @@ describe('coordinatorAdapterFactory', () => {
       { env: {} },
     )).toThrow(expect.objectContaining({ code: 'settings_invalid' }))
   })
+
+  it('reports an API failure as api_failed without the key', async () => {
+    const adapter = coordinatorAdapterFactory(
+      { kind: 'api', provider: 'openai', model: 'gpt-5.5', apiKeyEnv: 'OMA_TEST_KEY', baseURL: 'http://127.0.0.1:9/v1' },
+      { env: { OMA_TEST_KEY: 'sk-test-0123456789' } },
+    )({ readDirs: [] })
+    const error = await adapter.chat([{ role: 'user', content: [{ type: 'text', text: 'hi' }] }], { model: 'ignored' }).then(() => undefined, (e: unknown) => e)
+    expect(error).toBeInstanceOf(CoordinatorError)
+    expect((error as CoordinatorError).code).toBe('api_failed')
+    expect((error as CoordinatorError).message).toBe('The openai coordinator call failed.')
+    expect(JSON.stringify((error as CoordinatorError).details)).not.toContain('sk-test-0123456789')
+  }, 30_000)
 
   it('builds an API adapter named after its provider', () => {
     const adapter = coordinatorAdapterFactory(

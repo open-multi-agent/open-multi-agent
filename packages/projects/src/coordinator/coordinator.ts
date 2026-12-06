@@ -231,8 +231,14 @@ export class Coordinator {
     const generation = this.generation.signal
     const signal = callerSignal ? AbortSignal.any([generation, callerSignal]) : generation
     this.running++
+    // Settle on restart even if the adapter ignores its abort signal.
+    const restarted = new Promise<never>((_, reject) => {
+      if (generation.aborted) reject(generation.reason)
+      else generation.addEventListener('abort', () => reject(generation.reason), { once: true })
+    })
+    restarted.catch(() => {})
     try {
-      const result = await fn(signal)
+      const result = await Promise.race([fn(signal), restarted])
       if (generation.aborted) throw generation.reason
       if (callerSignal?.aborted) throw new CoordinatorError('cancelled', 'The coordinator call was cancelled.')
       return result
@@ -461,7 +467,8 @@ export class Coordinator {
     const raw = Array.isArray(reply.results) ? (reply.results as Record<string, unknown>[]) : undefined
     if (!raw) throw new CoordinatorError('reply_invalid', 'The review had no "results" list.', [text.slice(0, 300)])
     const results = input.checklist.map((criterion, i) => {
-      const entry = raw.find((r) => r?.item === i + 1) ?? raw[i]
+      // Match by item number; fall back to position only for an entry that carries no number.
+      const entry = raw.find((r) => r?.item === i + 1) ?? (raw[i] !== undefined && raw[i]?.item === undefined ? raw[i] : undefined)
       if (!entry || typeof entry.pass !== 'boolean') {
         throw new CoordinatorError('reply_invalid', `The review left out checklist item ${i + 1}.`, [text.slice(0, 300)])
       }

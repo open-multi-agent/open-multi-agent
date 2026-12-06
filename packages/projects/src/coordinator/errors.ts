@@ -9,8 +9,12 @@ export type CoordinatorErrorCode =
   | 'cli_signed_out'
   /** The CLI produced no answer within the call timeout. */
   | 'cli_timeout'
+  /** The model service behind the CLI was unreachable, overloaded, or rate limited; trying again later may work. */
+  | 'cli_upstream'
   /** The CLI exited with an error or without an answer. */
   | 'cli_failed'
+  /** The model API fallback failed (wrong key, unknown model, provider error, missing provider SDK). */
+  | 'api_failed'
   /** The call was cancelled by its caller. */
   | 'cancelled'
   /** The coordinator was restarted while the call was in flight. */

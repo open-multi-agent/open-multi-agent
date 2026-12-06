@@ -8,6 +8,8 @@
  * instead of keeping its own copy.
  */
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process'
+import { existsSync } from 'node:fs'
+import { delimiter, extname, join } from 'node:path'
 import { createInterface } from 'node:readline'
 
 const IS_WINDOWS = process.platform === 'win32'
@@ -26,15 +28,22 @@ const HOST_SESSION_VARIABLES = [
   /^CLAUDE_PREVIEW_/,
 ]
 
-/** `base` without the variables of a host Claude Code session. */
+/** User configuration that shares the `CLAUDE_CODE_` prefix and is kept even inside a host session. */
+const USER_SETTINGS = new Set(['CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX', 'CLAUDE_CODE_GIT_BASH_PATH'])
+
+/**
+ * `base` without the variables of a host Claude Code session. Outside a host
+ * session nothing is removed, so a user's own `CLAUDE_CODE_*` settings reach
+ * the CLI.
+ */
 export function cleanCliEnv(base: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
   const insideHostSession = base.CLAUDECODE === '1' || base.CLAUDE_CODE_ENTRYPOINT !== undefined
+  if (!insideHostSession) return { ...base }
   const env: NodeJS.ProcessEnv = {}
   for (const [key, value] of Object.entries(base)) {
-    if (HOST_SESSION_VARIABLES.some((pattern) => pattern.test(key))) continue
-    // A session-scoped proxy only matters when it came from a host session;
-    // a user's own gateway setting is kept.
-    if (key === 'ANTHROPIC_BASE_URL' && insideHostSession) continue
+    if (!USER_SETTINGS.has(key) && HOST_SESSION_VARIABLES.some((pattern) => pattern.test(key))) continue
+    // Inside a host session this is the session's own proxy.
+    if (key === 'ANTHROPIC_BASE_URL') continue
     env[key] = value
   }
   return env
@@ -70,8 +79,27 @@ export function quoteForCmd(arg: string): string {
   return `"${arg.replace(/"/g, '""').replace(/%/g, '"^%"')}"`
 }
 
+/**
+ * On Windows, Node finds only `.exe` and `.com` on `PATH` without a shell, but
+ * npm installs CLIs as `.cmd` shims. Resolve a bare name through `PATH` and
+ * `PATHEXT` the way a shell would. Elsewhere the name is used as given.
+ */
+export function resolveExecutable(executable: string, env: NodeJS.ProcessEnv): string {
+  if (!IS_WINDOWS || /[\\/]/.test(executable) || extname(executable) !== '') return executable
+  const pathKey = Object.keys(env).find((key) => key.toUpperCase() === 'PATH') ?? 'PATH'
+  const exts = (env.PATHEXT ?? '.COM;.EXE;.BAT;.CMD').split(';').filter(Boolean)
+  for (const dir of (env[pathKey] ?? '').split(delimiter).filter(Boolean)) {
+    for (const ext of exts) {
+      const candidate = join(dir, executable + ext.toLowerCase())
+      if (existsSync(candidate)) return candidate
+    }
+  }
+  return executable
+}
+
 function start(invocation: CliInvocation): ChildProcess {
-  const { executable, args, cwd, env } = invocation
+  const { args, cwd, env } = invocation
+  const executable = resolveExecutable(invocation.executable, env)
   if (IS_WINDOWS && /\.(cmd|bat)$/i.test(executable)) {
     // Node refuses to start batch shims (how npm installs CLIs on Windows) without a shell.
     const line = [executable, ...args].map(quoteForCmd).join(' ')
@@ -83,9 +111,14 @@ function start(invocation: CliInvocation): ChildProcess {
   return spawn(executable, [...args], { cwd, env, detached: !IS_WINDOWS, windowsHide: true })
 }
 
+/**
+ * Stop the CLI and everything it started. This also runs after the leader has
+ * exited, since a child it left behind can still hold stdout open and keep the
+ * call from finishing.
+ */
 function killTree(child: ChildProcess): void {
   const pid = child.pid
-  if (pid === undefined || child.exitCode !== null || child.signalCode !== null) return
+  if (pid === undefined) return
   if (IS_WINDOWS) {
     spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true })
     return
@@ -93,7 +126,7 @@ function killTree(child: ChildProcess): void {
   try {
     process.kill(-pid, 'SIGKILL')
   } catch {
-    child.kill('SIGKILL')
+    if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL')
   }
 }
 
@@ -103,7 +136,13 @@ export const runCliOnce: CliRunner = (invocation) =>
       resolve({ exitCode: null, stdoutLines: [], stderr: '', timedOut: false, aborted: true })
       return
     }
-    const child = start(invocation)
+    let child: ChildProcess
+    try {
+      child = start(invocation)
+    } catch (error) {
+      resolve({ exitCode: null, stdoutLines: [], stderr: String((error as Error).message ?? error), spawnErrorCode: (error as NodeJS.ErrnoException).code ?? 'ERR_SPAWN', timedOut: false, aborted: false })
+      return
+    }
     const stdoutLines: string[] = []
     let stderr = ''
     let timedOut = false

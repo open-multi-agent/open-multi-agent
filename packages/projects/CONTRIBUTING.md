@@ -28,6 +28,7 @@ CI runs the tests, the build, and the smoke test on Ubuntu, macOS, and Windows.
 
 ```
 src/                         local service (Node): HTTP API, project folders, CLI
+src/coordinator/             the coordinator and reviewer on local CLI agents
 src/third_party/open-design/ code ported from Open Design, under Apache-2.0
 web/                         web UI (React); Vite builds it into dist/web
 web/src/i18n/                UI string tables: en.ts and zh-CN.ts
@@ -63,11 +64,24 @@ One project is one folder the user can see and back up:
 | `project.json` | `schemaVersion`, `id`, `name`, `goal`, `createdAt`, `updatedAt` |
 | `plan.json` | The workline plan, an OMA [`PlanArtifact`](../../docs/plan-replay.md); `tasks` is empty until a plan exists |
 | `instructions.md` | Project instructions |
+| `briefs/<workline id>.md` | The full brief the coordinator wrote for each workline, exactly as the workline agent receives it; the workline page shows it at the top |
 | `memory/MEMORY.md` | Index of the project memory |
 | `outputs/<workline id>/` | What each workline produces |
 | `.oma/` | Run records, checkpoints, and logs |
 
 The folder is named after the project. Characters Windows forbids become `-`, leading dots and trailing dots or spaces are dropped, the name is cut at 80 characters, and a name already taken (compared the way the file system compares) gets ` 2`, ` 3`, and so on. `project.json` is written last, so a folder that has one is complete. Raise `schemaVersion` when a change would break a reader of the old format.
+
+## Coordinator
+
+The coordinator plans worklines, answers the person, writes the final summary, and reviews deliverables. It runs on a CLI agent the user is already signed in to, so it needs no model API key: `CliLLMAdapter` in `src/coordinator/` drives `codex exec` or `claude -p` as a text-only OMA `LLMAdapter`. It never goes into core, which must install without optional integrations.
+
+- **Materials by path.** Project files are listed by path and the CLI opens them with its own read-only tools (Codex's read-only sandbox; Claude Code's `Read`, `Glob`, and `Grep` with `--add-dir`). Never paste file content into a coordinator prompt.
+- **Effort.** Each call runs one level below the worklines on the CLI's own ladder (`coordinatorEffort`), set per call, never in the user's CLI configuration.
+- **Restart.** The coordinator keeps no state between calls. `Coordinator.restart()` stops the calls in flight, which reject with `restarted`; worklines are separate processes and keep running.
+- **Fallback.** With `{ "kind": "api", "provider", "model", "apiKeyEnv" }` as the `coordinator` settings, the coordinator uses OMA's built-in provider instead of a CLI. An API model cannot open local files.
+- **Errors.** Every failure is a `CoordinatorError` with a `code`: `cli_not_installed`, `cli_signed_out`, `cli_timeout`, `cli_upstream`, `cli_failed`, `api_failed`, `cancelled`, `restarted`, `plan_empty`, `plan_invalid`, `reply_invalid`, `settings_invalid`.
+
+`npx tsx scripts/live-coordinator.ts --agent codex` (or `--agent claude`) checks every coordinator call against the real CLI in a temporary folder. It is not part of `npm test`.
 
 ## UI text
 

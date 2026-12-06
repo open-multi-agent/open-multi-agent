@@ -234,6 +234,10 @@ describe('planProblems', () => {
     ])
   })
 
+  it('treats ids that differ only in case as the same folder', () => {
+    expect(planProblems({ version: 1, tasks: [task('Market'), task('market')] })).toEqual(['task "market" appears twice'])
+  })
+
   it('finds a cycle', () => {
     expect(planProblems({ version: 1, tasks: [task('a', { dependsOn: ['b'] }), task('b', { dependsOn: ['a'] })] })).toEqual([
       'task dependencies form a cycle',
@@ -350,6 +354,17 @@ describe('Coordinator.review', () => {
     expect(calls[0]!.readDirs).toEqual(['/p/outputs/market'])
   })
 
+  it('never borrows another item\'s verdict for a numbered item that is missing', async () => {
+    const { factory } = scripted(['{"results":[{"item":2,"pass":true,"why":"Table at the end."},{"item":3,"pass":true,"why":"x"}]}'])
+    const error = await failureOf(new Coordinator({ adapter: factory }).review({ deliverable, checklist }))
+    expect(error.message).toBe('The review left out checklist item 1.')
+  })
+
+  it('reads unnumbered verdicts in checklist order', async () => {
+    const { factory } = scripted(['{"results":[{"pass":true,"why":"a"},{"pass":true,"why":"b"}]}'])
+    expect((await new Coordinator({ adapter: factory }).review({ deliverable, checklist })).pass).toBe(true)
+  })
+
   it('rejects a verdict that skips an item', async () => {
     const { factory } = scripted(['{"results":[{"item":1,"pass":true,"why":"ok"}]}'])
     const error = await failureOf(new Coordinator({ adapter: factory }).review({ deliverable, checklist }))
@@ -409,6 +424,17 @@ describe('Coordinator.restart', () => {
     expect((await failureOf(pending)).code).toBe('restarted')
     expect(coordinator.inFlight).toBe(0)
     expect(await coordinator.suggestProjectName(GOAL)).toBe('Heat pumps')
+  })
+
+  it('settles a call on restart even when the adapter ignores its abort signal', async () => {
+    const coordinator = new Coordinator({
+      adapter: () => ({ name: 'deaf', chat: () => new Promise(() => {}), stream: async function* () {} }),
+    })
+    const pending = coordinator.suggestProjectName(GOAL)
+    expect(coordinator.inFlight).toBe(1)
+    coordinator.restart()
+    expect((await failureOf(pending)).code).toBe('restarted')
+    expect(coordinator.inFlight).toBe(0)
   })
 
   it('maps a caller abort to cancelled, not restarted', async () => {

@@ -68,7 +68,8 @@ export function planProblems(plan: PlanArtifact, assignees?: readonly string[]):
       problems.push('a task has no id')
       continue
     }
-    if (ids.has(task.id)) problems.push(`${label} appears twice`)
+    // Folder names compare case-insensitively on macOS and Windows.
+    if ([...ids].some((id) => id.toLowerCase() === task.id.toLowerCase())) problems.push(`${label} appears twice`)
     ids.add(task.id)
     const idProblem = worklineIdProblem(task.id)
     if (idProblem) problems.push(idProblem)
@@ -124,7 +125,9 @@ export function templateProblems(template: TemplateStructure): string[] {
   const problems: string[] = []
   if (template.worklines.length === 0) problems.push(`template "${template.id}" has no worklines`)
   const ids = new Set(template.worklines.map((w) => w.id))
-  if (ids.size !== template.worklines.length) problems.push(`template "${template.id}" repeats a workline id`)
+  if (new Set(template.worklines.map((w) => w.id.toLowerCase())).size !== template.worklines.length) {
+    problems.push(`template "${template.id}" repeats a workline id`)
+  }
   for (const line of template.worklines) {
     const idProblem = worklineIdProblem(line.id)
     if (idProblem) problems.push(idProblem)

@@ -170,18 +170,43 @@ export function coordinatorAdapterFactory(
     throw new CoordinatorError('settings_invalid', `The environment variable ${settings.apiKeyEnv} named for the coordinator API key is not set.`)
   }
   let adapter: Promise<LLMAdapter> | undefined
-  const model = settings.model
-  // An API model cannot open local files, so `readDirs` does not apply.
-  return () => {
-    adapter ??= createAdapter(settings.provider, apiKey, settings.baseURL)
-    return {
-      name: `api:${settings.provider}`,
-      chat: async (messages, chatOptions) => (await adapter!).chat(messages, { ...chatOptions, model }),
-      stream: async function* (messages, streamOptions) {
-        yield* (await adapter!).stream(messages, { ...streamOptions, model })
-      },
+  const { provider, model } = settings
+  const redact = (text: string) => (apiKey ? text.split(apiKey).join('[redacted]') : text)
+  const wrap = (error: unknown): unknown => {
+    if (error instanceof CoordinatorError) return error
+    const name = (error as Error)?.name
+    if (name === 'AbortError') return error
+    const message = redact(error instanceof Error ? error.message : String(error)).slice(0, 500)
+    return new CoordinatorError('api_failed', `The ${provider} coordinator call failed.`, [message])
+  }
+  const resolved = async (): Promise<LLMAdapter> => {
+    adapter ??= createAdapter(provider, apiKey, settings.baseURL)
+    try {
+      return await adapter
+    } catch (error) {
+      // A failed setup (for example a missing provider SDK) is retried on the next call.
+      adapter = undefined
+      throw error
     }
   }
+  // An API model cannot open local files, so `readDirs` does not apply.
+  return () => ({
+    name: `api:${provider}`,
+    chat: async (messages, chatOptions) => {
+      try {
+        return await (await resolved()).chat(messages, { ...chatOptions, model })
+      } catch (error) {
+        throw wrap(error)
+      }
+    },
+    stream: async function* (messages, streamOptions) {
+      try {
+        yield* (await resolved()).stream(messages, { ...streamOptions, model })
+      } catch (error) {
+        yield { type: 'error', data: wrap(error) as Error }
+      }
+    },
+  })
 }
 
 /** A coordinator for these settings. */

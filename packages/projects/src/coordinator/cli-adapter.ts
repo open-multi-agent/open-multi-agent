@@ -10,11 +10,13 @@
  * `Read`, `Glob`, and `Grep` plus `--add-dir` for each `readDirs` entry.
  *
  *   claude -p --output-format stream-json --verbose --tools <"" | Read,Glob,Grep>
- *          --no-session-persistence [--add-dir d] --system-prompt <s> [--effort e] [--model m]
+ *          --no-session-persistence [--add-dir d] --system-prompt-file <f> [--effort e] [--model m]
  *   codex exec --json --sandbox read-only --skip-git-repo-check --ephemeral
  *          [-c model_reasoning_effort="e"] [-m m] -        (system prompt prepended)
  */
+import { randomUUID } from 'node:crypto'
 import { mkdirSync } from 'node:fs'
+import { rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type {
@@ -51,7 +53,7 @@ export interface CliLLMAdapterOptions {
   readonly runner?: CliRunner
 }
 
-/** What one CLI call did, kept for diagnostics. Never holds the prompt. */
+/** What one CLI call did, kept for diagnostics. Never holds the prompt or the system prompt. */
 export interface CliCallRecord {
   readonly agent: CoordinatorCliAgent
   readonly args: readonly string[]
@@ -128,25 +130,31 @@ export function parseClaudeStream(lines: readonly string[]): Parsed {
 export function parseCodexStream(lines: readonly string[]): Parsed {
   let text = ''
   let usage = { input_tokens: 0, output_tokens: 0 }
+  let completed = false
   const errors: string[] = []
+  const notices: string[] = []
   for (const line of lines) {
     try {
       const event = JSON.parse(line) as Record<string, any>
       if (event.type === 'item.completed' && event.item?.type === 'agent_message') text = event.item.text ?? text
-      if (event.type === 'turn.completed' && event.usage) {
-        usage = { input_tokens: event.usage.input_tokens ?? 0, output_tokens: event.usage.output_tokens ?? 0 }
+      if (event.type === 'turn.completed') {
+        completed = true
+        if (event.usage) usage = { input_tokens: event.usage.input_tokens ?? 0, output_tokens: event.usage.output_tokens ?? 0 }
       }
-      if (event.type === 'error' || event.type === 'turn.failed') {
-        errors.push(String(event.message ?? event.error?.message ?? line))
-      }
+      if (event.type === 'turn.failed') errors.push(String(event.error?.message ?? event.message ?? line))
+      // Codex also reports retries it recovered from as `error` events; they matter only if the turn did not complete.
+      if (event.type === 'error') notices.push(String(event.message ?? event.error?.message ?? line))
     } catch {
       // not an event line
     }
   }
+  if (!completed || text === '') errors.push(...notices)
   return { text, usage, errors }
 }
 
 const SIGNED_OUT = /not logged in|please run \/login|run `?(?:claude|codex) (?:auth )?login|unauthori[sz]ed|\b401\b|authentication[_ ](?:failed|error|required)|token (?:has |is )?expired|session expired/i
+
+const UPSTREAM = /\b429\b|rate[_ ]?limit|too many requests|overloaded|\b(?:status|code|HTTP)\W{0,3}5\d\d\b|internal server error|bad gateway|service unavailable|gateway timeout|stream disconnected|network error|connection failed|ECONNRESET|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|socket hang up/i
 
 function failure(agent: CoordinatorCliAgent, outcome: CliOutcome, parsed: Parsed): CoordinatorError {
   const raw = [...parsed.errors, outcome.stderr].join('\n').trim()
@@ -158,6 +166,9 @@ function failure(agent: CoordinatorCliAgent, outcome: CliOutcome, parsed: Parsed
   if (outcome.timedOut) return new CoordinatorError('cli_timeout', `The ${agent} CLI gave no answer in time.`)
   if (SIGNED_OUT.test(raw)) {
     return new CoordinatorError('cli_signed_out', `The ${agent} CLI is not signed in. Sign in from a terminal, then try again.`, [detail])
+  }
+  if (UPSTREAM.test(raw)) {
+    return new CoordinatorError('cli_upstream', `The model service behind the ${agent} CLI could not be reached. Try again later.`, [detail])
   }
   return new CoordinatorError(
     'cli_failed',
@@ -186,24 +197,35 @@ export class CliLLMAdapter implements LLMAdapter {
     }
     const { agent } = this.options
     const prompt = renderPrompt(messages)
-    const args = agent === 'claude' ? this.claudeArgs(options.systemPrompt) : this.codexArgs()
+    const cwd = this.workDir()
+    // Claude reads the system prompt from a file: a multi-line argument does not survive cmd.exe on Windows.
+    const systemFile = agent === 'claude' && options.systemPrompt
+      ? join(cwd, `system-${process.pid}-${randomUUID()}.md`)
+      : undefined
+    const args = agent === 'claude' ? this.claudeArgs(systemFile) : this.codexArgs()
     const stdin = agent === 'codex' && options.systemPrompt ? `${options.systemPrompt}\n\n---\n\n${prompt}` : prompt
     const started = Date.now()
-    const outcome = await (this.options.runner ?? runCliOnce)({
-      executable: this.options.executable ?? agent,
-      args,
-      stdin,
-      cwd: this.workDir(),
-      env: cleanCliEnv(this.options.env),
-      timeoutMs: this.options.timeoutMs ?? DEFAULT_CLI_TIMEOUT_MS,
-      ...(options.abortSignal ? { signal: options.abortSignal } : {}),
-    })
+    let outcome: CliOutcome
+    try {
+      if (systemFile) await writeFile(systemFile, options.systemPrompt!)
+      outcome = await (this.options.runner ?? runCliOnce)({
+        executable: this.options.executable ?? agent,
+        args,
+        stdin,
+        cwd,
+        env: cleanCliEnv(this.options.env),
+        timeoutMs: this.options.timeoutMs ?? DEFAULT_CLI_TIMEOUT_MS,
+        ...(options.abortSignal ? { signal: options.abortSignal } : {}),
+      })
+    } finally {
+      if (systemFile) await rm(systemFile, { force: true })
+    }
     const parsed = agent === 'claude' ? parseClaudeStream(outcome.stdoutLines) : parseCodexStream(outcome.stdoutLines)
     const ok = !outcome.aborted && !outcome.timedOut && outcome.exitCode === 0 && parsed.errors.length === 0 && parsed.text !== ''
     const error = ok ? undefined : failure(agent, outcome, parsed)
     this.record({
       agent,
-      args: args.map((arg, i) => (args[i - 1] === '--system-prompt' ? `<${arg.length} chars>` : arg)),
+      args,
       durationMs: Date.now() - started,
       ok,
       usage: parsed.usage,
@@ -232,7 +254,7 @@ export class CliLLMAdapter implements LLMAdapter {
   }
 
   /** Arguments for `claude -p`; the prompt goes to stdin. */
-  claudeArgs(systemPrompt?: string): string[] {
+  claudeArgs(systemPromptFile?: string): string[] {
     const { readDirs = [], effort, model } = this.options
     const args = [
       '-p', '--output-format', 'stream-json', '--verbose',
@@ -240,7 +262,7 @@ export class CliLLMAdapter implements LLMAdapter {
       '--no-session-persistence',
     ]
     for (const dir of readDirs) args.push('--add-dir', dir)
-    if (systemPrompt) args.push('--system-prompt', systemPrompt)
+    if (systemPromptFile) args.push('--system-prompt-file', systemPromptFile)
     if (effort) args.push('--effort', effort)
     if (model) args.push('--model', model)
     return args
