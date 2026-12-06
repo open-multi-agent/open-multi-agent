@@ -1,8 +1,10 @@
 # Releasing
 
-This repository publishes three packages from one npm workspaces root. A fourth
-private workspace, `@open-multi-agent/release-bot`, prepares and executes the
-repository-specific workflow but is never published. This file records what
+This repository publishes three packages from one npm workspaces root. Two
+more workspaces are private and never published: `@open-multi-agent/release-bot`
+prepares and executes the repository-specific workflow, and
+`@open-multi-agent/projects` is the pre-release OMA Projects workbench, which
+nothing below releases. This file records what
 ships, in what order, and what CI proves at each stage. The day-to-day
 contribution flow is in [CONTRIBUTING.md](CONTRIBUTING.md).
 
@@ -116,7 +118,8 @@ Warranted:
 
 Not warranted:
 
-- `@open-multi-agent/release-bot`, which is private and never published
+- `@open-multi-agent/release-bot` and `@open-multi-agent/projects`, which are
+  private and never published
 - the release process and repository automation
 - examples, fixtures, tests, CI configuration, and tsconfig files, none of
   which ship

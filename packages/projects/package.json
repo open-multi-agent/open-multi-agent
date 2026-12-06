@@ -1,0 +1,42 @@
+{
+  "name": "@open-multi-agent/projects",
+  "version": "0.0.0",
+  "private": true,
+  "description": "OMA Projects: a local workbench that splits a goal into parallel worklines run by the coding agents already on your machine.",
+  "type": "module",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "scripts": {
+    "prebuild": "npm run build -w @open-multi-agent/core",
+    "build": "tsc -p tsconfig.json && vite build",
+    "start": "node dist/cli.js",
+    "dev": "tsx src/cli.ts --dev",
+    "prelint": "npm run build -w @open-multi-agent/core",
+    "lint": "tsc --noEmit -p tsconfig.lint.json && tsc --noEmit -p web/tsconfig.json",
+    "test": "vitest run",
+    "smoke": "node scripts/smoke.mjs"
+  },
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/open-multi-agent/open-multi-agent.git",
+    "directory": "packages/projects"
+  },
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "dependencies": {
+    "@open-multi-agent/core": "*"
+  },
+  "devDependencies": {
+    "@types/node": "22.19.15",
+    "@types/react": "19.3.0",
+    "@types/react-dom": "19.3.0",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "tsx": "4.21.0",
+    "typescript": "5.9.3",
+    "vite": "5.4.21",
+    "vitest": "2.1.9"
+  }
+}
