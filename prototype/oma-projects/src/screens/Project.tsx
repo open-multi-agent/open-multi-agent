@@ -1,11 +1,10 @@
-import { useEffect, useRef, useState } from 'react'
-import { ArrowUp, ChevronDown, CircleCheck, Package, Pause, Play, Plus, Settings, Trash, Undo2 } from 'lucide-react'
-import { AGENT_ORDER, AGENTS, DELIVERABLES, LINES, LINE_BY_ID, PROJECT, type AgentId, type LineId } from '@/data'
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { ArrowUp, ChevronDown, CornerDownRight, RotateCcw, X } from 'lucide-react'
+import { LINES, LINE_BY_ID, PROJECT, RECENT_SOURCES, type LineId } from '@/data'
 import { COPY } from '@/copy'
-import { activeLines, allDone, questionLine, snapshot, useStore } from '@/store'
+import { activeLines, allDone, questionLine, snapshot, useStore, visibleDeliverables } from '@/store'
 import { cn } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
-import { Select, SelectContent, SelectItem, SelectTrigger } from '@/components/ui/select'
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -13,381 +12,383 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
-import { AgentChip, FormatIcon, Logo, Pin, StatusIcon, STATUS_LABEL } from '@/components/common'
+import { AgentLabel, AgentSelect, Logo, Pin, StatusIcon } from '@/components/common'
 import { QuestionCard } from '@/components/Question'
 import { Overview } from './Overview'
-import { RECENT_SOURCES } from '@/data'
 import { SourceIcon } from './Home'
 
-function UserBubble({ children }: { children: React.ReactNode }) {
+// ---------- Message pieces ----------
+
+function UserBubble({ children, sources }: { children: ReactNode; sources?: typeof RECENT_SOURCES }) {
   return (
-    <div className="fade-up flex justify-end">
-      <div className="max-w-[80%] rounded-2xl bg-bubble px-4 py-2.5 text-[15px] leading-relaxed">{children}</div>
+    <div className="fade-up flex flex-col items-end gap-2">
+      <div className="max-w-[80%] rounded-[10px] bg-bubble px-4 py-2 text-[15px] leading-6 whitespace-pre-wrap">{children}</div>
+      {sources && sources.length > 0 && (
+        <div className="flex flex-wrap justify-end gap-1">
+          {sources.map((r) => (
+            <span key={r.id} className="inline-flex h-6 items-center gap-1 rounded bg-bubble px-2 text-xs text-muted-foreground">
+              <SourceIcon kind={r.kind} className="size-3.5" />
+              {r.label}
+            </span>
+          ))}
+        </div>
+      )}
     </div>
   )
 }
 
-function Coordinator({ children, pin }: { children: React.ReactNode; pin?: number }) {
+/** A coordinator turn: the logo in the gutter marks who speaks; no name, no agent label. */
+function Turn({ children }: { children: ReactNode }) {
   return (
-    <div className="fade-up">
-      <div className="mb-1.5 flex items-center gap-1.5 text-xs text-muted-foreground">
-        <Logo className="size-4" />
-        <span className="font-medium text-foreground/80">协调者</span>
-        <span>·</span>
-        <span>跑在</span>
-        <AgentChip id="claude" size="xs" />
-        {pin && <Pin id={pin} />}
-      </div>
-      <div className="space-y-3 text-[15px] leading-relaxed">{children}</div>
+    <div className="fade-up flex gap-3">
+      <Logo className="mt-1 size-4 shrink-0" />
+      <div className="min-w-0 flex-1 text-[15px] leading-6">{children}</div>
     </div>
   )
 }
 
-function SuggestionCard() {
+/** One line in the log: a small status icon in the gutter, then quiet text. */
+function Event({ icon, children }: { icon: ReactNode; children: ReactNode }) {
+  return (
+    <div className="fade-up flex gap-3 text-[13px] leading-5 text-muted-foreground">
+      <span className="flex h-5 w-4 shrink-0 items-center justify-center">{icon}</span>
+      <p className="min-w-0 flex-1">{children}</p>
+    </div>
+  )
+}
+
+function LineName({ id }: { id: LineId }) {
+  const { set } = useStore()
+  return (
+    <button
+      type="button"
+      onClick={() => set({ openLine: id, openDeliverable: null })}
+      className="mr-2 font-medium text-foreground underline-offset-2 hover:underline"
+    >
+      {LINE_BY_ID[id].name}
+    </button>
+  )
+}
+
+// ---------- The proposed plan ----------
+
+/** Before the run: the one place to change the lines. After it: a read-only record of what was started. */
+function PlanCard({ readOnly = false }: { readOnly?: boolean }) {
   const { s, set, toast } = useStore()
-  const started = s.phase >= 1
-  const lines = activeLines(s)
-  const removed = LINES.filter((l) => s.removed.includes(l.id))
+  const active = activeLines(s)
+  const rows = readOnly ? active : LINES
 
-  const depText = (id: LineId) => {
-    const deps = LINE_BY_ID[id].deps.filter((d) => !s.removed.includes(d))
-    return deps.length ? deps.map((d) => `${LINE_BY_ID[d].no} ${LINE_BY_ID[d].name}`).join('、') : '无，马上开始'
+  const waitText = (deps: LineId[]) => {
+    const nos = deps.filter((d) => !s.removed.includes(d)).map((d) => LINE_BY_ID[d].no)
+    return nos.length ? `等 ${nos.join('、')} 做完` : null
   }
 
   return (
-    <div className="space-y-2">
-      <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
-        用了「调研咨询」模板 ·
-        <button type="button" className="underline underline-offset-2 hover:text-foreground" onClick={() => toast({ text: '原型：改成空白后，由协调者自己拆工作线' })}>
-          改成空白
-        </button>
-      </div>
-      <div className="relative rounded-xl border bg-card shadow-xs">
-        <Pin id={7} className="absolute -top-2 -right-2" />
-        <div className="flex items-center justify-between border-b px-4 py-2.5">
-          <span className="text-sm font-semibold">{started ? `已开始 ${lines.length} 条工作线` : `建议的工作线 · ${lines.length}`}</span>
-          {!started && <span className="text-xs text-muted-foreground">并行上限 {s.parallel}，依赖没做完的会排队</span>}
+    <div className="rounded-[10px] border bg-card">
+      <ul className="divide-y">
+        {rows.map((l) => {
+          const gone = s.removed.includes(l.id)
+          const wait = waitText(l.deps)
+          return (
+            <li key={l.id} className="group flex items-start gap-3 px-4 py-3 text-[13px] leading-5">
+              <span className="w-3 shrink-0 text-subtle tabular-nums">{l.no}</span>
+              <div className="min-w-0 flex-1">
+                {gone ? (
+                  <span className="text-subtle line-through">{l.name}</span>
+                ) : (
+                  <>
+                    <div className="font-medium">{l.name}</div>
+                    <div className="text-muted-foreground">{l.reason}</div>
+                    {wait && <div className="mt-1 text-xs text-subtle">{wait}</div>}
+                  </>
+                )}
+              </div>
+              {readOnly ? (
+                <AgentLabel id={s.agents[l.id]} className="leading-5" />
+              ) : gone ? (
+                <Button variant="ghost" size="xs" className="-my-0.5 text-muted-foreground" onClick={() => set({ removed: s.removed.filter((x) => x !== l.id) })}>
+                  撤销
+                </Button>
+              ) : (
+                <div className="-my-0.5 flex shrink-0 items-center gap-1">
+                  <AgentSelect value={s.agents[l.id]} onChange={(v) => set({ agents: { ...s.agents, [l.id]: v } })} label={`${l.name}用哪家 Agent`} />
+                  <button
+                    type="button"
+                    aria-label={`删掉${l.name}`}
+                    disabled={active.length <= 1}
+                    onClick={() => set({ removed: [...s.removed, l.id] })}
+                    className="inline-flex size-6 items-center justify-center rounded-md text-subtle opacity-0 group-hover:opacity-100 hover:bg-accent hover:text-foreground focus-visible:opacity-100 disabled:invisible"
+                  >
+                    <X className="size-3.5" />
+                  </button>
+                </div>
+              )}
+            </li>
+          )
+        })}
+      </ul>
+      {!readOnly && (
+        <div className="flex items-center justify-between border-t px-4 py-3">
+          <Button variant="link" size="sm" className="px-0 text-muted-foreground hover:text-foreground" onClick={() => toast({ text: '原型：会按空白项目重新拆' })}>
+            不用模板
+          </Button>
+          <div className="flex items-center gap-2">
+            <Pin id={6} />
+            <Button onClick={() => set({ phase: 1 })}>{COPY.startLines(active.length)}</Button>
+          </div>
         </div>
-        <ul className="divide-y">
-          {lines.map((l) => {
-            const sn = snapshot(s, l.id)!
-            return (
-              <li key={l.id} className="flex gap-3 px-4 py-3">
-                <span className="mt-0.5 flex size-5 shrink-0 items-center justify-center rounded-full bg-muted text-[11px] font-semibold">{l.no}</span>
-                <div className="min-w-0 flex-1">
-                  <div className="flex items-center gap-2">
-                    <span className="font-medium">{l.name}</span>
-                    {started && (
-                      <button
-                        type="button"
-                        onClick={() => set({ openLine: l.id, rightTab: 'lines', openDeliverable: null })}
-                        className="ml-1 inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground"
-                      >
-                        <StatusIcon status={sn.status} className="size-3.5" />
-                        {STATUS_LABEL[sn.status]}
-                      </button>
-                    )}
-                  </div>
-                  <p className="mt-0.5 text-[13px] text-muted-foreground">{l.reason}</p>
-                  <p className="mt-1 text-xs text-muted-foreground">依赖：{depText(l.id)}</p>
-                </div>
-                <div className="flex shrink-0 items-start gap-1">
-                  {started ? (
-                    <AgentChip id={s.agents[l.id]} />
-                  ) : (
-                    <Select value={s.agents[l.id]} onValueChange={(v) => set({ agents: { ...s.agents, [l.id]: v as AgentId } })}>
-                      <SelectTrigger size="sm" className="h-7 gap-1 px-2 text-xs" aria-label={`${l.name} 用哪家 Agent`}>
-                        <span className="flex items-center gap-1.5">
-                          <span className={cn('size-1.5 rounded-full', AGENTS[s.agents[l.id]].dot)} />
-                          {AGENTS[s.agents[l.id]].name}
-                        </span>
-                      </SelectTrigger>
-                      <SelectContent>
-                        {AGENT_ORDER.map((id) => (
-                          <SelectItem key={id} value={id} disabled={id === 'dsh' && !s.dshLoggedIn}>
-                            {AGENTS[id].name}
-                            {id === 'dsh' && !s.dshLoggedIn ? '（未登录）' : ''}
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
-                  )}
-                  {!started && (
-                    <Button
-                      variant="ghost"
-                      size="icon"
-                      className="size-7"
-                      aria-label={`删掉 ${l.name}`}
-                      disabled={lines.length <= 1}
-                      onClick={() => set({ removed: [...s.removed, l.id] })}
-                    >
-                      <Trash className="size-3.5" />
-                    </Button>
-                  )}
-                </div>
-              </li>
-            )
-          })}
-        </ul>
-        {!started && removed.length > 0 && (
-          <div className="flex flex-wrap items-center gap-2 border-t px-4 py-2 text-xs text-muted-foreground">
-            删掉了：
-            {removed.map((l) => (
-              <button
-                key={l.id}
-                type="button"
-                className="inline-flex items-center gap-1 rounded-md bg-muted px-1.5 py-0.5 hover:text-foreground"
-                onClick={() => set({ removed: s.removed.filter((x) => x !== l.id) })}
-              >
-                <Undo2 className="size-3" /> {l.name}
-              </button>
-            ))}
-          </div>
-        )}
-        {!started && (
-          <div className="flex items-center justify-end gap-2 border-t px-4 py-3">
-            <Button variant="ghost" size="sm" onClick={() => document.getElementById('chat-input')?.focus()}>
-              在对话里改
-            </Button>
-            <Button size="sm" onClick={() => set({ phase: 1 })}>
-              {COPY.startLines(lines.length)}
-            </Button>
-          </div>
-        )}
-      </div>
+      )}
     </div>
   )
 }
 
-function ResultCard({ id }: { id: LineId }) {
-  const { s, set } = useStore()
-  const l = LINE_BY_ID[id]
-  const sn = snapshot(s, id)
-  if (!sn) return null
-  const outs = DELIVERABLES.filter((d) => d.from === id)
+/** After the run starts the card folds into one line; it can be opened to see what was started. */
+function StartedRow() {
+  const { s } = useStore()
+  const [open, setOpen] = useState(false)
   return (
-    <div className="fade-up rounded-xl border bg-card p-3.5">
+    <div className="mt-3">
       <div className="flex items-center gap-2">
-        <CircleCheck className="size-4 text-brand" />
-        <button type="button" className="font-medium hover:underline" onClick={() => set({ openLine: id, rightTab: 'lines', openDeliverable: null })}>
-          {l.name}
+        <button
+          type="button"
+          aria-expanded={open}
+          onClick={() => setOpen(!open)}
+          className="-mx-1 inline-flex h-6 items-center gap-1 rounded-md px-1 text-[13px] text-muted-foreground hover:text-foreground"
+        >
+          已开始 {activeLines(s).length} 条工作线
+          <ChevronDown className={cn('size-3.5 transition-transform', open && 'rotate-180')} />
         </button>
-        <span className="text-xs text-muted-foreground">做完了 · 用时 {sn.elapsed}</span>
-        <AgentChip id={s.agents[id]} size="xs" className="ml-auto" />
+        <Pin id={6} />
       </div>
-      <p className="mt-1.5 text-[14px]">{l.conclusion}</p>
-      <div className="mt-2 flex flex-wrap items-center gap-1.5">
-        {outs.map((d) => (
-          <button
-            key={d.id}
-            type="button"
-            onClick={() => set({ rightTab: 'outputs', openDeliverable: d.id, openLine: null })}
-            className="inline-flex h-7 items-center gap-1.5 rounded-md border bg-background px-2 text-xs hover:bg-accent"
-          >
-            <FormatIcon kind={d.kind} className="size-3.5" />
-            {d.file}
-          </button>
-        ))}
-      </div>
-      <p className="mt-2 text-xs text-muted-foreground">验收：{l.acceptance}</p>
+      {open && (
+        <div className="fade-up mt-2">
+          <PlanCard readOnly />
+        </div>
+      )}
     </div>
   )
 }
 
-export function Project() {
-  const { s, set, toast } = useStore()
+// ---------- Composer ----------
+
+function Composer() {
+  const { s, set } = useStore()
   const [text, setText] = useState('')
-  const scroller = useRef<HTMLDivElement>(null)
-  const q = questionLine(s)
+  const ref = useRef<HTMLTextAreaElement>(null)
   const done = allDone(s)
 
-  useEffect(() => {
-    const el = scroller.current
-    if (el) el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' })
-  }, [s.phase, s.chatExtra.length, s.answer])
-
-  const doneAt = (id: LineId) => {
-    const sn = snapshot(s, id)
-    return sn?.status === 'done'
-  }
+  useLayoutEffect(() => {
+    const el = ref.current
+    if (!el) return
+    el.style.height = 'auto'
+    el.style.height = `${Math.min(el.scrollHeight, 160)}px`
+  }, [text])
 
   const send = () => {
     const t = text.trim()
     if (!t) return
-    const reply =
-      s.phase === 0
-        ? '好的。原型里改卡片请直接换每行的 Agent 或删掉一行；真产品里我会按你的话重出一张卡片。'
-        : '收到，记下了。我会把这条要求转给相关的工作线，汇报时一起说明。（原型不会真的执行）'
+    const reply = s.phase === 0 ? '好，开始前我按这个调整工作线。' : done ? '好，我开一条工作线来改，改完在这里告诉你。' : '记下了，会转给相关的工作线。'
     set({ chatExtra: [...s.chatExtra, { key: s.phase + 0.5 + s.chatExtra.length * 0.01, text: t, reply }] })
     setText('')
   }
 
-  // Conversation, ordered by the phase each message belongs to.
-  const items: { key: number; node: React.ReactNode }[] = [
-    { key: 0, node: <UserBubble>{s.goal}</UserBubble> },
+  const placeholder = s.phase === 0 ? '想改哪条，直接说' : done ? '还想改什么？比如：幻灯片压到 6 页' : '追加要求，或问问进度'
+
+  return (
+    <div className="flex items-end gap-2 rounded-[10px] border border-input bg-card py-2 pr-2 pl-4 focus-within:border-foreground/25">
+      <textarea
+        id="chat-input"
+        ref={ref}
+        value={text}
+        rows={1}
+        onChange={(e) => setText(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+            e.preventDefault()
+            send()
+          }
+        }}
+        placeholder={placeholder}
+        aria-label="给协调者发消息"
+        className="block min-w-0 flex-1 resize-none bg-transparent py-1 text-[15px] leading-6 outline-none placeholder:text-subtle"
+      />
+      <Button size="icon" className="mb-0.5" disabled={!text.trim()} onClick={send} aria-label="发送">
+        <ArrowUp />
+      </Button>
+    </div>
+  )
+}
+
+// ---------- Page ----------
+
+export function Project() {
+  const { s, set } = useStore()
+  const scroller = useRef<HTMLDivElement>(null)
+  const dock = useRef<HTMLDivElement>(null)
+  const [scrolled, setScrolled] = useState(false)
+  const q = questionLine(s)
+  const done = allDone(s)
+  const running = s.phase >= 1 && !done
+  const asking = s.phase === 2 && !!q && !s.answer
+
+  // Conversation, ordered by the phase each entry belongs to. Only events and decisions; live state is in the right panel.
+  const items: { key: number; kind: 'msg' | 'event'; node: ReactNode }[] = [
+    { key: 0, kind: 'msg', node: <UserBubble sources={RECENT_SOURCES.filter((r) => s.composerSources.includes(r.id))}>{s.goal}</UserBubble> },
     {
       key: 0.1,
+      kind: 'msg',
       node: (
-        <Coordinator pin={6}>
-          <p>
-            这是个调研项目，我按「调研咨询」模板拆成 4 条工作线：前三条互不依赖，可以同时开始；「报告与汇报幻灯片」要等它们做完。你给的两份资料（访谈纪要、品牌名单）已经加进项目，工作线只读不改。
-          </p>
-          <SuggestionCard />
-        </Coordinator>
+        <Turn>
+          <p>按调研咨询模板拆成 4 条工作线，前 3 条同时做，第 4 条等它们做完再汇总。</p>
+          {s.phase === 0 ? (
+            <div className="mt-4">
+              <PlanCard />
+            </div>
+          ) : (
+            <StartedRow />
+          )}
+        </Turn>
       ),
     },
   ]
-  if (s.phase >= 1) {
-    // What happened at the moment of starting, not the live state.
-    const hasDeps = (l: (typeof LINES)[number]) => l.deps.some((d) => !s.removed.includes(d))
-    const running = activeLines(s).filter((l) => !hasDeps(l)).map((l) => `「${l.name}」`)
-    const queued = activeLines(s).filter(hasDeps)
+
+  if (s.answer && q) {
     items.push({
-      key: 1,
+      key: 3,
+      kind: 'event',
       node: (
-        <Coordinator>
-          <p>
-            开始了。{running.join('')}在并行跑
-            {queued.length > 0 && <>，「{queued.map((l) => l.name).join('、')}」等它依赖的线做完再开始</>}。做完或卡住时我会在这里告诉你，进度在右边看。
-          </p>
-        </Coordinator>
+        <Event icon={<CornerDownRight className="size-3.5 text-subtle" />}>
+          <LineName id={q} />
+          你回答了：{s.answer.text}
+        </Event>
       ),
     })
   }
-  if (s.phase >= 2 && q) {
-    items.push({
-      key: 2,
-      node: (
-        <Coordinator pin={8}>
-          <p>「{LINE_BY_ID[q].name}」停下来问你一个问题，其他线照常在跑：</p>
-          <QuestionCard where="chat" />
-        </Coordinator>
-      ),
-    })
-  }
-  const order: [LineId, number][] = [
+
+  const isDone = (id: LineId) => snapshot(s, id)?.status === 'done'
+  const finished: [LineId, number][] = [
     ['market', 4],
     ['interviews', 5],
     ['competitors', 6],
     ['report', 7],
   ]
-  for (const [id, at] of order) {
-    if (s.phase >= at && doneAt(id)) items.push({ key: at, node: <ResultCard id={id} /> })
+  for (const [id, at] of finished) {
+    if (s.phase >= at && isDone(id)) {
+      items.push({
+        key: at,
+        kind: 'event',
+        node: (
+          <Event icon={<StatusIcon status="done" className="size-3.5" />}>
+            <LineName id={id} />
+            {/* The report's conclusion is the closing message's second line; don't say it twice. */}
+            {!(id === 'report' && done) && LINE_BY_ID[id].conclusion}
+          </Event>
+        ),
+      })
+    }
   }
-  if (done) {
+  if (s.phase >= 4 && snapshot(s, 'interviews') && !s.closed.includes('interviews')) {
     items.push({
-      key: 7.2,
+      key: 4.1,
+      kind: 'event',
       node: (
-        <Coordinator>
-          <p>
-            {activeLines(s).length} 条工作线都做完了，项目验收通过：交付物清单 {DELIVERABLES.filter((d) => !s.removed.includes(d.from)).length} 项都交了。结论是<strong>建议进入，先在两个城市做三个月的订阅试点</strong>，依据和数字在报告里。
-          </p>
-          <div className="flex gap-2">
-            <Button size="sm" onClick={() => set({ rightTab: 'outputs', openDeliverable: null, openLine: null })}>
-              打开成品页
-            </Button>
-            <Button size="sm" variant="outline" onClick={() => set({ modal: 'export' })}>
-              <Package /> {COPY.exportAll}
-            </Button>
-          </div>
-          <p className="text-sm text-muted-foreground">还想改什么直接说，比如「幻灯片压到 6 页」，我会开新的工作线或交给已有的线。</p>
-        </Coordinator>
+        <Event icon={<RotateCcw className="size-3.5 text-subtle" />}>
+          <LineName id="interviews" />
+          验收没过，正在重做
+        </Event>
       ),
     })
   }
+
+  if (done) {
+    const n = activeLines(s).filter((l) => !s.closed.includes(l.id)).length
+    items.push({
+      key: 7.2,
+      kind: 'msg',
+      node: (
+        <Turn>
+          <p className="font-semibold">
+            {n} 条都做完了，{visibleDeliverables(s).length} 项成品都已交付，验收通过。
+          </p>
+          {!s.removed.includes('report') && <p className="mt-2">{LINE_BY_ID.report.conclusion}</p>}
+        </Turn>
+      ),
+    })
+  }
+
   for (const m of s.chatExtra) {
-    items.push({ key: m.key, node: <UserBubble>{m.text}</UserBubble> })
+    items.push({ key: m.key, kind: 'msg', node: <UserBubble>{m.text}</UserBubble> })
     items.push({
       key: m.key + 0.001,
+      kind: 'msg',
       node: (
-        <Coordinator>
+        <Turn>
           <p>{m.reply}</p>
-        </Coordinator>
+        </Turn>
       ),
     })
   }
   items.sort((a, b) => a.key - b.key)
 
+  // Follow new entries, and the question card docking above the input.
+  useEffect(() => {
+    const el = scroller.current
+    if (el) el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' })
+  }, [items.length, asking])
+
+  // "去回答" from the right panel or a line detail: bring the docked card into view (the card flashes itself).
+  const lastPing = useRef(s.questionPing)
+  useEffect(() => {
+    if (s.questionPing === lastPing.current) return
+    lastPing.current = s.questionPing
+    dock.current?.querySelector('[data-question-card]')?.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
+  }, [s.questionPing])
+
   return (
     <div className="flex min-h-0 min-w-0 flex-1">
-      {/* Center: coordinator conversation */}
       <section className="flex min-h-0 min-w-0 flex-1 flex-col">
-        <header className="flex h-12 shrink-0 items-center gap-2 border-b px-4">
+        <header className={cn('flex h-[52px] shrink-0 items-center gap-2 border-b px-4 transition-colors', scrolled ? 'border-border' : 'border-transparent')}>
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
-              <button type="button" className="flex items-center gap-1 rounded-md px-1.5 py-1 font-semibold hover:bg-accent">
+              <button
+                type="button"
+                className="flex h-7 items-center gap-1 rounded-md px-2 text-[13px] font-semibold hover:bg-accent data-[state=open]:bg-accent"
+              >
                 {PROJECT.name}
-                <ChevronDown className="size-3.5 text-muted-foreground" />
+                <ChevronDown className="size-3.5 text-subtle" />
               </button>
             </DropdownMenuTrigger>
-            <DropdownMenuContent align="start">
-              <DropdownMenuItem onSelect={() => set({ modal: 'projectSettings', projectSettingsTab: 'general' })}>重命名</DropdownMenuItem>
-              <DropdownMenuItem onSelect={() => toast({ text: '原型：这里会在访达中打开项目文件夹' })}>在访达中打开项目文件夹</DropdownMenuItem>
-              <DropdownMenuSeparator />
-              <DropdownMenuItem onSelect={() => set({ modal: 'projectSettings', projectSettingsTab: 'general' })}>项目设置</DropdownMenuItem>
+            <DropdownMenuContent align="start" className="w-48">
+              {running && (
+                <>
+                  <DropdownMenuItem onSelect={() => set({ paused: !s.paused })}>{s.paused ? '继续' : '暂停所有工作线'}</DropdownMenuItem>
+                  <DropdownMenuSeparator />
+                </>
+              )}
+              <DropdownMenuItem onSelect={() => set({ modal: 'projectSettings', projectSettingsTab: 'general' })}>项目设置…</DropdownMenuItem>
             </DropdownMenuContent>
           </DropdownMenu>
-          <span className="rounded-md bg-brand-soft px-1.5 py-0.5 text-xs font-medium text-brand-ink">模板：调研咨询</span>
-          {s.paused && <span className="rounded-md bg-muted px-1.5 py-0.5 text-xs">已暂停</span>}
-          <div className="ml-auto flex items-center gap-1">
-            {s.phase >= 1 && !done && (
-              <Button variant="ghost" size="sm" onClick={() => set({ paused: !s.paused })}>
-                {s.paused ? <Play /> : <Pause />}
-                {s.paused ? '继续项目' : '暂停项目'}
-              </Button>
-            )}
-            <Button variant="ghost" size="icon" aria-label="项目设置" onClick={() => set({ modal: 'projectSettings', projectSettingsTab: 'general' })}>
-              <Settings />
-            </Button>
-          </div>
+          {s.paused && <span className="text-xs text-muted-foreground">已暂停</span>}
         </header>
 
-        <div ref={scroller} className="thin-scroll min-h-0 flex-1 overflow-y-auto">
-          <div className="mx-auto max-w-[720px] space-y-6 px-6 py-6">
-            {items.map((it) => (
-              <div key={it.key}>{it.node}</div>
+        <div ref={scroller} onScroll={(e) => setScrolled(e.currentTarget.scrollTop > 0)} className="thin-scroll min-h-0 flex-1 overflow-y-auto px-6">
+          <div className="mx-auto max-w-[680px] pt-4 pb-8">
+            {items.map((it, i) => (
+              <div key={it.key} className={cn(i > 0 && (it.kind === 'event' && items[i - 1].kind === 'event' ? 'mt-2' : 'mt-6'))}>
+                {it.node}
+              </div>
             ))}
           </div>
         </div>
 
-        <div className="mx-auto w-full max-w-[720px] px-6 pb-5">
-          <div className="rounded-2xl border bg-card shadow-xs focus-within:border-foreground/25">
-            <textarea
-              id="chat-input"
-              value={text}
-              onChange={(e) => setText(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' && !e.shiftKey) {
-                  e.preventDefault()
-                  send()
-                }
-              }}
-              rows={1}
-              placeholder={s.phase === 0 ? '想怎么改工作线，直接说…' : '追加要求，或问问进度…'}
-              className="block w-full resize-none bg-transparent px-4 pt-3 pb-1 text-[15px] outline-none placeholder:text-muted-foreground"
-            />
-            <div className="flex items-center gap-2 px-2.5 pb-2.5">
-              <Button variant="ghost" size="icon" aria-label="添加资料" onClick={() => set({ rightTab: 'context', openLine: null, openDeliverable: null })}>
-                <Plus />
-              </Button>
-              <span className="flex items-center gap-1 text-xs text-muted-foreground">
-                {RECENT_SOURCES.filter((r) => s.composerSources.includes(r.id)).map((r) => (
-                  <span key={r.id} className="inline-flex items-center gap-1 rounded bg-muted px-1.5 py-0.5">
-                    <SourceIcon kind={r.kind} className="size-3" />
-                    {r.label}
-                  </span>
-                ))}
-              </span>
-              <span className="ml-auto text-xs text-muted-foreground">协调者 · Claude Code</span>
-              <Button size="icon" className="size-8 rounded-full" disabled={!text.trim()} onClick={send} aria-label="发送">
-                <ArrowUp />
-              </Button>
-            </div>
+        <div ref={dock} className="shrink-0 px-6 pb-6">
+          <div className="mx-auto flex max-w-[680px] flex-col gap-3">
+            <QuestionCard where="chat" />
+            <Composer />
           </div>
         </div>
       </section>
 
-      {/* Right: overview panel */}
       <Overview />
     </div>
   )

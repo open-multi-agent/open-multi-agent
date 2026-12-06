@@ -1,9 +1,9 @@
 /*
-VOICE   A shipped desktop tool: quiet, dense, legible. No decoration that a real app would not carry.
-IDEA    The Claude Projects skeleton (coordinator chat + overview panel), with OMA's three differences made visible.
-PICTURE The app window itself, full bleed under a thin prototype bar.
-COLOUR  OMA brand: ink #0A0908, emerald #059669 for "running/delivered", amber for "waiting on you". Neutral greys.
-TYPE    System UI fonts (PingFang SC on macOS), as a native app would use.
+VOICE   A shipped Mac tool: quiet, restrained, legible. Words only where the user has to decide something.
+IDEA    One coordinator conversation beside a live status panel; the deliverables package is the payoff.
+PICTURE The app window itself, full bleed under a dark prototype bar that is clearly not part of the product.
+COLOUR  Greys and ink #0A0908. Colour only means state: amber = waiting on you, emerald = done/delivered, red = failed.
+TYPE    System UI (PingFang SC on macOS). Six sizes: 11/12/13/15/17/22; 13 is the interface base, 15 is for reading.
 */
 @import 'tailwindcss';
 
@@ -13,68 +13,72 @@ TYPE    System UI fonts (PingFang SC on macOS), as a native app would use.
   color-scheme: light;
   --radius: 0.625rem;
   --background: #ffffff;
-  --foreground: #0a0908;
+  --foreground: #1c1b19;
   --card: #ffffff;
-  --card-foreground: #0a0908;
+  --card-foreground: #1c1b19;
   --popover: #ffffff;
-  --popover-foreground: #0a0908;
+  --popover-foreground: #1c1b19;
   --primary: #0a0908;
-  --primary-foreground: #fafaf9;
-  --secondary: #f3f3f2;
-  --secondary-foreground: #1c1c1a;
-  --muted: #f3f3f2;
-  --muted-foreground: #6b6a66;
-  --accent: #efefed;
-  --accent-foreground: #1c1c1a;
+  --primary-foreground: #ffffff;
+  --secondary: #f2f1ef;
+  --secondary-foreground: #1c1b19;
+  --muted: #f2f1ef;
+  --muted-foreground: #6b6964;
+  --subtle: #9c9a95;
+  --accent: #f0efed;
+  --accent-foreground: #1c1b19;
+  --selected: #e7e6e3;
   --destructive: #dc2626;
-  --border: #e6e6e3;
-  --input: #dcdcd8;
-  --ring: #a3a29d;
-  --sidebar: #f7f7f6;
+  --border: #ebeae7;
+  --input: #d9d8d4;
+  --ring: rgba(10, 9, 8, 0.22);
+  --sidebar: #f5f4f2;
   --brand: #059669;
   --brand-foreground: #ffffff;
-  --brand-soft: #e6f5ee;
   --brand-ink: #047857;
   --warn: #d97706;
-  --warn-soft: #fdf3e2;
-  --warn-ink: #a35207;
-  --bubble: #f1f1ef;
+  --warn-ink: #b45309;
+  --bubble: #f2f1ef;
   --proto: #0a0908;
   --proto-foreground: #e7e5e0;
   --pin: #f59e0b;
+  --float-shadow: 0 0 0 0.5px rgba(0, 0, 0, 0.08), 0 4px 16px rgba(0, 0, 0, 0.1);
+  --dialog-shadow: 0 0 0 0.5px rgba(0, 0, 0, 0.1), 0 16px 48px rgba(0, 0, 0, 0.18);
 }
 
 .dark {
   color-scheme: dark;
-  --background: #121211;
-  --foreground: #f4f4f2;
-  --card: #1a1a19;
-  --card-foreground: #f4f4f2;
-  --popover: #1e1e1c;
-  --popover-foreground: #f4f4f2;
-  --primary: #f4f4f2;
-  --primary-foreground: #121211;
-  --secondary: #252523;
-  --secondary-foreground: #ededeb;
-  --muted: #232321;
-  --muted-foreground: #a3a29c;
-  --accent: #2a2a28;
-  --accent-foreground: #f4f4f2;
+  --background: #161514;
+  --foreground: #edecea;
+  --card: #1f1e1c;
+  --card-foreground: #edecea;
+  --popover: #252422;
+  --popover-foreground: #edecea;
+  --primary: #edecea;
+  --primary-foreground: #0a0908;
+  --secondary: #262523;
+  --secondary-foreground: #edecea;
+  --muted: #262523;
+  --muted-foreground: #a3a19c;
+  --subtle: #6e6c67;
+  --accent: #242321;
+  --accent-foreground: #edecea;
+  --selected: #2d2c2a;
   --destructive: #f87171;
-  --border: #2c2c2a;
-  --input: #3a3a37;
-  --ring: #6b6a66;
-  --sidebar: #171716;
+  --border: #33312e;
+  --input: #3a3936;
+  --ring: rgba(255, 255, 255, 0.25);
+  --sidebar: #1d1c1b;
   --brand: #10b981;
   --brand-foreground: #04140d;
-  --brand-soft: rgba(16, 185, 129, 0.14);
   --brand-ink: #34d399;
   --warn: #f59e0b;
-  --warn-soft: rgba(245, 158, 11, 0.15);
   --warn-ink: #fbbf24;
-  --bubble: #252523;
+  --bubble: #262523;
   --proto: #000000;
   --proto-foreground: #d6d4ce;
+  --float-shadow: 0 0 0 0.5px rgba(255, 255, 255, 0.08), 0 4px 16px rgba(0, 0, 0, 0.4);
+  --dialog-shadow: 0 0 0 0.5px rgba(255, 255, 255, 0.1), 0 16px 48px rgba(0, 0, 0, 0.5);
 }
 
 @theme inline {
@@ -90,6 +94,8 @@ TYPE    System UI fonts (PingFang SC on macOS), as a native app would use.
   --color-secondary-foreground: var(--secondary-foreground);
   --color-muted: var(--muted);
   --color-muted-foreground: var(--muted-foreground);
+  --color-subtle: var(--subtle);
+  --color-selected: var(--selected);
   --color-accent: var(--accent);
   --color-accent-foreground: var(--accent-foreground);
   --color-destructive: var(--destructive);
@@ -99,10 +105,8 @@ TYPE    System UI fonts (PingFang SC on macOS), as a native app would use.
   --color-sidebar: var(--sidebar);
   --color-brand: var(--brand);
   --color-brand-foreground: var(--brand-foreground);
-  --color-brand-soft: var(--brand-soft);
   --color-brand-ink: var(--brand-ink);
   --color-warn: var(--warn);
-  --color-warn-soft: var(--warn-soft);
   --color-warn-ink: var(--warn-ink);
   --color-bubble: var(--bubble);
   --color-proto: var(--proto);
@@ -113,6 +117,8 @@ TYPE    System UI fonts (PingFang SC on macOS), as a native app would use.
   --radius-lg: var(--radius);
   --radius-xl: calc(var(--radius) + 4px);
   --font-sans: -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei UI', 'Noto Sans SC', 'Segoe UI', sans-serif;
+  --shadow-float: var(--float-shadow);
+  --shadow-dialog: var(--dialog-shadow);
   --font-mono: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
 }
 
@@ -130,12 +136,24 @@ TYPE    System UI fonts (PingFang SC on macOS), as a native app would use.
     background: var(--background);
     color: var(--foreground);
     font-family: var(--font-sans);
-    font-size: 14px;
-    line-height: 1.55;
+    font-size: 13px;
+    line-height: 1.45;
     -webkit-font-smoothing: antialiased;
   }
   button {
     cursor: pointer;
+  }
+  /* Focus rings only for keyboard users; never the browser's default blue outline. */
+  :focus:not(:focus-visible) {
+    outline: none;
+  }
+  :focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 1px;
+  }
+  /* Lucide's default stroke (2) reads heavier than SF Symbols. */
+  svg.lucide {
+    stroke-width: 1.5;
   }
 }
 
@@ -181,51 +199,71 @@ TYPE    System UI fonts (PingFang SC on macOS), as a native app would use.
 
 /* Rendered Markdown in the deliverable preview. */
 .prose-doc h1 {
-  font-size: 22px;
-  font-weight: 650;
-  line-height: 1.25;
-  margin: 0 0 12px;
+  font-size: 24px;
+  font-weight: 600;
+  line-height: 32px;
+  margin: 0 0 16px;
 }
 .prose-doc h2 {
-  font-size: 16px;
-  font-weight: 650;
-  margin: 22px 0 8px;
+  font-size: 17px;
+  font-weight: 600;
+  line-height: 24px;
+  margin: 32px 0 8px;
 }
 .prose-doc p,
 .prose-doc li {
-  font-size: 14px;
-  line-height: 1.7;
+  font-size: 15px;
+  line-height: 26px;
 }
 .prose-doc p {
-  margin: 0 0 10px;
+  margin: 0 0 12px;
 }
 .prose-doc ul {
-  margin: 0 0 10px;
+  margin: 0 0 12px;
   padding-left: 20px;
   list-style: disc;
 }
 .prose-doc blockquote {
-  margin: 0 0 10px;
-  padding: 2px 0 2px 12px;
-  border-left: 3px solid var(--border);
+  margin: 0 0 12px;
+  padding: 0 0 0 12px;
+  border-left: 2px solid var(--border);
   color: var(--muted-foreground);
 }
 .prose-doc table {
   border-collapse: collapse;
-  margin: 4px 0 12px;
+  margin: 4px 0 16px;
   font-size: 13px;
 }
 .prose-doc th,
 .prose-doc td {
-  border: 1px solid var(--border);
-  padding: 5px 10px;
+  border-bottom: 1px solid var(--border);
+  padding: 6px 12px 6px 0;
   text-align: left;
 }
 .prose-doc th {
-  background: var(--muted);
   font-weight: 600;
+  color: var(--muted-foreground);
 }
 .prose-doc .num {
   text-align: right;
   font-variant-numeric: tabular-nums;
+}
+
+@keyframes flash-border {
+  0%,
+  100% {
+    border-color: color-mix(in srgb, var(--warn) 40%, transparent);
+  }
+  40% {
+    border-color: var(--warn);
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--warn) 18%, transparent);
+  }
+}
+.flash-border {
+  animation: flash-border 0.6s ease-out 1;
+}
+@media (prefers-reduced-motion: reduce) {
+  .flash-border {
+    animation: none;
+  }
 }

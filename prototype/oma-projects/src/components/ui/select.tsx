@@ -11,7 +11,7 @@ function SelectTrigger({ className, size = 'default', children, ...props }: Reac
     <SelectPrimitive.Trigger
       data-size={size}
       className={cn(
-        "border-input data-[placeholder]:text-muted-foreground flex w-fit items-center justify-between gap-2 rounded-md border bg-background px-3 py-2 text-sm whitespace-nowrap shadow-xs outline-none cursor-pointer focus-visible:ring-[3px] focus-visible:ring-ring/50 data-[size=default]:h-9 data-[size=sm]:h-8 [&_svg:not([class*='size-'])]:size-4",
+        "border-input data-[placeholder]:text-muted-foreground flex w-fit items-center justify-between gap-2 rounded-md border bg-background px-2.5 py-1.5 text-[13px] whitespace-nowrap cursor-pointer focus-visible:ring-[3px] focus-visible:ring-ring/50 data-[size=default]:h-9 data-[size=sm]:h-8 [&_svg:not([class*='size-'])]:size-4",
         className,
       )}
       {...props}
@@ -29,7 +29,7 @@ function SelectContent({ className, children, position = 'popper', ...props }: R
       <SelectPrimitive.Content
         position={position}
         className={cn(
-          'bg-popover text-popover-foreground relative z-50 max-h-72 min-w-[8rem] overflow-hidden rounded-md border shadow-md',
+          'bg-popover text-popover-foreground relative z-50 max-h-72 min-w-[8rem] overflow-hidden rounded-lg shadow-float',
           position === 'popper' && 'data-[side=bottom]:translate-y-1 w-full min-w-[var(--radix-select-trigger-width)]',
           className,
         )}
@@ -43,7 +43,7 @@ function SelectContent({ className, children, position = 'popper', ...props }: R
 function SelectItem({ className, children, ...props }: React.ComponentProps<typeof SelectPrimitive.Item>) {
   return (
     <SelectPrimitive.Item
-      className={cn('focus:bg-accent focus:text-accent-foreground relative flex w-full cursor-pointer items-center gap-2 rounded-sm py-1.5 pr-8 pl-2 text-sm outline-none select-none', className)}
+      className={cn('focus:bg-accent focus:text-accent-foreground relative flex w-full cursor-pointer items-center gap-2 rounded-md py-1 pr-8 pl-2 text-[13px] outline-none select-none', className)}
       {...props}
     >
       <span className="absolute right-2 flex size-3.5 items-center justify-center">

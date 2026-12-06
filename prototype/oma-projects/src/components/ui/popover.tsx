@@ -11,7 +11,7 @@ function PopoverContent({ className, align = 'center', sideOffset = 6, ...props 
       <PopoverPrimitive.Content
         align={align}
         sideOffset={sideOffset}
-        className={cn('bg-popover text-popover-foreground z-50 w-80 rounded-lg border p-4 shadow-md outline-none', className)}
+        className={cn('bg-popover text-popover-foreground z-50 w-80 rounded-lg p-4 shadow-float outline-none', className)}
         {...props}
       />
     </PopoverPrimitive.Portal>

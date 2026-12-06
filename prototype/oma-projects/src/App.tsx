@@ -1,7 +1,6 @@
 import { useState } from 'react'
 import { X } from 'lucide-react'
 import { StoreProvider, useStore } from './store'
-import { cn } from './lib/utils'
 import { TooltipProvider } from './components/ui/tooltip'
 import { HintBar, ProtoBar } from './components/ProtoBar'
 import { Sidebar } from './components/Sidebar'
@@ -12,26 +11,22 @@ import { TemplateDetail, TemplateList } from './screens/Templates'
 import { ExportDialog, FullPreview } from './screens/Deliverables'
 import { AppSettings, ProjectSettings } from './screens/Settings'
 
+// Toasts are receipts for something the user did (exported, rerun finished): ink, one line, no colour.
 function Toasts() {
   const { s, dismissToast } = useStore()
   return (
-    <div className="pointer-events-none absolute right-4 bottom-4 z-50 flex w-[340px] flex-col gap-2">
+    <div className="pointer-events-none absolute bottom-5 left-1/2 z-50 flex -translate-x-1/2 flex-col items-center gap-2">
       {s.toasts.map((t) => (
         <div
           key={t.id}
           role="status"
-          className={cn(
-            'fade-up pointer-events-auto flex items-start gap-2 rounded-lg border bg-popover px-3.5 py-2.5 text-sm shadow-lg',
-            t.tone === 'warn' && 'border-warn/50',
-            t.tone === 'brand' && 'border-brand/40',
-          )}
+          className="fade-up pointer-events-auto flex h-9 items-center gap-3 rounded-lg bg-primary pr-2 pl-3.5 text-[13px] text-primary-foreground shadow-float"
         >
-          <span className={cn('mt-1.5 size-2 shrink-0 rounded-full', t.tone === 'warn' ? 'bg-warn' : t.tone === 'brand' ? 'bg-brand' : 'bg-muted-foreground')} />
-          <span className="flex-1">{t.text}</span>
+          <span className="whitespace-nowrap">{t.text}</span>
           {t.action && (
             <button
               type="button"
-              className="shrink-0 font-medium text-foreground underline underline-offset-2"
+              className="whitespace-nowrap font-medium underline underline-offset-2"
               onClick={() => {
                 t.action!.run()
                 dismissToast(t.id)
@@ -40,7 +35,7 @@ function Toasts() {
               {t.action.label}
             </button>
           )}
-          <button type="button" aria-label="关闭通知" onClick={() => dismissToast(t.id)} className="shrink-0 text-muted-foreground hover:text-foreground">
+          <button type="button" aria-label="关闭" onClick={() => dismissToast(t.id)} className="opacity-60 hover:opacity-100">
             <X className="size-3.5" />
           </button>
         </div>
@@ -61,7 +56,7 @@ function Window() {
     <div ref={setWin} className="relative flex min-h-0 flex-1 overflow-hidden">
       {s.screen === 'onboarding' ? (
         <div className="flex flex-1 flex-col bg-background">
-          <div className="flex h-11 shrink-0 items-center gap-2 px-3.5">
+          <div className="flex h-[52px] shrink-0 items-center gap-2 px-4">
             <span className="size-3 rounded-full bg-[#ff5f57]" />
             <span className="size-3 rounded-full bg-[#febc2e]" />
             <span className="size-3 rounded-full bg-[#28c840]" />

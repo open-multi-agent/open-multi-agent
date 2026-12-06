@@ -7,6 +7,7 @@ import {
   LINE_BY_ID,
   SCHEDULE,
   type AgentId,
+  AGENT_ORDER,
   type DeliverableId,
   type LineId,
   type Snapshot,
@@ -16,11 +17,13 @@ import {
 export type Screen = 'onboarding' | 'home' | 'project' | 'templates' | 'template'
 export type RightTab = 'lines' | 'outputs' | 'context'
 export type Modal = null | 'projectSettings' | 'appSettings' | 'export'
-export type AnswerWhere = 'chat' | 'overview' | 'detail'
+/** 'overview' is accepted for compatibility; the design answers only in chat or in the line detail. */
+export type AnswerWhere = 'chat' | 'detail' | 'overview'
 
 export interface Toast {
   id: number
   text: string
+  /** @deprecated toasts are a single ink style now */
   tone?: 'warn' | 'brand'
   action?: { label: string; run: () => void }
 }
@@ -45,13 +48,16 @@ export interface State {
   rerunning: LineId | null
   chatExtra: { key: number; text: string; reply: string }[]
   lineExtra: Partial<Record<LineId, { text: string; reply: string }[]>>
-  rightTab: RightTab
+  /** null = follow the run: outputs before start, lines while running, outputs when done. */
+  rightTab: RightTab | null
   openLine: LineId | null
+  /** Non-null = the full-width preview of this deliverable is open. */
   openDeliverable: DeliverableId | null
-  fullPreview: boolean
+  /** Bumped by goAnswer(); the chat scrolls the docked question card into view. */
+  questionPing: number
   modal: Modal
-  projectSettingsTab: 'general' | 'memory' | 'agents' | 'advanced'
-  appSettingsTab: 'agents' | 'language' | 'update'
+  projectSettingsTab: 'general' | 'memory' | 'run' | 'advanced'
+  appSettingsTab: 'agents' | 'general'
   parallel: number
   exported: boolean
   pins: boolean
@@ -80,20 +86,39 @@ export const initialState: State = {
   rerunning: null,
   chatExtra: [],
   lineExtra: {},
-  rightTab: 'lines',
+  rightTab: null,
   openLine: null,
   openDeliverable: null,
-  fullPreview: false,
+  questionPing: 0,
   modal: null,
   projectSettingsTab: 'general',
   appSettingsTab: 'agents',
   parallel: 3,
   exported: false,
-  pins: true,
+  pins: false,
   toasts: [],
 }
 
 // ---------- Derived simulation state ----------
+
+/** Agents the user can pick: DeepSeek Harness only after it is signed in on the onboarding page. */
+export function availableAgents(s: Pick<State, 'dshLoggedIn'>): AgentId[] {
+  return AGENT_ORDER.filter((a) => a !== 'dsh' || s.dshLoggedIn)
+}
+
+/** Replace agents that are not available with one that is (Codex first, then Claude Code). */
+function usableAgents(s: Pick<State, 'dshLoggedIn' | 'agents'>): Record<LineId, AgentId> {
+  const ok = availableAgents(s)
+  const fallback = ok.includes('codex') ? 'codex' : ok[0]
+  return Object.fromEntries(Object.entries(s.agents).map(([k, v]) => [k, ok.includes(v) ? v : fallback])) as Record<LineId, AgentId>
+}
+
+/** The right panel's tab: what the user picked, or what fits the moment. */
+export function rightTabOf(s: State): RightTab {
+  if (s.rightTab) return s.rightTab
+  if (!s.projectCreated || s.phase === 0) return 'outputs'
+  return allDone(s) ? 'outputs' : 'lines'
+}
 
 export function questionLine(s: State): 'competitors' | 'interviews' | null {
   if (!s.removed.includes('competitors')) return 'competitors'
@@ -150,6 +175,9 @@ interface Store {
   dismissToast: (id: number) => void
   advance: () => void
   answer: (text: string, where: AnswerWhere) => void
+  /** "去回答": close the line detail and bring the docked question card into view. */
+  goAnswer: () => void
+  openPreview: (id: DeliverableId) => void
   createProject: () => void
   goToStep: (step: number) => void
   reset: () => void
@@ -181,21 +209,21 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     const cur = stateRef.current
     if (cur.phase >= FINAL_PHASE) return
     if (cur.phase === 2 && questionLine(cur) && !cur.answer) return
-    const next = cur.phase + 1
-    setS((prev) => ({ ...prev, phase: next }))
-    const q = questionLine(cur)
-    if (next === 2 && q) {
-      toast({
-        text: `「${LINE_BY_ID[q].name}」在等你处理`,
-        tone: 'warn',
-        action: { label: '去看看', run: () => set({ screen: 'project', openLine: q, rightTab: 'lines', fullPreview: false }) },
-      })
-    }
-    if (next === FINAL_PHASE) toast({ text: '项目完成：交付物都交了', tone: 'brand' })
-  }, [set, toast])
+    // No toasts here: the sidebar dot and the docked question card carry "waiting on you",
+    // and the outputs tab opening carries "done".
+    setS((prev) => ({ ...prev, phase: cur.phase + 1 }))
+  }, [])
 
   const answer = useCallback<Store['answer']>((text, where) => {
     setS((prev) => (prev.phase === 2 ? { ...prev, answer: { text, where }, phase: 3 } : prev))
+  }, [])
+
+  const goAnswer = useCallback(() => {
+    setS((prev) => ({ ...prev, openLine: null, openDeliverable: null, questionPing: prev.questionPing + 1 }))
+  }, [])
+
+  const openPreview = useCallback((id: DeliverableId) => {
+    setS((prev) => ({ ...prev, openDeliverable: id }))
   }, [])
 
   const createProject = useCallback(() => {
@@ -205,10 +233,10 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       projectCreated: true,
       goal: prev.composerText.trim() || EXAMPLE_GOAL,
       phase: 0,
-      rightTab: 'lines',
+      rightTab: null,
       openLine: null,
       openDeliverable: null,
-      composerSources: prev.composerSources.length ? prev.composerSources : ['interviews', 'brands'],
+      agents: usableAgents(prev),
     }))
   }, [])
 
@@ -217,19 +245,25 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   // Jump to a step of the core flow from the prototype bar.
   const goToStep = useCallback(
     (step: number) => {
-      const base = { modal: null as Modal, fullPreview: false, openLine: null, openDeliverable: null, paused: false, stopped: [], closed: [], rerunning: null }
+      const base = { modal: null as Modal, openLine: null, openDeliverable: null, paused: false, stopped: [], closed: [], rerunning: null, rightTab: null }
       if (step === 1) set({ ...base, screen: 'onboarding' })
-      if (step === 2) set({ ...base, screen: 'home', composerTemplate: 'research', composerText: EXAMPLE_GOAL, composerSources: ['interviews', 'brands'] })
-      const project = { ...base, screen: 'project' as Screen, projectCreated: true, scanned: true }
-      if (step === 3) set({ ...project, phase: 0, answer: null, rightTab: 'lines' })
-      if (step === 4) set({ ...project, phase: 1, answer: null, rightTab: 'lines' })
-      if (step === 5) set({ ...project, phase: 2, answer: null, rightTab: 'lines' })
+      if (step === 2) set({ ...base, screen: 'home', composerTemplate: 'research', composerText: EXAMPLE_GOAL, composerSources: [] })
+      const project = (p: State) => ({
+        ...base,
+        screen: 'project' as Screen,
+        projectCreated: true,
+        scanned: true,
+        agents: usableAgents(p),
+        composerSources: p.composerSources.length ? p.composerSources : ['interviews', 'brands'],
+      })
+      if (step === 3) set((p) => ({ ...project(p), phase: 0, answer: null }))
+      if (step === 4) set((p) => ({ ...project(p), phase: 1, answer: null }))
+      if (step === 5) set((p) => ({ ...project(p), phase: 2, answer: null }))
       if (step === 6)
         set((p) => ({
-          ...project,
+          ...project(p),
           phase: FINAL_PHASE,
           answer: p.answer ?? { text: '不算，只比另外 5 家', where: 'chat' },
-          rightTab: 'outputs',
         }))
     },
     [set],
@@ -253,14 +287,14 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     const id = s.rerunning
     const t = window.setTimeout(() => {
       setS((prev) => ({ ...prev, rerunning: null }))
-      toast({ text: `「${LINE_BY_ID[id].name}」重跑完成，验收通过`, tone: 'brand' })
+      toast({ text: `${LINE_BY_ID[id].name}重跑完成，验收通过` })
     }, 3200)
     return () => window.clearTimeout(t)
   }, [s.rerunning, toast])
 
   const value = useMemo(
-    () => ({ s, set, toast, dismissToast, advance, answer, createProject, goToStep, reset }),
-    [s, set, toast, dismissToast, advance, answer, createProject, goToStep, reset],
+    () => ({ s, set, toast, dismissToast, advance, answer, goAnswer, openPreview, createProject, goToStep, reset }),
+    [s, set, toast, dismissToast, advance, answer, goAnswer, openPreview, createProject, goToStep, reset],
   )
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>
 }

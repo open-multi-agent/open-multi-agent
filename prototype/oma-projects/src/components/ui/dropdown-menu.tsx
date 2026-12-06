@@ -10,7 +10,7 @@ function DropdownMenuContent({ className, sideOffset = 4, ...props }: React.Comp
     <DropdownMenuPrimitive.Portal>
       <DropdownMenuPrimitive.Content
         sideOffset={sideOffset}
-        className={cn('bg-popover text-popover-foreground z-50 min-w-[10rem] overflow-hidden rounded-md border p-1 shadow-md', className)}
+        className={cn('bg-popover text-popover-foreground z-50 min-w-[10rem] overflow-hidden rounded-lg p-1 shadow-float', className)}
         {...props}
       />
     </DropdownMenuPrimitive.Portal>
@@ -20,7 +20,7 @@ function DropdownMenuItem({ className, variant, ...props }: React.ComponentProps
   return (
     <DropdownMenuPrimitive.Item
       className={cn(
-        "focus:bg-accent focus:text-accent-foreground relative flex cursor-pointer items-center gap-2 rounded-sm px-2 py-1.5 text-sm outline-none select-none [&_svg:not([class*='size-'])]:size-4",
+        "focus:bg-accent focus:text-accent-foreground relative flex cursor-pointer items-center gap-2 rounded-md px-2 py-1 text-[13px] outline-none select-none [&_svg:not([class*='size-'])]:size-4",
         variant === 'destructive' && 'text-destructive focus:text-destructive',
         className,
       )}

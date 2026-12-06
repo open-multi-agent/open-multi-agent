@@ -25,22 +25,22 @@ function currentStep(s: State) {
 }
 
 function hint(s: State) {
-  if (s.modal === 'projectSettings') return 'P07 项目设置：左边四块可以切换。'
-  if (s.modal === 'appSettings') return 'P08 应用设置：Agent 管理、语言、更新。'
+  if (s.modal === 'projectSettings') return 'P07 项目设置：左边四项可以切换。'
+  if (s.modal === 'appSettings') return 'P08 应用设置：Agent 和通用。'
   if (s.modal === 'export') return '整包导出：点「导出」。原型不会真的生成文件。'
+  if (s.openDeliverable) return 'P05 成品预览：点「返回」回到项目。'
   if (s.screen === 'onboarding')
-    return s.dshLoggedIn ? '三家都能用了。点「开始使用」进首页。' : '有一家没登录，可以点它的「重新检测」；点「开始使用」进首页。'
-  if (s.screen === 'templates') return 'P06 模板库：点一个模板看详情。'
+    return s.dshLoggedIn ? '点「开始使用」。' : '有一家可用就能开始。DeepSeek Harness 可以点「去登录」再「重新检测」。'
+  if (s.screen === 'templates') return 'P06 模板：点一个模板看详情。'
   if (s.screen === 'template') return 'P06 模板详情：点「用这个模板」回首页并带上模板。'
   if (s.screen === 'home')
-    return s.composerText ? '点「开始」建项目。原型里不管写什么，都生成同一个示例项目。' : '点「调研咨询」模板卡片，会填入示例目标；再点「开始」。'
-  const q = questionLine(s)
-  if (s.phase === 0) return '看建议工作线卡片：每行有理由、哪家 Agent、依赖谁。可以换 Agent、删一行，再点「开始 N 条工作线」。'
-  if (s.phase === 1) return '三条在并行跑，第四条在排队。几秒后有一条会停下来问你，也可以点「快进」。'
-  if (s.phase === 2 && q) return `「${LINE_BY_ID[q].name}」在等你：在对话卡片、右侧那一行、或点开工作线详情回答都行。`
-  if (s.phase < FINAL_PHASE) return '工作线陆续完成，每完成一条协调者发一张结果卡片。右侧「成品」标签能看清单。'
-  if (!s.exported) return '全部完成。点「打开成品页」看交付物清单和预览，再点「整包导出」。'
-  return '核心流程走完了。右上「页面」可以跳到 P07 项目设置、P08 应用设置等。'
+    return s.composerText ? '点「开始」。原型里写什么都会生成同一个示例项目。' : '点「调研咨询」填入示例目标，再点「开始」。'
+  if (s.phase === 0) return '可以换 Agent、删一行，再点「开始 4 条工作线」。右栏列的是会交的成品。'
+  if (s.phase === 1) return '三条在跑，第四条排队。几秒后有一条会停下来问你，也可以点「快进」。'
+  if (s.phase === 2 && questionLine(s) && !s.answer) return `「${LINE_BY_ID[questionLine(s)!].name}」在问你：提问卡停在输入框上方，点一个选项。`
+  if (s.phase < FINAL_PHASE) return '工作线陆续完成，中栏每条追加一行结论。'
+  if (!s.exported) return '全部完成，右栏切到了「成品」。点一项看全宽预览，或点「整包导出」。'
+  return '核心流程走完了。右上「页面」可以跳到其他页。'
 }
 
 export function ProtoBar() {
@@ -51,23 +51,24 @@ export function ProtoBar() {
 
   const jump = (p: string) => {
     if (p === 'P01') goToStep(1)
-    if (p === 'P02') set({ screen: 'home', modal: null, fullPreview: false })
+    if (p === 'P02') set({ screen: 'home', modal: null, openDeliverable: null })
     if (p === 'P03') goToStep(s.projectCreated ? Math.max(3, Math.min(cur, 6)) : 3)
     if (p === 'P04') {
       if (!s.projectCreated || s.phase < 1) goToStep(5)
       set({ screen: 'project', openLine: questionLine(s) ?? 'market', rightTab: 'lines', modal: null, openDeliverable: null })
     }
-    if (p === 'P05') {
+    if (p === 'P05') goToStep(6)
+    if (p === 'P05p') {
       goToStep(6)
       set({ openDeliverable: 'report' })
     }
-    if (p === 'P06') set({ screen: 'templates', modal: null, fullPreview: false })
-    if (p === 'P06d') set({ screen: 'template', templateView: 'research', modal: null, fullPreview: false })
+    if (p === 'P06') set({ screen: 'templates', modal: null, openDeliverable: null })
+    if (p === 'P06d') set({ screen: 'template', templateView: 'research', modal: null, openDeliverable: null })
     if (p === 'P07') {
       if (!s.projectCreated) goToStep(4)
-      set({ screen: 'project', modal: 'projectSettings', projectSettingsTab: 'general', fullPreview: false })
+      set({ screen: 'project', modal: 'projectSettings', projectSettingsTab: 'general', openDeliverable: null })
     }
-    if (p === 'P08') set({ modal: 'appSettings', appSettingsTab: 'agents', fullPreview: false })
+    if (p === 'P08') set({ modal: 'appSettings', appSettingsTab: 'agents', openDeliverable: null })
   }
 
   return (
@@ -114,8 +115,8 @@ export function ProtoBar() {
           </button>
         )}
         <label className="flex h-7 items-center gap-2 rounded-md px-2 text-xs text-white/85">
-          <Switch checked={s.pins} onCheckedChange={(v) => set({ pins: v })} className="data-[state=unchecked]:bg-white/25" />
-          要你定的 {DECISIONS.length} 处
+          <Switch checked={s.pins} onCheckedChange={(v) => set({ pins: v })} className="data-[state=checked]:bg-pin data-[state=unchecked]:bg-white/25" />
+          评审标记 {DECISIONS.length} 处
         </label>
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
@@ -130,14 +131,15 @@ export function ProtoBar() {
               ['P02', '首页'],
               ['P03', '项目页（三栏）'],
               ['P04', '工作线详情'],
-              ['P05', '成品预览'],
+              ['P05', '成品清单'],
+              ['P05p', '成品预览'],
               ['P06', '模板库'],
               ['P06d', '模板详情'],
               ['P07', '项目设置'],
               ['P08', '应用设置'],
             ].map(([id, label]) => (
               <DropdownMenuItem key={id} onSelect={() => jump(id)}>
-                <span className="w-9 text-xs text-muted-foreground">{id === 'P06d' ? 'P06' : id}</span>
+                <span className="w-9 text-xs text-muted-foreground">{id.slice(0, 3)}</span>
                 {label}
               </DropdownMenuItem>
             ))}
@@ -158,8 +160,8 @@ export function ProtoBar() {
 export function HintBar() {
   const { s } = useStore()
   return (
-    <div className="flex h-8 shrink-0 items-center gap-2 border-b border-pin/40 bg-pin/12 px-4 text-xs text-foreground/85">
-      <span className="rounded bg-pin px-1.5 py-px text-[10px] font-bold text-black">下一步</span>
+    <div className="flex h-7 shrink-0 items-center gap-2 border-t border-white/10 bg-proto px-4 text-xs text-proto-foreground/80">
+      <span className="text-proto-foreground/50">下一步</span>
       <span className="truncate">{hint(s)}</span>
     </div>
   )
