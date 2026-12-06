@@ -1,0 +1,169 @@
+# Market assessment: three research worklines in parallel (market, competitors,
+# regulation), then a report workline that turns them into a recommendation.
+# docs/project-templates.md explains every field.
+formatVersion: 1
+id: research-consulting
+name: Market assessment
+description: Researches a market, its competitors, and its rules in parallel, then delivers a sourced report, a data table, and a one-page recommendation for one business decision.
+version: 0.1.0
+author: OMA Projects
+license: MIT
+category: research-consulting
+
+# Deliverables follow the language the user writes the goal in.
+language: auto
+goalExample: >-
+  We are a 40-person residential HVAC installer in the Netherlands. Should we start selling and installing
+  air-to-water heat pumps in Germany in 2027? Compare the market, the main competitors, and the subsidies
+  and rules, and recommend go or no-go.
+
+# Every workline is told these caps; the report workline's files are larger.
+limits:
+  maxWords: 1500
+  maxMinutes: 15
+
+inputs:
+  - id: scope
+    label: Market and geography to study, if the goal does not already say
+    required: false
+    example: Air-to-water heat pumps for existing single-family homes in Germany, France, and Italy
+  - id: client
+    label: Who is deciding, what they sell today, and what they care about (budget, timing, risk appetite)
+    required: false
+    example: A 40-person installer in the Netherlands, EUR 9 million revenue, can invest up to EUR 1.5 million
+  - id: competitors
+    label: Competitors that must be covered
+    required: false
+    example: Viessmann, Vaillant, Daikin, NIBE, Thermondo
+  - id: materials
+    label: Your own material to use (internal figures, earlier studies, interview notes)
+    kind: files
+    required: false
+
+worklines:
+  - id: market
+    name: Market size and growth
+    brief: >-
+      Size the market behind the decision in the goal. Scope the person gave: {{inputs.scope}}.
+      Define the market first, then give its current size with two independent published figures and a
+      bottom-up cross-check, its historical growth and a forecast with the forecaster named, the three
+      largest geographies or segments with a figure each, and the main drivers and headwinds. Close with
+      what the numbers mean for the decision. Follow the market-sizing skill for method and structure and
+      the research-evidence skill for the data table, citations, and sources. Write market.md and
+      market-data.csv (ids M1, M2, ...).
+    skills: [research-evidence, market-sizing]
+    outputs: [market.md, market-data.csv]
+
+  - id: competitors
+    name: Competitors
+    brief: >-
+      Map the competitors the decision in the goal would face. Cover five to eight of the most relevant
+      ones. Competitors the person requires: {{inputs.competitors}}. For each, give what it sells,
+      to whom, its price point or pricing model with a source (or that it publishes no prices), a scale
+      signal (revenue, units, share, or installer network), and its strengths and weaknesses. Compare them all in one table on the same
+      dimensions, then say where the openings are: needs or price bands nobody serves well, and how a
+      new entrant could win. Use the competitive-brief skill for the analysis (do not ask the user to
+      scope it; the brief is the scope) and the research-evidence skill for the data table, citations,
+      and sources. Write competitors.md and competitors-data.csv (ids C1, C2, ...).
+    skills: [research-evidence, competitive-brief]
+    outputs: [competitors.md, competitors-data.csv]
+
+  - id: regulation
+    name: Regulation and policy
+    brief: >-
+      Find the rules, standards, and public money that shape the decision in the goal, in the markets it
+      concerns. Scope the person gave: {{inputs.scope}}. Cover what must be met to sell, what moves demand, the
+      subsidies and incentives with amounts, eligibility, and end dates, and the changes coming in the
+      next three years. Give every item its status and date and name the law or programme. Close with
+      what it means for the decision: barriers, tailwinds, and dates to watch. Follow the regulation-scan
+      skill for scope and structure and the research-evidence skill for the data table, citations, and
+      sources. Write regulation.md and regulation-data.csv (ids R1, R2, ...).
+    skills: [research-evidence, regulation-scan]
+    outputs: [regulation.md, regulation-data.csv]
+
+  - id: report
+    name: Report and recommendation
+    dependsOn: [market, competitors, regulation]
+    brief: >-
+      Turn the three research worklines into a recommendation for the decision in the goal. The
+      decision-maker, as the person described them: {{inputs.client}}. Do no new research. Merge the upstream data tables into
+      data.csv (copy rows unchanged; new calculations get D ids), check the figures against each other
+      with the validate-data skill, and write report.md (answer first, options compared, a risk register
+      built with the risk-assessment skill, next steps) and one-pager.md (recommendation, reasons with
+      figures, conditions and risks, next steps; under 450 words). Recommend go, no-go, or go if named
+      conditions hold. Follow the decision-report skill for structure and the research-evidence skill for
+      citations.
+    skills: [research-evidence, decision-report, validate-data, risk-assessment]
+    outputs: [report.md, one-pager.md, data.csv]
+    limits:
+      maxWords: 2500
+      maxMinutes: 15
+
+deliverables:
+  - { workline: report, path: one-pager.md, title: One-page recommendation }
+  - { workline: report, path: report.md, title: Report }
+  - { workline: report, path: data.csv, title: Data table }
+  - { workline: market, path: market.md, title: Market research, required: false }
+  - { workline: competitors, path: competitors.md, title: Competitor research, required: false }
+  - { workline: regulation, path: regulation.md, title: Regulation research, required: false }
+
+# Script checks run first, then a reviewer agent judges the rubric, then a
+# person checks the manual items. The scripts are described in README.md.
+acceptance:
+  worklines:
+    market:
+      script:
+        - { file: market.md, minHeadings: 6, minLinks: 3 }
+        - run: checks/market.mjs
+        - run: checks/links.mjs
+      rubric:
+        - market.md opens with a definition of the market that names the product, the customer, the geography, the measure (revenue or units), and the year.
+        - It gives the current size as a figure with its unit, year, and data table id, and states the range between at least two independent sources or a bottom-up estimate, explaining any gap above 20 percent.
+        - It gives a growth forecast that names the forecaster, the horizon, and the rate.
+        - It names the three largest geographies or segments, each with a figure.
+        - Its closing section says what the numbers mean for the decision in the goal, not only what they are.
+    competitors:
+      script:
+        - { file: competitors.md, minHeadings: 3, minLinks: 5, requireTable: true }
+        - run: checks/competitors.mjs
+        - run: checks/links.mjs
+      rubric:
+        - It covers at least five named competitors relevant to the decision in the goal, including every competitor the project inputs required.
+        - For each competitor it states the offer, the target customer, and a price point or pricing model backed by a data table id or a linked source, or says plainly that the competitor publishes no prices (for example quote-only local installers).
+        - It contains one comparison table that covers every competitor on the same dimensions.
+        - It names at least two openings (an unserved need, price band, or channel) and says how a new entrant could use them.
+    regulation:
+      script:
+        - { file: regulation.md, minHeadings: 3, minLinks: 3, requireTable: true }
+        - run: checks/regulation.mjs
+        - run: checks/links.mjs
+      rubric:
+        - Every rule, standard, and incentive names its legal instrument or official programme and has a status (in force, adopted with a start date, or proposed).
+        - Incentives give an amount or rate and who is eligible.
+        - Rules and incentives are sourced from official pages; any secondary source is marked as such.
+        - It ends with what the rules mean for the decision, including dates to watch and the items a local adviser should confirm.
+    report:
+      script:
+        - { file: report.md, minHeadings: 8, requireTable: true }
+        - { file: one-pager.md, minHeadings: 1 }
+        - run: checks/report.mjs
+      rubric:
+        - The first sentence of report.md's executive summary states a recommendation for the decision in the goal - go, no-go, or go with named conditions.
+        - The recommendation follows from the figures cited; no finding it rests on is missing a data table id.
+        - Conflicts between upstream figures are named and resolved, not silently averaged.
+        - The options table compares at least two ways to act on the decision.
+        - The risk register rates each risk for likelihood and impact and gives a mitigation and an early signal.
+        - Next steps are concrete - each names an action, a role, and the question it settles.
+        - one-pager.md alone gives the recommendation, three to five reasons with figures, the main conditions or risks, and the next steps, and its recommendation matches report.md.
+  project:
+    requireAllDeliverables: true
+    manual:
+      - Pick three rows of data.csv that the recommendation depends on, open their links, and confirm each page shows the figure for the stated period.
+      - Check that the recommendation fits what the decision-maker cares about (budget, timing, risk appetite), which the research may not have known.
+
+coordinator:
+  notes: >-
+    The template fixes the deliverables, file names, and checks. When you write a brief, keep every requirement
+    of the template's brief, including the file names, the data table id letter, and the skills to follow, and add
+    what this goal needs: the product, the customer, the geography, the time frame, and any competitors or
+    materials the person named. When you report, lead with the recommendation in one-pager.md and link it.

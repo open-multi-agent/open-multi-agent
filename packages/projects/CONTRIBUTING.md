@@ -49,6 +49,7 @@ desktop/                     desktop app (Electron): its own package and lockfil
 tests/                       unit tests
 scripts/smoke.mjs            smoke test for the built service
 scripts/live-workline.ts     live checks of the drivers against a signed-in agent (never in CI)
+scripts/live-template.ts     runs a template end to end on signed-in agents, with acceptance (never in CI)
 ```
 
 ## Service and UI
@@ -297,6 +298,8 @@ Both tables have one section per screen, in the same order. Name a key `<section
 
 A template is a folder with a `template.yaml` that fixes a project's worklines, deliverables, and acceptance rules; loading one gives an OMA `PlanArtifact`. The format, where templates are found, and the loader API are in [Project templates](../../docs/project-templates.md). Start a new template by copying [`sample-template/`](sample-template/), and change the format and that page together.
 
+`npm run live:template -w @open-multi-agent/projects -- --goal "..."` runs a template end to end on signed-in agents: the coordinator writes the briefs, OMA runs the plan with each workline on `worklineBackend`, and each workline is accepted as it finishes (the template's script checks, then its rubric through `Coordinator.review`) and redone once with the reasons if it fails. `--template` picks the template folder (default the bundled `templates/research-consulting/`), `--agent` the workline agent, `--coordinator` the coordinator and reviewer, and `--input id=value` the template inputs. It writes the project to a temporary folder and a record of timings and acceptance results to `.oma/live-template.json` there. It uses the agents' quota and is not part of `npm test`.
+
 ## Code from Open Design
 
 [Open Design](https://github.com/nexu-io/open-design) is licensed under Apache-2.0, which allows its code in this MIT package on these conditions:
@@ -314,4 +317,4 @@ OMA Projects is released under the [MIT License](LICENSE).
 
 By contributing to the OMA Projects workbench code, meaning anything in this package outside project templates and outside `src/third_party/`, you agree that Shenzhen YuanASI Technology Co., Ltd., which maintains OMA, may in the future distribute the workbench, including your contribution, under license terms other than MIT. Versions already released under MIT stay available under MIT.
 
-This does not cover project templates, wherever they live in this repository: contributions to a template stay under MIT only. Code under `src/third_party/` keeps its upstream license.
+This does not cover project templates, wherever they live in this repository: contributions to a template stay under MIT only. A skill a template copies unchanged from elsewhere keeps its own license, with the license file in the skill's folder. Code under `src/third_party/` keeps its upstream license.
