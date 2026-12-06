@@ -1,0 +1,248 @@
+/*
+VOICE   A shipped Mac tool: quiet, restrained, legible. Words only where the user has to decide something.
+IDEA    One coordinator conversation beside a live status panel; the deliverables package is the payoff.
+PICTURE The app window itself, full bleed.
+COLOUR  Greys and ink #0A0908. Colour only means state: amber = waiting on you, emerald = done/delivered, red = failed.
+TYPE    System UI (PingFang SC on macOS). Six sizes: 11/12/13/15/17/22; 13 is the interface base, 15 is for reading.
+*/
+@import 'tailwindcss';
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+:root {
+  color-scheme: light;
+  --radius: 0.625rem;
+  --background: #ffffff;
+  --foreground: #1c1b19;
+  --card: #ffffff;
+  --card-foreground: #1c1b19;
+  --popover: #ffffff;
+  --popover-foreground: #1c1b19;
+  --primary: #0a0908;
+  --primary-foreground: #ffffff;
+  --secondary: #f2f1ef;
+  --secondary-foreground: #1c1b19;
+  --muted: #f2f1ef;
+  --muted-foreground: #6b6964;
+  --subtle: #9c9a95;
+  --accent: #f0efed;
+  --accent-foreground: #1c1b19;
+  --selected: #e7e6e3;
+  --destructive: #dc2626;
+  --border: #ebeae7;
+  --input: #d9d8d4;
+  --ring: rgba(10, 9, 8, 0.22);
+  --sidebar: #f5f4f2;
+  --brand: #059669;
+  --brand-foreground: #ffffff;
+  --brand-ink: #047857;
+  --warn: #d97706;
+  --warn-ink: #b45309;
+  --bubble: #f2f1ef;
+  --float-shadow: 0 0 0 0.5px rgba(0, 0, 0, 0.08), 0 4px 16px rgba(0, 0, 0, 0.1);
+  --dialog-shadow: 0 0 0 0.5px rgba(0, 0, 0, 0.1), 0 16px 48px rgba(0, 0, 0, 0.18);
+}
+
+.dark {
+  color-scheme: dark;
+  --background: #161514;
+  --foreground: #edecea;
+  --card: #1f1e1c;
+  --card-foreground: #edecea;
+  --popover: #252422;
+  --popover-foreground: #edecea;
+  --primary: #edecea;
+  --primary-foreground: #0a0908;
+  --secondary: #262523;
+  --secondary-foreground: #edecea;
+  --muted: #262523;
+  --muted-foreground: #a3a19c;
+  --subtle: #6e6c67;
+  --accent: #242321;
+  --accent-foreground: #edecea;
+  --selected: #2d2c2a;
+  --destructive: #f87171;
+  --border: #33312e;
+  --input: #3a3936;
+  --ring: rgba(255, 255, 255, 0.25);
+  --sidebar: #1d1c1b;
+  --brand: #10b981;
+  --brand-foreground: #04140d;
+  --brand-ink: #34d399;
+  --warn: #f59e0b;
+  --warn-ink: #fbbf24;
+  --bubble: #262523;
+  --float-shadow: 0 0 0 0.5px rgba(255, 255, 255, 0.08), 0 4px 16px rgba(0, 0, 0, 0.4);
+  --dialog-shadow: 0 0 0 0.5px rgba(255, 255, 255, 0.1), 0 16px 48px rgba(0, 0, 0, 0.5);
+}
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-subtle: var(--subtle);
+  --color-selected: var(--selected);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --color-sidebar: var(--sidebar);
+  --color-brand: var(--brand);
+  --color-brand-foreground: var(--brand-foreground);
+  --color-brand-ink: var(--brand-ink);
+  --color-warn: var(--warn);
+  --color-warn-ink: var(--warn-ink);
+  --color-bubble: var(--bubble);
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 4px);
+  --font-sans: -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei UI', 'Noto Sans SC', 'Segoe UI', sans-serif;
+  --shadow-float: var(--float-shadow);
+  --shadow-dialog: var(--dialog-shadow);
+  --font-mono: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
+}
+
+@layer base {
+  * {
+    @apply border-border;
+  }
+  html,
+  body,
+  #root {
+    height: 100%;
+  }
+  body {
+    margin: 0;
+    background: var(--background);
+    color: var(--foreground);
+    font-family: var(--font-sans);
+    font-size: 13px;
+    line-height: 1.45;
+    -webkit-font-smoothing: antialiased;
+  }
+  button {
+    cursor: pointer;
+  }
+  /* Focus rings only for keyboard users; never the browser's default blue outline. */
+  :focus:not(:focus-visible) {
+    outline: none;
+  }
+  :focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 1px;
+  }
+  /* Lucide's default stroke (2) reads heavier than SF Symbols. */
+  svg.lucide {
+    stroke-width: 1.5;
+  }
+}
+
+/* Scrollbars that look native rather than like a web page. */
+.thin-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: var(--input) transparent;
+}
+
+@keyframes fade-up {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+.fade-up {
+  animation: fade-up 0.28s ease-out both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .fade-up,
+  .animate-spin {
+    animation: none !important;
+  }
+}
+
+/* Rendered Markdown in the deliverable preview. */
+.prose-doc h1 {
+  font-size: 24px;
+  font-weight: 600;
+  line-height: 32px;
+  margin: 0 0 16px;
+}
+.prose-doc h2 {
+  font-size: 17px;
+  font-weight: 600;
+  line-height: 24px;
+  margin: 32px 0 8px;
+}
+.prose-doc p,
+.prose-doc li {
+  font-size: 15px;
+  line-height: 26px;
+}
+.prose-doc p {
+  margin: 0 0 12px;
+}
+.prose-doc ul {
+  margin: 0 0 12px;
+  padding-left: 20px;
+  list-style: disc;
+}
+.prose-doc blockquote {
+  margin: 0 0 12px;
+  padding: 0 0 0 12px;
+  border-left: 2px solid var(--border);
+  color: var(--muted-foreground);
+}
+.prose-doc table {
+  border-collapse: collapse;
+  margin: 4px 0 16px;
+  font-size: 13px;
+}
+.prose-doc th,
+.prose-doc td {
+  border-bottom: 1px solid var(--border);
+  padding: 6px 12px 6px 0;
+  text-align: left;
+}
+.prose-doc th {
+  font-weight: 600;
+  color: var(--muted-foreground);
+}
+.prose-doc .num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+@keyframes flash-border {
+  0%,
+  100% {
+    border-color: color-mix(in srgb, var(--warn) 40%, transparent);
+  }
+  40% {
+    border-color: var(--warn);
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--warn) 18%, transparent);
+  }
+}
+.flash-border {
+  animation: flash-border 0.6s ease-out 1;
+}
+@media (prefers-reduced-motion: reduce) {
+  .flash-border {
+    animation: none;
+  }
+}

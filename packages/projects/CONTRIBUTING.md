@@ -37,7 +37,11 @@ src/templates/               project template format: loader, validation, plan, 
 src/third_party/open-design/ code ported from Open Design, under Apache-2.0
 templates/                   project templates that ship with OMA Projects
 sample-template/             the smallest complete template, to copy when writing one
-web/                         web UI (React); Vite builds it into dist/web
+web/                         web UI (React, Tailwind CSS 4, Radix); Vite builds it into dist/web
+web/src/app/                 app shell: router, sidebar, layouts, toasts, shared state
+web/src/pages/<screen>/      one folder per screen, with a routes.ts
+web/src/settings/            the app settings window
+web/src/components/ui/       base components (button, dialog, select, ...)
 web/src/i18n/                UI string tables: en.ts and zh-CN.ts
 tests/                       unit tests
 scripts/smoke.mjs            smoke test for the built service
@@ -151,9 +155,45 @@ To run a workline as a task in an OMA task graph, give the agent `backend: workl
 
 Unit tests replay recorded output through the translators and run the drivers against stand-ins in `tests/fixtures/drivers/` (POSIX only); their README says where each fixture comes from. `npm run live:workline -w @open-multi-agent/projects -- --agent codex` checks the drivers against the real agent and can record a new fixture with `--record`.
 
+## Web UI
+
+Import web modules through the `@/` alias, which points at `web/src/`.
+
+**Design rules** live at the top of `web/src/index.css`: six type sizes (11, 12, 13, 15, 17, 22 px; 13 is the base), greys plus ink, and colour only for state (amber `warn` waits on the user, emerald `brand` is done, red `destructive` failed). Shadows (`shadow-float`, `shadow-dialog`) are only for things that float: menus, popovers, dialogs, toasts. Use the theme tokens (`bg-sidebar`, `text-muted-foreground`, `text-subtle`, `bg-selected`, ...) rather than raw colours, so dark mode keeps working.
+
+**Components.** Build from these before writing new ones:
+
+| Import | What |
+|---|---|
+| `@/components/ui/button` | `Button` with variants `default`, `outline`, `ghost`, `secondary`, `destructive`, `link` and sizes `default`, `sm`, `xs`, `lg`, `icon` |
+| `@/components/ui/dialog` | `Dialog`, `DialogContent`, `DialogTitle`, ... (Radix) |
+| `@/components/ui/dropdown-menu` | `DropdownMenu`, `DropdownMenuContent`, `DropdownMenuItem`, ... (Radix) |
+| `@/components/ui/select` | `Select`, `SelectTrigger`, `SelectContent`, `SelectItem` (Radix) |
+| `@/components/ui/tooltip` | `Tooltip`, `TooltipTrigger`, `TooltipContent`; the provider is already mounted |
+| `@/components/ui/input` | `Input` |
+| `@/components/common` | `Logo`, `StatusIcon` (the four status visuals), `ProgressRing`, `FailedIcon` |
+| `@/components/settings-window` | `SettingsWindow`, `SettingsGroup`, `SettingsRow`: the settings dialog layout |
+| `@/app/toast` | `useToast()`: one-line receipts at the bottom of the window |
+| `@/app/shell` | `useShell()`: the project list (`projects`, `refreshProjects`), the app settings window, and the sidebar's "New project" requests |
+| `@/api/http` | `getJson`, `sendJson`, `ApiError` for calls to the service; put each area's calls in its own file under `web/src/api/` |
+| `@/lib/utils` | `cn()` to merge class names |
+
+**Screens.** Each screen lives in its own folder under `web/src/pages/` with a `routes.ts`:
+
+```ts
+import type { PageRoute } from '@/app/routes'
+import { Templates } from './Templates'
+
+export const routes: readonly PageRoute[] = [{ path: '/templates', component: Templates }]
+```
+
+The app finds every `pages/*/routes.ts` on its own, so adding a screen edits no shared file. Paths are [wouter](https://github.com/molefrog/wouter) patterns: read parameters with `useParams()` and move with `useLocation()` or `<Link>`. A screen sits beside the sidebar unless its route sets `layout: 'bare'`, which gives it the whole window. Two screens claiming the same path, even with different parameter names, is an error; a fixed path such as `/projects/new` wins over `/projects/:id`; an unknown path goes to `/`. A sidebar entry stays disabled until a screen claims its path.
+
 ## UI text
 
 The UI is in Chinese and English. Every string it shows comes from the tables in `web/src/i18n/`; components look strings up with `t('key')` and never write text inline. Add each new key to `en.ts` and `zh-CN.ts` together: the compiler rejects a table that is missing a key, and `tests/i18n.test.ts` fails on text written inline in a component.
+
+Both tables have one section per screen, in the same order. Name a key `<section>.<name>`, such as `home.composerPlaceholder` or `templates.useTemplate`, and add it only inside its screen's section, so work on different screens never edits the same lines. Words every screen shares go in the app shell section (`app.`, `language.`, `common.`, `nav.`, `status.`).
 
 ## Project templates
 
