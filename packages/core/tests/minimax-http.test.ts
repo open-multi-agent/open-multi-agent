@@ -8,6 +8,8 @@ import type { AgentConfig, ContentBlock, LLMChatOptions, LLMMessage, Orchestrato
 import { tsxCli } from './helpers/tsx-cli.js'
 
 const flash = 'MiniMax-M3.1-Flash'
+const m4 = 'MiniMax-M4'
+const adaptiveCases = [[m4, false], [m4, true], [flash, false], [flash, true]] as const
 const messages: LLMMessage[] = [{ role: 'user', content: [{ type: 'text', text: 'Hello' }] }]
 const requests: { url: string; body: Record<string, any> }[] = []
 let toolResponse = false
@@ -76,6 +78,7 @@ describe('MiniMax serialized HTTP requests', () => {
     const generated = JSON.parse(execFileSync(process.execPath, [tsxCli, cli, 'provider', 'template', 'minimax'], {
       encoding: 'utf8',
     })) as { agent: AgentConfig; orchestrator: OrchestratorConfig }
+    expect(generated).toHaveProperty('notes', expect.stringContaining(m4))
     expect(generated.agent.model).toBe(flash)
     expect(generated.orchestrator.defaultModel).toBe(flash)
     const oma = new OpenMultiAgent({ ...generated.orchestrator, defaultApiKey: 'fixture-key' })
@@ -88,7 +91,7 @@ describe('MiniMax serialized HTTP requests', () => {
     for (const field of ['thinking', 'reasoning_effort', 'reasoning_split', 'service_tier']) {
       expect(requests[0].body).not.toHaveProperty(field)
     }
-    for (const model of ['MiniMax-M3', 'MiniMax-M2.7', 'saved-custom-model']) {
+    for (const model of [m4, 'MiniMax-M3', 'MiniMax-M2.7', 'saved-custom-model']) {
       const saved = await oma.runAgent({ ...agent, model }, 'Hello')
       expect(saved.success).toBe(true)
       expect(requests.at(-1)!.body.model).toBe(model)
@@ -98,7 +101,7 @@ describe('MiniMax serialized HTTP requests', () => {
   it.each([false, true])('preserves regional, custom, and explicit model selection (stream=%s)', async (stream) => {
     for (const baseURL of ['https://api.minimax.io/v1', 'https://api.minimaxi.com/v1', 'https://proxy.example/v1']) {
       vi.stubEnv('MINIMAX_BASE_URL', baseURL)
-      for (const model of [flash, 'MiniMax-M3', 'MiniMax-M2.7', 'saved-custom-model']) {
+      for (const model of [m4, flash, 'MiniMax-M3', 'MiniMax-M2.7', 'saved-custom-model']) {
         const request = await send({ model }, stream)
         expect(request.url).toBe(`${baseURL}/chat/completions`)
         expect(request.body.model).toBe(model)
@@ -109,42 +112,45 @@ describe('MiniMax serialized HTTP requests', () => {
     expect(request.url).toBe('https://explicit.example/v1/chat/completions')
   })
 
-  it.each([false, true])('serializes supported thinking and effort without changing explicit overrides (stream=%s)', async (stream) => {
+  it.each(adaptiveCases)('serializes adaptive thinking and effort for %s (stream=%s)', async (model, stream) => {
     for (const effort of ['low', 'medium', 'high', 'max'] as const) {
-      const { body } = await send({ model: flash, thinking: { enabled: true, effort } }, stream)
+      const { body } = await send({ model, thinking: { enabled: true, effort } }, stream)
       expect(body.thinking).toEqual({ type: 'adaptive' })
       expect(body.reasoning_effort).toBe(effort)
     }
     const override = await send({
-      model: flash, thinking: { enabled: false, effort: 'low' },
+      model, thinking: { enabled: false, effort: 'low' },
       extraBody: { thinking: { type: 'adaptive' }, reasoning_effort: 'xhigh' },
     }, stream)
     expect(override.body.thinking).toEqual({ type: 'adaptive' })
     expect(override.body.reasoning_effort).toBe('xhigh')
+    const before = requests.length
+    const error = await send({ model, thinking: { enabled: false } }, stream).catch(error => error)
+    expect(error).toBeInstanceOf(Error)
+    expect(error.message).toContain(`${model} requires adaptive thinking`)
+    expect(isRetryableError(error)).toBe(false)
+    expect(requests).toHaveLength(before)
+  })
+
+  it.each([false, true])('preserves M3 thinking behavior (stream=%s)', async stream => {
     for (const enabled of [false, true]) {
       const { body } = await send({ model: 'MiniMax-M3', thinking: { enabled, effort: 'max' } }, stream)
       expect(body.thinking).toEqual({ type: enabled ? 'adaptive' : 'disabled' })
       expect(body).not.toHaveProperty('reasoning_effort')
     }
-    const before = requests.length
-    const error = await send({ model: flash, thinking: { enabled: false } }, stream).catch(error => error)
-    expect(error).toBeInstanceOf(Error)
-    expect(error.message).toContain('requires adaptive thinking')
-    expect(isRetryableError(error)).toBe(false)
-    expect(requests).toHaveLength(before)
   })
 
-  it.each([false, true])('preserves Flash reasoning, tools, images and videos across a real SDK round trip (stream=%s)', async (stream) => {
+  it.each(adaptiveCases)('preserves %s reasoning, tools, images and videos across a real SDK round trip (stream=%s)', async (model, stream) => {
     const adapter = await createAdapter('minimax', 'fixture-key')
     toolResponse = true
     let content: ContentBlock[] = []
     if (stream) {
-      for await (const event of adapter.stream(messages, { model: flash })) {
+      for await (const event of adapter.stream(messages, { model })) {
         if (event.type === 'done') content = event.data.content
         if (event.type === 'error') throw event.data
       }
     } else {
-      content = (await adapter.chat(messages, { model: flash })).content
+      content = (await adapter.chat(messages, { model })).content
     }
     toolResponse = false
     await adapter.chat([
@@ -155,7 +161,7 @@ describe('MiniMax serialized HTTP requests', () => {
         { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'YWJj' } },
         { type: 'video', source: { type: 'url', media_type: 'video/mp4', url: 'https://example.com/video.mp4' } },
       ] },
-    ], { model: flash })
+    ], { model })
     const wire = requests[1].body.messages
     expect(wire[1].reasoning_content).toBe('Preserve this reasoning.')
     expect(wire[1].tool_calls[0].id).toBe('call_fixture')
