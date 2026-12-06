@@ -30,7 +30,7 @@ node packages/core/dist/cli/oma.js help  # After build; `oma` when installed fro
 
 ## Running Tests
 
-Unit tests live in each workspace's `tests/` directory: currently `packages/core/tests/`, `packages/create-oma-app/tests/`, `packages/otel/tests/`, and `packages/release-bot/tests/`. They run without API keys or network access — provider SDKs and external processes are mocked where needed.
+Unit tests live in each workspace's `tests/` directory: currently `packages/core/tests/`, `packages/create-oma-app/tests/`, `packages/otel/tests/`, `packages/projects/tests/`, and `packages/release-bot/tests/`. They run without API keys or network access — provider SDKs and external processes are mocked where needed.
 
 ```bash
 npm test
@@ -92,6 +92,7 @@ See the [README](../packages/core/README.md#architecture) for an architecture di
 - **Evaluation**: `packages/core/src/eval/`. EvalSets, scorers, gates, reports, and stores (see [docs/evaluation.md](../docs/evaluation.md)).
 - **OpenTelemetry adapter**: `packages/otel/src/`. Optional OTel mapping and export integration kept outside core.
 - **App scaffolder**: `packages/create-oma-app/src/` and `packages/create-oma-app/templates/`. CLI and starter templates.
+- **OMA Projects**: `packages/projects/`. Pre-release local workbench (service and web UI). It has its own [contributing guide](../packages/projects/CONTRIBUTING.md), including the license terms that apply to contributions there.
 
 ## Where to Contribute
 
