@@ -12,7 +12,7 @@ npm run start -w @open-multi-agent/projects   # serves http://127.0.0.1:7420
 npm run dev -w @open-multi-agent/projects     # same service, web UI from source through Vite
 ```
 
-Projects go in `~/OMA Projects` by default. While developing, point the service at a scratch folder with `--dir` (or `OMA_PROJECTS_DIR`), for example `npm run dev -w @open-multi-agent/projects -- --dir /tmp/oma-projects`. `--port` (or `OMA_PROJECTS_PORT`) changes the port; `0` picks a free one.
+Projects go in `~/OMA Projects` by default. While developing, point the service at a scratch folder with `--dir` (or `OMA_PROJECTS_DIR`), for example `npm run dev -w @open-multi-agent/projects -- --dir /tmp/oma-projects`. `--port` (or `OMA_PROJECTS_PORT`) changes the port; `0` picks a free one. App settings live in a separate per-user folder (see [Agents](#agents)); `OMA_PROJECTS_CONFIG_DIR` moves it, for example to keep a development run from changing your real default agent.
 
 ## Checks
 
@@ -28,6 +28,8 @@ CI runs the tests, the build, and the smoke test on Ubuntu, macOS, and Windows.
 
 ```
 src/                         local service (Node): HTTP API, project folders, CLI
+src/agents/                  agent detection, login checks, connection tests, default agent
+src/settings.ts              app settings file
 src/third_party/open-design/ code ported from Open Design, under Apache-2.0
 web/                         web UI (React); Vite builds it into dist/web
 web/src/i18n/                UI string tables: en.ts and zh-CN.ts
@@ -51,8 +53,34 @@ The service runs agents that act on this computer, so it is reachable only from 
 | `GET` | `/api/projects` | `{ root, projects, unreadable }`, newest project first; `unreadable` names folders whose `project.json` cannot be read |
 | `POST` | `/api/projects` | Creates a project from `{ name, goal?, instructions? }` and answers `201` with the project as read back from disk |
 | `GET` | `/api/projects/:id` | One project as read back from disk, or `404` |
+| `GET` | `/api/agents` | `AgentsOverview`: `{ agents, defaultAgent, preferredAgent, scannedAt }`. Detects on first call, then answers from the last scan |
+| `POST` | `/api/agents/rescan` | Body `{}`. Detects every agent again and answers `AgentsOverview`; the UI calls it when the app returns to the foreground |
+| `PUT` | `/api/agents/default` | Body `{ "agent": "claude" \| "codex" \| "dsh" \| null }`; `null` returns to automatic. Answers `AgentsOverview`, `400` for anything else |
+| `POST` | `/api/agents/:id/test` | Body `{}`. Asks the agent to reply "ok" and answers `ConnectionTestResponse`: `{ result, agent }`. Takes up to 180 s; `404` for an unknown id |
 
 Errors are `{ "error": { "code", "message" } }`.
+
+## Agents
+
+`src/agents/` finds the coding agents on this computer and says whether each can run a workline. The rest of the service never searches for executables itself.
+
+| Agent | id | Override | Version | Login check | Sign in with |
+|---|---|---|---|---|---|
+| Claude Code | `claude` | `CLAUDE_BIN` | `claude --version` | `claude auth status` | `claude auth login` |
+| Codex | `codex` | `CODEX_BIN` | `codex --version` | `codex login status` | `codex login` |
+| DeepSeek Harness | `dsh` | `DSH_BIN` | `dsh --version` | none; the connection test finds out | `dsh web`, then add the key on its Models page |
+
+The catalog is `src/agents/catalog.ts`; install pages are there too.
+
+- **Finding executables.** The user never types a path. The search tries the override variable, then PATH, then the well-known toolchain folders (Homebrew, `~/.local/bin`, nvm, fnm, volta, mise, npm prefixes; on Windows `%APPDATA%\npm`, scoop, fnm). An app started from Finder or the Start menu gets a short PATH, so the toolchain folders matter. On Windows only PATHEXT extensions count, and `.cmd` shims start through `cmd.exe`.
+- **Starting one.** Use `agentEnv(executable)` for the environment and `agentInvocation(executable, args)` for the command. `agentEnv` removes a host Claude Code session's variables when the service runs inside one (the user's own `CLAUDE_CODE_USE_BEDROCK` and similar stay) and puts the executable's folder first on PATH, because an npm-installed CLI starts with `#!/usr/bin/env node` and `node` sits next to it.
+- **Login.** An API key in the environment counts as signed in: `ANTHROPIC_API_KEY` or `ANTHROPIC_AUTH_TOKEN` (or Bedrock or Vertex enabled) for Claude Code, `CODEX_API_KEY` or `OPENAI_API_KEY` for Codex, `DEEPSEEK_API_KEY` for DeepSeek Harness. Otherwise the login check decides. DeepSeek Harness has no login check and stays `unknown` until a connection test runs.
+- **Connection test.** Sends "Reply with only: ok" from a temporary folder: `claude -p --output-format json`, `codex exec --json --sandbox read-only`, or one ACP session with `dsh --profile acp`. Permission requests are rejected. A passing result is kept until the executable, version, or login state changes; a failed one only until the next rescan, since the person may have signed in meanwhile. A passing test outranks a login check that says signed out, because `claude auth status` knows only Claude.ai credentials.
+- **States.** `ready`, `not_installed`, `not_runnable`, `signed_out`, `connection_failed`. Each status has `next`: `install` with a URL, `sign_in` with a command, `test_connection`, `retry`, or `null`. The UI words these; the service sends no UI text. `detail` is redacted raw output for a details view.
+- **Default agent.** The preferred agent while it is `ready`, else the first `ready` one in the order Claude Code, Codex, DeepSeek Harness, else `null`.
+- **For other modules.** The service owns one `AgentRegistry` at `RunningServer.agents`. `agents.requireExecutable(id)` returns the executable or throws `AgentUnavailableError` with the status; `agents.resolve(id)` returns the status; `agents.defaultAgent()` returns the id. Types are exported from `src/index.ts`.
+
+App settings are `settings.json` in `~/Library/Application Support/OMA Projects` on macOS, `%APPDATA%\OMA Projects` on Windows, and `$XDG_CONFIG_HOME/oma-projects` (default `~/.config/oma-projects`) elsewhere; `OMA_PROJECTS_CONFIG_DIR` overrides the folder. It holds `schemaVersion` and `defaultAgent`. Writers keep fields they do not know, so other settings can share the file.
 
 ## Project folders
 

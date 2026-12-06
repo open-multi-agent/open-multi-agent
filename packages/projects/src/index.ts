@@ -19,3 +19,6 @@ export {
 export type { CreateProjectInput, ProjectFile, ProjectList, ProjectSnapshot, ProjectSummary } from './projects.js'
 export { DEFAULT_PORT, startServer } from './server.js'
 export type { RunningServer, StartServerOptions, WebMiddleware } from './server.js'
+export * from './agents/index.js'
+export { defaultConfigDir, SETTINGS_FILE, SETTINGS_SCHEMA_VERSION, SettingsStore } from './settings.js'
+export type { AppSettings } from './settings.js'
