@@ -1,0 +1,231 @@
+/*
+VOICE   A shipped desktop tool: quiet, dense, legible. No decoration that a real app would not carry.
+IDEA    The Claude Projects skeleton (coordinator chat + overview panel), with OMA's three differences made visible.
+PICTURE The app window itself, full bleed under a thin prototype bar.
+COLOUR  OMA brand: ink #0A0908, emerald #059669 for "running/delivered", amber for "waiting on you". Neutral greys.
+TYPE    System UI fonts (PingFang SC on macOS), as a native app would use.
+*/
+@import 'tailwindcss';
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+:root {
+  color-scheme: light;
+  --radius: 0.625rem;
+  --background: #ffffff;
+  --foreground: #0a0908;
+  --card: #ffffff;
+  --card-foreground: #0a0908;
+  --popover: #ffffff;
+  --popover-foreground: #0a0908;
+  --primary: #0a0908;
+  --primary-foreground: #fafaf9;
+  --secondary: #f3f3f2;
+  --secondary-foreground: #1c1c1a;
+  --muted: #f3f3f2;
+  --muted-foreground: #6b6a66;
+  --accent: #efefed;
+  --accent-foreground: #1c1c1a;
+  --destructive: #dc2626;
+  --border: #e6e6e3;
+  --input: #dcdcd8;
+  --ring: #a3a29d;
+  --sidebar: #f7f7f6;
+  --brand: #059669;
+  --brand-foreground: #ffffff;
+  --brand-soft: #e6f5ee;
+  --brand-ink: #047857;
+  --warn: #d97706;
+  --warn-soft: #fdf3e2;
+  --warn-ink: #a35207;
+  --bubble: #f1f1ef;
+  --proto: #0a0908;
+  --proto-foreground: #e7e5e0;
+  --pin: #f59e0b;
+}
+
+.dark {
+  color-scheme: dark;
+  --background: #121211;
+  --foreground: #f4f4f2;
+  --card: #1a1a19;
+  --card-foreground: #f4f4f2;
+  --popover: #1e1e1c;
+  --popover-foreground: #f4f4f2;
+  --primary: #f4f4f2;
+  --primary-foreground: #121211;
+  --secondary: #252523;
+  --secondary-foreground: #ededeb;
+  --muted: #232321;
+  --muted-foreground: #a3a29c;
+  --accent: #2a2a28;
+  --accent-foreground: #f4f4f2;
+  --destructive: #f87171;
+  --border: #2c2c2a;
+  --input: #3a3a37;
+  --ring: #6b6a66;
+  --sidebar: #171716;
+  --brand: #10b981;
+  --brand-foreground: #04140d;
+  --brand-soft: rgba(16, 185, 129, 0.14);
+  --brand-ink: #34d399;
+  --warn: #f59e0b;
+  --warn-soft: rgba(245, 158, 11, 0.15);
+  --warn-ink: #fbbf24;
+  --bubble: #252523;
+  --proto: #000000;
+  --proto-foreground: #d6d4ce;
+}
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --color-sidebar: var(--sidebar);
+  --color-brand: var(--brand);
+  --color-brand-foreground: var(--brand-foreground);
+  --color-brand-soft: var(--brand-soft);
+  --color-brand-ink: var(--brand-ink);
+  --color-warn: var(--warn);
+  --color-warn-soft: var(--warn-soft);
+  --color-warn-ink: var(--warn-ink);
+  --color-bubble: var(--bubble);
+  --color-proto: var(--proto);
+  --color-proto-foreground: var(--proto-foreground);
+  --color-pin: var(--pin);
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 4px);
+  --font-sans: -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei UI', 'Noto Sans SC', 'Segoe UI', sans-serif;
+  --font-mono: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
+}
+
+@layer base {
+  * {
+    @apply border-border;
+  }
+  html,
+  body,
+  #root {
+    height: 100%;
+  }
+  body {
+    margin: 0;
+    background: var(--background);
+    color: var(--foreground);
+    font-family: var(--font-sans);
+    font-size: 14px;
+    line-height: 1.55;
+    -webkit-font-smoothing: antialiased;
+  }
+  button {
+    cursor: pointer;
+  }
+}
+
+/* Scrollbars that look native rather than like a web page. */
+.thin-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: var(--input) transparent;
+}
+
+@keyframes pulse-ring {
+  0% {
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--pin) 55%, transparent);
+  }
+  100% {
+    box-shadow: 0 0 0 7px transparent;
+  }
+}
+.pin-pulse {
+  animation: pulse-ring 1.8s ease-out infinite;
+}
+
+@keyframes fade-up {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+.fade-up {
+  animation: fade-up 0.28s ease-out both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pin-pulse,
+  .fade-up,
+  .animate-spin {
+    animation: none !important;
+  }
+}
+
+/* Rendered Markdown in the deliverable preview. */
+.prose-doc h1 {
+  font-size: 22px;
+  font-weight: 650;
+  line-height: 1.25;
+  margin: 0 0 12px;
+}
+.prose-doc h2 {
+  font-size: 16px;
+  font-weight: 650;
+  margin: 22px 0 8px;
+}
+.prose-doc p,
+.prose-doc li {
+  font-size: 14px;
+  line-height: 1.7;
+}
+.prose-doc p {
+  margin: 0 0 10px;
+}
+.prose-doc ul {
+  margin: 0 0 10px;
+  padding-left: 20px;
+  list-style: disc;
+}
+.prose-doc blockquote {
+  margin: 0 0 10px;
+  padding: 2px 0 2px 12px;
+  border-left: 3px solid var(--border);
+  color: var(--muted-foreground);
+}
+.prose-doc table {
+  border-collapse: collapse;
+  margin: 4px 0 12px;
+  font-size: 13px;
+}
+.prose-doc th,
+.prose-doc td {
+  border: 1px solid var(--border);
+  padding: 5px 10px;
+  text-align: left;
+}
+.prose-doc th {
+  background: var(--muted);
+  font-weight: 600;
+}
+.prose-doc .num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}

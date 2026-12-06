@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>OMA Projects 原型</title>
+    <script>
+      // The viewer may set data-theme on <html>; otherwise follow the system.
+      ;(function () {
+        var root = document.documentElement
+        var mq = window.matchMedia('(prefers-color-scheme: dark)')
+        function apply() {
+          var t = root.getAttribute('data-theme')
+          root.classList.toggle('dark', t === 'dark' || (t !== 'light' && mq.matches))
+        }
+        apply()
+        mq.addEventListener('change', apply)
+        new MutationObserver(apply).observe(root, { attributes: true, attributeFilter: ['data-theme'] })
+      })()
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>
