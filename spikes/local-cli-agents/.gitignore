@@ -1,0 +1,4 @@
+node_modules/
+results/
+# Dependencies are pinned exactly in package.json; a lockfile generated on one OS drops other platforms' optional packages.
+package-lock.json

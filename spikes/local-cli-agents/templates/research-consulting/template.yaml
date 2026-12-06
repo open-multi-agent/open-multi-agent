@@ -1,0 +1,79 @@
+# Spike copy of the "research & consulting" project template: three research
+# worklines in parallel, then a recommendation memo that depends on all three.
+# Structure (lines, dependencies, deliverables, acceptance) is fixed here; the
+# coordinator writes each line's goal-specific brief at run time.
+id: research-consulting
+name: Research and recommendation brief
+description: Market, competitors and regulation researched in parallel, then a go/no-go memo that cites them.
+version: 0.1.0
+license: MIT
+category: research-consulting
+
+inputs:
+  - id: goal
+    label: The decision the client faces, in one or two sentences
+
+worklines:
+  - id: market
+    name: Market size and growth
+    brief: >-
+      Size the market in the goal: current size in units and revenue, growth forecast with the source and year of each figure,
+      and the three largest country or segment markets.
+    deliverable: market.md
+  - id: competitors
+    name: Competitors
+    brief: >-
+      Identify the five most relevant competitors for the goal. For each: positioning, price band, strengths, weaknesses.
+      End with a comparison table.
+    deliverable: competitors.md
+  - id: regulation
+    name: Regulation and incentives
+    brief: >-
+      Summarise the regulations, standards and public incentives that matter for the goal in its three most important markets,
+      with amounts, eligibility and dates where they exist.
+    deliverable: regulation.md
+  - id: memo
+    name: Recommendation memo
+    dependsOn: [market, competitors, regulation]
+    brief: >-
+      Read the three upstream deliverables and write a go/no-go recommendation memo for the decision in the goal.
+      Every claim must point back to an upstream file. Include risks and the first three next steps.
+    deliverable: memo.md
+
+deliverables:
+  - { workline: market, path: market/market.md, format: markdown, required: true }
+  - { workline: competitors, path: competitors/competitors.md, format: markdown, required: true }
+  - { workline: regulation, path: regulation/regulation.md, format: markdown, required: true }
+  - { workline: memo, path: memo/memo.md, format: markdown, required: true }
+
+acceptance:
+  # Script checks run first; the rubric goes to a reviewer agent only if they pass.
+  worklines:
+    market:
+      script: { minWords: 300, minHeadings: 2, minLinks: 3 }
+      rubric:
+        - Gives a current market size with a unit or currency and a year.
+        - Gives a growth forecast and says where it comes from.
+        - Names the largest country or segment markets.
+    competitors:
+      script: { minWords: 300, minHeadings: 2, minLinks: 3, requireTable: true }
+      rubric:
+        - Covers at least five named competitors.
+        - States a price band or pricing approach for most of them.
+        - Ends with a comparison table.
+    regulation:
+      script: { minWords: 300, minHeadings: 2, minLinks: 3 }
+      rubric:
+        - Covers three named markets.
+        - Gives at least one concrete incentive amount or rate with eligibility.
+    memo:
+      script: { minWords: 350, minHeadings: 3, mustMention: [market.md, competitors.md, regulation.md] }
+      rubric:
+        - States a clear go or no-go recommendation in the first section.
+        - Supports the recommendation with figures taken from the upstream files.
+        - Lists risks and three concrete next steps.
+  project:
+    requireAllDeliverables: true
+
+coordinator:
+  notes: When reporting, lead with the recommendation and link the memo.

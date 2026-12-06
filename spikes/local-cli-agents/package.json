@@ -1,0 +1,15 @@
+{
+  "name": "oma-spike-local-cli-agents",
+  "private": true,
+  "type": "module",
+  "description": "Verification spikes: local CLI agents (Claude Code, Codex, DeepSeek Harness) as OMA coordinator and workers. Not a workspace, never published.",
+  "scripts": {
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "tsx --test src/*.test.mts"
+  },
+  "dependencies": {
+    "ai-sdk-provider-claude-code": "4.4.1",
+    "ai-sdk-provider-codex-cli": "2.4.0",
+    "yaml": "2.9.1"
+  }
+}
