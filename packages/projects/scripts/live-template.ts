@@ -86,6 +86,20 @@ const projectDir = values.dir
 const stateDir = join(projectDir, '.oma')
 mkdirSync(stateDir, { recursive: true })
 const t0 = Date.now()
+// Ctrl-C or SIGTERM stops the run: OMA kills each workline's process group, a
+// redo in progress is stopped, and coordinator calls in flight are cancelled.
+const stopRun = new AbortController()
+const redos = new Set<{ stop(): Promise<void> }>()
+for (const signal of ['SIGINT', 'SIGTERM'] as const) {
+  process.once(signal, () => {
+    console.log(`\n${signal}: stopping the run`)
+    stopRun.abort()
+    coordinatorRef?.restart()
+    for (const run of redos) void run.stop()
+    setTimeout(() => process.exit(130), 10_000).unref()
+  })
+}
+let coordinatorRef: { restart(): void } | undefined
 const seconds = (ms: number): string => `${(ms / 1000).toFixed(0)}s`
 const log = (line: string): void => console.log(`${seconds(Date.now() - t0).padStart(6)}  ${line}`)
 
@@ -149,6 +163,7 @@ const coordinator = createCoordinator(
   { cwd: join(stateDir, 'coordinator') },
 )
 mkdirSync(join(stateDir, 'coordinator'), { recursive: true })
+coordinatorRef = coordinator
 
 async function accept(workline: TemplateWorkline, brief: string): Promise<{ pass: boolean; results: CheckResult[]; ms: number }> {
   const started = Date.now()
@@ -195,6 +210,7 @@ const plan: PlanArtifact = await coordinator.planProject({
   inputs,
   projectDir,
   ...(inputs.materials && Array.isArray(inputs.materials) ? { materials: inputs.materials } : {}),
+  signal: stopRun.signal,
 })
 const planMs = Date.now() - planStarted
 await savePlanAndBriefs(projectDir, plan)
@@ -226,6 +242,7 @@ async function redo(workline: TemplateWorkline, prompt: string, eventsFile: stri
     onEvent: (event) => appendFileSync(eventsFile, `${JSON.stringify({ attempt: n, ...event })}\n`),
   })
   const timer = setTimeout(() => void run.stop(), limit)
+  redos.add(run)
   let result
   try {
     for await (const _ of run.events) {
@@ -234,6 +251,7 @@ async function redo(workline: TemplateWorkline, prompt: string, eventsFile: stri
     result = await run.done
   } finally {
     clearTimeout(timer)
+    redos.delete(run)
   }
   return { n, startedAt, endedAt: Date.now(), ok: result.ok, ...(result.ok ? {} : { error: result.error ?? result.reason }) }
 }
@@ -295,7 +313,7 @@ const roster: AgentConfig[] = template.worklines.map((workline) => {
 const oma = new OpenMultiAgent({ defaultModel: 'external', maxConcurrency: template.worklines.length })
 const team = oma.createTeam(template.id, { name: template.id, agents: roster, sharedMemory: false })
 const runPlan: PlanArtifact = { ...plan, tasks: plan.tasks.map((task) => ({ ...task, assignee: task.id })) }
-const result = await oma.runFromPlan(team, runPlan)
+const result = await oma.runFromPlan(team, runPlan, { abortSignal: stopRun.signal })
 
 // ---------------------------------------------------------------------------
 // Project acceptance and the result card.
