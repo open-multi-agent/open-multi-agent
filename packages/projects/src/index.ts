@@ -22,3 +22,4 @@ export type { RunningServer, StartServerOptions, WebMiddleware } from './server.
 export * from './agents/index.js'
 export { defaultConfigDir, SETTINGS_FILE, SETTINGS_SCHEMA_VERSION, SettingsStore } from './settings.js'
 export type { AppSettings } from './settings.js'
+export * from './templates/index.js'
