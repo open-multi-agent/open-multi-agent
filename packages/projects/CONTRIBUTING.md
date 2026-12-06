@@ -28,7 +28,10 @@ CI runs the tests, the build, and the smoke test on Ubuntu, macOS, and Windows.
 
 ```
 src/                         local service (Node): HTTP API, project folders, CLI
+src/templates/               project template format: loader, validation, plan, skill install
 src/third_party/open-design/ code ported from Open Design, under Apache-2.0
+templates/                   project templates that ship with OMA Projects
+sample-template/             the smallest complete template, to copy when writing one
 web/                         web UI (React); Vite builds it into dist/web
 web/src/i18n/                UI string tables: en.ts and zh-CN.ts
 tests/                       unit tests
@@ -72,6 +75,10 @@ The folder is named after the project. Characters Windows forbids become `-`, le
 ## UI text
 
 The UI is in Chinese and English. Every string it shows comes from the tables in `web/src/i18n/`; components look strings up with `t('key')` and never write text inline. Add each new key to `en.ts` and `zh-CN.ts` together: the compiler rejects a table that is missing a key, and `tests/i18n.test.ts` fails on text written inline in a component.
+
+## Project templates
+
+A template is a folder with a `template.yaml` that fixes a project's worklines, deliverables, and acceptance rules; loading one gives an OMA `PlanArtifact`. The format, where templates are found, and the loader API are in [Project templates](../../docs/project-templates.md). Start a new template by copying [`sample-template/`](sample-template/), and change the format and that page together.
 
 ## Code from Open Design
 
