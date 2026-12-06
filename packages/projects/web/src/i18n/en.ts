@@ -7,7 +7,7 @@
 // a screen adds its keys only inside its own section, so work on different
 // screens never edits the same lines.
 export const en = {
-  // ── App shell: window, sidebar, words shared by every screen (app., language., common., nav., status.) ──
+  // ── App shell: window, sidebar, words shared by every screen (app., language., common., nav., status., agent.) ──
   'app.name': 'OMA Projects',
   'language.name': 'English',
   'common.close': 'Close',
@@ -22,8 +22,36 @@ export const en = {
   'status.running': 'In progress',
   'status.done': 'Done',
   'status.failed': 'Failed',
+  'common.permissionCost': 'Worklines read and write files, go online, run commands, and git push on their own, without asking you each time.',
+  'agent.checking': 'Checking',
+  'agent.ready': 'Ready',
+  'agent.signedOut': 'Not signed in',
+  'agent.notInstalled': 'Not installed',
+  'agent.notRunnable': 'Cannot run',
+  'agent.connectionFailed': 'Connection failed',
+  'agent.unverified': 'Not verified',
+  'agent.checkFailed': 'Check failed',
+  'agent.test': 'Test connection',
+  'agent.testing': 'Testing',
+  'agent.testPassed': 'replied in {ms} ms',
+  'agent.testFailed': 'last test failed',
+  'agent.experimental': 'Experimental',
+  'agent.recheck': 'Check again',
+  'agent.signIn': 'Sign in',
+  'agent.signInFor': 'Sign in to {name}',
+  'agent.signInHint': 'Run this command in a terminal to sign in. The app checks again when you come back.',
+  'agent.signInHintDsh': 'Run this command in a terminal and add your DeepSeek API key on its Models page. The app checks again when you come back.',
+  'agent.copy': 'Copy',
+  'agent.copied': 'Copied',
+  'agent.install': 'Install',
+  'agent.installFor': 'Install {name}',
+  'agent.none': 'None',
+  'agent.pick': 'Choose an agent, now {name}',
 
   // ── P01 Onboarding (onboarding.) ──
+  'onboarding.title': 'Connect your agents',
+  'onboarding.subtitle': 'OMA Projects works through the command-line agents signed in on your computer.',
+  'onboarding.start': 'Get started',
 
   // ── P02 Home and inbox (home.) ──
   'home.placeholder': 'The workbench is under construction.',
@@ -46,9 +74,20 @@ export const en = {
 
   // ── P08 App settings (settings.) ──
   'settings.title': 'Settings',
+  'settings.nav.agents': 'Agents',
   'settings.nav.general': 'General',
+  'settings.agentsTitle': 'Agents on this computer',
+  'settings.defaultAgent': 'Default agent',
   'settings.language': 'Language',
   'settings.languageDesc': "Deliverables follow the goal's language.",
+  'settings.update': 'Updates',
+  'settings.updateVersion': 'Version {version}',
+  'settings.updateChecking': 'Checking…',
+  'settings.updateLatest': '{version}, up to date',
+  'settings.updateAvailable': '{latest} is out; you have {version}',
+  'settings.updateFailed': '{version}; could not check for updates',
+  'settings.updateCheck': 'Check for updates',
+  'settings.updateDownload': 'Download',
 } as const satisfies Record<string, string>
 
 export type MessageKey = keyof typeof en
