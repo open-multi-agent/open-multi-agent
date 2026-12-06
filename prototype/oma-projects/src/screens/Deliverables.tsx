@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useState, type ReactNode } from 'react'
 import * as SheetPrimitive from '@radix-ui/react-dialog'
-import { ChevronLeft, CircleCheck, Ellipsis, Folder } from 'lucide-react'
+import { CircleCheck, Ellipsis, Folder } from 'lucide-react'
 import {
+  AGENTS,
   COMPETITOR_HEAD,
   COMPETITOR_ROWS,
   DELIVERABLES,
@@ -21,6 +22,7 @@ import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { FormatIcon, Pin } from '@/components/common'
+import { waitingOn } from './LineDetail'
 
 // What passed acceptance, in the reader's words. data.ts keeps the checker's wording
 // ("评审清单：… ✓"); two lines read better rewritten, the rest are cleaned up.
@@ -44,15 +46,19 @@ function revealInFinder(toast: ReturnType<typeof useStore>['toast']) {
   toast({ text: `原型：会在访达中打开 ${PROJECT.folder}outputs/` })
 }
 
-// ---------- 成品 tab (right panel, 360 wide) ----------
+// ---------- 成品 view (the project page's main area) ----------
 
-export function Deliverables() {
+export function Outputs() {
   const { s, set, toast, openPreview } = useStore()
+  const [root, setRoot] = useState<HTMLDivElement | null>(null)
+  const [saving, setSaving] = useState(false)
   const ds = visibleDeliverables(s)
   const started = s.projectCreated && s.phase > 0
   const delivered = ds.filter((d) => deliverableStatus(s, d.id) === 'delivered').length
   const complete = started && delivered === ds.length
-  const heading = !started ? `开始后会交这 ${ds.length} 项` : complete ? `${ds.length} 项都已交付，验收通过` : `已交 ${delivered} / ${ds.length}`
+  const heading = !started ? `开始后会交这 ${ds.length} 样` : complete ? `${ds.length} 样都已交付，验收通过` : `已交 ${delivered} / ${ds.length}`
+  const cur = ds.find((d) => d.id === s.outputTab) ?? ds[0]
+  const curStatus = deliverableStatus(s, cur.id)
 
   let summary: string | null = null
   if (allDone(s)) {
@@ -63,16 +69,14 @@ export function Deliverables() {
   }
 
   return (
-    <div className="thin-scroll min-h-0 flex-1 overflow-y-auto px-4 pb-6">
-      <div className="flex h-8 items-center gap-2">
+    <div ref={setRoot} className="relative flex min-h-0 flex-1 flex-col">
+      <div className="flex h-12 shrink-0 items-center gap-2 border-b px-6">
         {complete && <CircleCheck className="size-4 shrink-0 text-brand" />}
         <h2 className="truncate text-[13px] font-medium">{heading}</h2>
         <Pin id={8} />
+        {summary && <span className="truncate text-xs text-muted-foreground">{summary}</span>}
         {delivered > 0 && (
           <div className="ml-auto flex shrink-0 items-center gap-1">
-            <Button size="sm" onClick={() => set({ modal: 'export' })}>
-              {COPY.exportAll}
-            </Button>
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
                 <Button variant="ghost" size="icon" aria-label="更多">
@@ -83,38 +87,106 @@ export function Deliverables() {
                 <DropdownMenuItem onSelect={() => revealInFinder(toast)}>在访达中显示</DropdownMenuItem>
               </DropdownMenuContent>
             </DropdownMenu>
+            <Button size="sm" onClick={() => set({ modal: 'export' })}>
+              {COPY.exportAll}
+            </Button>
           </div>
         )}
       </div>
-      {summary && <p className="mt-1 text-xs text-muted-foreground">{summary}</p>}
 
-      <ul className="-mx-2 mt-4">
-        {ds.map((d) => {
-          const st = deliverableStatus(s, d.id)
-          const ready = st === 'delivered'
-          const pending = started && !ready
-          return (
-            <li key={d.id}>
-              <button
-                type="button"
-                disabled={!ready}
-                onClick={() => openPreview(d.id)}
-                className="flex w-full items-start gap-3 rounded-md px-2 py-2 text-left enabled:hover:bg-accent disabled:cursor-default"
-              >
-                <FormatIcon kind={d.kind} className={cn('mt-0.5', pending && 'text-subtle')} />
-                <span className="min-w-0 flex-1">
-                  <span className={cn('flex items-baseline gap-2 text-[13px] leading-5 font-medium', pending && 'text-subtle')}>
-                    <span className="truncate">{d.title}</span>
-                    {!d.required && <span className="shrink-0 text-[11px] font-normal text-subtle">可选</span>}
-                  </span>
-                  <span className={cn('block truncate text-xs leading-4', pending ? 'text-subtle' : 'text-muted-foreground')}>{d.file}</span>
-                  {st === 'failed' && <span className="mt-1 block text-xs leading-4 text-destructive">缺 2 条出处，重做中</span>}
+      {!started ? (
+        <ul className="thin-scroll min-h-0 flex-1 overflow-y-auto px-6 pt-2 pb-8">
+          {ds.map((d) => (
+            <li key={d.id} className="flex max-w-[560px] items-start gap-3 border-b py-3">
+              <FormatIcon kind={d.kind} className="mt-0.5" />
+              <span className="min-w-0 flex-1">
+                <span className="flex items-baseline gap-2 text-[13px] leading-5 font-medium">
+                  {d.title}
+                  {!d.required && <span className="text-[11px] font-normal text-subtle">可选</span>}
                 </span>
-              </button>
+                <span className="block text-xs leading-4 text-muted-foreground">
+                  {d.file} · 由「{LINE_BY_ID[d.from].name}」交
+                </span>
+              </span>
             </li>
-          )
-        })}
-      </ul>
+          ))}
+        </ul>
+      ) : (
+        <>
+          <div className="flex shrink-0 items-center gap-1 border-b px-6 py-2">
+            {ds.map((d) => {
+              const st = deliverableStatus(s, d.id)
+              const on = d.id === cur.id
+              return (
+                <button
+                  key={d.id}
+                  type="button"
+                  aria-pressed={on}
+                  onClick={() => openPreview(d.id)}
+                  className={cn(
+                    'flex h-7 items-center gap-1.5 rounded-md px-2.5 text-[13px] outline-none focus-visible:ring-2 focus-visible:ring-ring',
+                    on ? 'bg-selected font-medium text-foreground' : 'hover:bg-accent',
+                    !on && (st === 'delivered' ? 'text-muted-foreground hover:text-foreground' : 'text-subtle'),
+                  )}
+                >
+                  <FormatIcon kind={d.kind} className={cn('size-3.5', st !== 'delivered' && 'text-subtle')} />
+                  {d.title}
+                  {st === 'failed' && <span aria-label="验收没过" className="size-1.5 rounded-full bg-destructive" />}
+                </button>
+              )
+            })}
+            {curStatus === 'delivered' && (
+              <Button variant="outline" size="sm" className="ml-auto" onClick={() => setSaving(true)}>
+                导出这份
+              </Button>
+            )}
+          </div>
+
+          <div key={cur.id} className="thin-scroll min-h-0 flex-1 overflow-y-auto">
+            {curStatus === 'delivered' ? (
+              <div className="mx-auto flex max-w-[1040px] gap-10 px-8 pt-6 pb-16">
+                <article className="min-w-0 max-w-[784px] flex-1">
+                  <PreviewBody d={cur} />
+                </article>
+                <aside aria-label="验收结果" className="w-[190px] shrink-0 pt-1 text-xs leading-4">
+                  <div className="flex items-center gap-1 text-brand-ink">
+                    <CircleCheck className="size-3.5" />
+                    验收通过
+                  </div>
+                  <p className="mt-1.5 text-muted-foreground">{acceptanceOf(cur.from)}</p>
+                  <div className="mt-5 text-subtle">出自</div>
+                  <button
+                    type="button"
+                    className="mt-1 text-left text-foreground underline-offset-2 hover:underline"
+                    onClick={() => set({ openLine: cur.from, chatOpen: false })}
+                  >
+                    {LINE_BY_ID[cur.from].name}
+                  </button>
+                  <div className="mt-0.5 text-muted-foreground">{AGENTS[s.agents[cur.from]].name}</div>
+                </aside>
+              </div>
+            ) : (
+              <div className="flex h-full items-center justify-center px-8 text-[13px] text-muted-foreground">
+                {curStatus === 'failed'
+                  ? `「${LINE_BY_ID[cur.from].name}」验收没过：缺 2 条出处，正在重做`
+                  : `还没交：「${LINE_BY_ID[cur.from].name}」${waitingOn(s, cur.from) ?? '还在做'}`}
+              </div>
+            )}
+          </div>
+        </>
+      )}
+
+      <SaveSheet
+        open={saving}
+        onOpenChange={setSaving}
+        container={root}
+        title="导出这份"
+        fileName={cur.file}
+        onSave={() => {
+          setSaving(false)
+          toast({ text: '已导出', action: { label: '在访达中显示', run: () => toast({ text: `原型：会在访达中选中 ${cur.file}` }) } })
+        }}
+      />
     </div>
   )
 }
@@ -279,80 +351,6 @@ function PreviewBody({ d }: { d: Deliverable }) {
 export function DeliverablePreview({ id }: { id: DeliverableId }) {
   const d = DELIVERABLES.find((x) => x.id === id)!
   return <PreviewBody d={d} />
-}
-
-// ---------- Full-width preview ----------
-
-export function FullPreview() {
-  const { s, set, toast } = useStore()
-  const [root, setRoot] = useState<HTMLDivElement | null>(null)
-  const [saving, setSaving] = useState(false)
-  const [scrolled, setScrolled] = useState(false)
-  const id = s.openDeliverable
-
-  useEffect(() => {
-    setScrolled(false)
-    setSaving(false)
-  }, [id])
-
-  useEffect(() => {
-    if (!id || saving || s.modal) return
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') set({ openDeliverable: null })
-    }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [id, saving, s.modal, set])
-
-  if (!id) return null
-  const d = DELIVERABLES.find((x) => x.id === id)!
-  const passed = deliverableStatus(s, id) === 'delivered'
-
-  return (
-    <div ref={setRoot} className="absolute top-0 right-0 bottom-0 left-[220px] z-40 flex flex-col bg-background">
-      <header
-        className={cn(
-          'grid h-[52px] shrink-0 grid-cols-[1fr_auto_1fr] items-center gap-4 border-b px-4 transition-colors',
-          scrolled ? 'border-border' : 'border-transparent',
-        )}
-      >
-        <Button variant="ghost" size="sm" className="justify-self-start text-muted-foreground hover:text-foreground" onClick={() => set({ openDeliverable: null })}>
-          <ChevronLeft /> 返回
-        </Button>
-        <div className="flex min-w-0 items-baseline gap-2">
-          <span className="truncate text-[13px] font-semibold">{d.title}</span>
-          <span className="shrink-0 text-xs text-muted-foreground">{d.file}</span>
-        </div>
-        <Button variant="outline" size="sm" className="justify-self-end" onClick={() => setSaving(true)}>
-          导出这份
-        </Button>
-      </header>
-
-      <div key={d.id} className="thin-scroll min-h-0 flex-1 overflow-y-auto" onScroll={(e) => setScrolled(e.currentTarget.scrollTop > 0)}>
-        <div className="mx-auto w-full max-w-[784px] px-8 pt-6 pb-24">
-          {passed && (
-            <p className="mb-8 flex items-start gap-1.5 text-xs text-muted-foreground">
-              <CircleCheck className="mt-px size-3.5 shrink-0 text-brand" />
-              <span>验收通过：{acceptanceOf(d.from)}</span>
-            </p>
-          )}
-          <PreviewBody d={d} />
-        </div>
-      </div>
-
-      <SaveSheet
-        open={saving}
-        onOpenChange={setSaving}
-        container={root}
-        title="导出这份"
-        fileName={d.file}
-        onSave={() => {
-          setSaving(false)
-          toast({ text: '已导出', action: { label: '在访达中显示', run: () => toast({ text: `原型：会在访达中选中 ${d.file}` }) } })
-        }}
-      />
-    </div>
-  )
 }
 
 // ---------- Save sheet (macOS style: drops from the top centre of the window) ----------

@@ -285,13 +285,15 @@ export const LINES: Line[] = [
 export const LINE_BY_ID = Object.fromEntries(LINES.map((l) => [l.id, l])) as Record<LineId, Line>
 
 // The questions an agent can ask (PRD 3.4: "等你处理" now holds agent questions, not permission prompts).
-export const QUESTIONS: Record<'competitors' | 'interviews', { text: string; options: string[] }> = {
+export const QUESTIONS: Record<'competitors' | 'interviews', { text: string; why: string; options: string[] }> = {
   competitors: {
     text: '名单里的「谷谷宠粮」主打干粮，鲜食只是副线，月销不到其他几家的十分之一。要把它算进竞品对比吗？',
+    why: '名单是你给的，删哪家要你定。它整理到第三家时发现这家和其他几家不是一类，算进去会拉低平均订阅价。',
     options: ['不算，只比另外 5 家', '算进去，单独标注'],
   },
   interviews: {
     text: '有 2 份纪要是录音转写，没写受访者养的是猫还是狗。要用这 2 份吗？',
+    why: '派给它的说明要求每条结论能对回纪要；这 2 份缺宠物种类，用了会影响按猫狗分开的结论。',
     options: ['用，标注「宠物不明」', '不用这 2 份'],
   },
 }
@@ -452,6 +454,20 @@ export const MEMORY_FILES = [
 
 export const OTHER_PROJECTS = [
   { name: 'Q1 内容日历', template: '营销内容', waiting: 0, state: '已完成' },
-  { name: '支付模块重构', template: '软件研发', waiting: 2, state: '进行中' },
+  { name: '支付模块重构', template: '软件研发', waiting: 1, state: '进行中' },
   { name: '半导体设备公司研报', template: '金融投研', waiting: 0, state: '已暂停' },
 ]
+
+/** A question from another project, so the inbox shows that it gathers every project's questions. */
+export const OTHER_QUESTION = {
+  project: '支付模块重构',
+  line: '改退款接口',
+  agent: 'codex' as AgentId,
+  step: '第 4/7 步',
+  text: '旧的退款接口还有 3 个调用方。要保留兼容字段吗？',
+  why: '派给它的说明写着「不改对外接口」，但部分退款要改返回结构，两条要求冲突。',
+  recent: ['读 refund_controller.go 和 3 个调用方', '写部分退款的方案', '改 refund_service.go'],
+  options: ['保留，标成弃用', '不保留，一起改调用方'],
+  counts: { done: 2, running: 1, queued: 1 },
+  elapsed: '已跑 26 分钟',
+}

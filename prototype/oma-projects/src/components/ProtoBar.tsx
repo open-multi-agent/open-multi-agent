@@ -1,7 +1,7 @@
 import { ChevronDown, FastForward, RotateCcw } from 'lucide-react'
 import { FINAL_PHASE, LINE_BY_ID } from '@/data'
 import { DECISIONS } from '@/copy'
-import { questionLine, useStore, type State } from '@/store'
+import { allDone, asking, questionLine, useStore, type State } from '@/store'
 import { cn } from '@/lib/utils'
 import { Switch } from '@/components/ui/switch'
 import {
@@ -13,11 +13,11 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
 
-const STEPS = ['首次引导', '输入目标', '建议工作线', '并行跑、排队', '回答提问', '成品与整包导出']
+const STEPS = ['首次引导', '首页', '计划', '并行跑', '回答提问', '成品与整包导出']
 
 function currentStep(s: State) {
   if (s.screen === 'onboarding') return 1
-  if (s.screen !== 'project') return 2
+  if (!s.projectCreated) return 2
   if (s.phase === 0) return 3
   if (s.phase === 1) return 4
   if (s.phase === 2) return 5
@@ -28,47 +28,60 @@ function hint(s: State) {
   if (s.modal === 'projectSettings') return 'P07 项目设置：左边四项可以切换。'
   if (s.modal === 'appSettings') return 'P08 应用设置：Agent 和通用。'
   if (s.modal === 'export') return '整包导出：点「导出」。原型不会真的生成文件。'
-  if (s.openDeliverable) return 'P05 成品预览：点「返回」回到项目。'
   if (s.screen === 'onboarding')
     return s.dshLoggedIn ? '点「开始使用」。' : '有一家可用就能开始。DeepSeek Harness 可以点「去登录」再「重新检测」。'
   if (s.screen === 'templates') return 'P06 模板：点一个模板看详情。'
   if (s.screen === 'template') return 'P06 模板详情：点「用这个模板」回首页并带上模板。'
-  if (s.screen === 'home')
-    return s.composerText ? '点「开始」。原型里写什么都会生成同一个示例项目。' : '点「调研咨询」填入示例目标，再点「开始」。'
-  if (s.phase === 0) return '可以换 Agent、删一行，再点「开始 4 条工作线」。右栏列的是会交的成品。'
-  if (s.phase === 1) return '三条在跑，第四条排队。几秒后有一条会停下来问你，也可以点「快进」。'
-  if (s.phase === 2 && questionLine(s) && !s.answer) return `「${LINE_BY_ID[questionLine(s)!].name}」在问你：提问卡停在输入框上方，点一个选项。`
-  if (s.phase < FINAL_PHASE) return '工作线陆续完成，中栏每条追加一行结论。'
-  if (!s.exported) return '全部完成，右栏切到了「成品」。点一项看全宽预览，或点「整包导出」。'
+  const q = questionLine(s)
+  if (s.screen === 'home') {
+    if (!s.projectCreated)
+      return s.composerText ? '点「开始」。原型里写什么都会生成同一个示例项目。' : '还没有项目，输入框下面是收件箱的介绍图。点「调研咨询」填入示例目标，再点「开始」。'
+    if (asking(s) && q) return `收件箱里「${LINE_BY_ID[q].name}」在问你：选中它，在右边直接答。`
+    if (s.phase === 0) return '收件箱里有「计划等你点开始」：可以在右边直接开始，或打开计划。'
+    if (!allDone(s)) return '工作线在后台跑，有事会出现在收件箱。点「在跑」里的项目回去看进度。'
+    return s.seenDone ? '核心流程走完了。右上「页面」可以跳到其他页。' : '选中「成品齐了」，点「打开成品」。'
+  }
+  if (s.phase === 0) return '可以换 Agent、删一条，再点「开始 4 条工作线」。开始后主区会切到「工作线」。'
+  if (s.phase === 1) return '三条在跑，第四条排队。点进行中的卡就地展开。几秒后有一条会停下来问你，也可以点「快进」，或回首页收件箱看看。'
+  if (asking(s) && q) return `「${LINE_BY_ID[q].name}」在问你：在「等你处理」那列的卡片上点一个选项，或回首页收件箱答。`
+  if (s.phase < FINAL_PHASE) return '工作线陆续完成。底部是协调者最新一句，「看完整对话」在右侧展开。'
+  if (!s.exported) return '全部完成，主区切到了「成品」。点标签换一份看，或点「整包导出」。'
   return '核心流程走完了。右上「页面」可以跳到其他页。'
 }
 
 export function ProtoBar() {
   const { s, set, advance, goToStep, reset } = useStore()
   const cur = currentStep(s)
-  const canFastForward =
-    s.screen === 'project' && s.phase >= 1 && s.phase < FINAL_PHASE && !(s.phase === 2 && questionLine(s) && !s.answer)
+  const canFastForward = s.projectCreated && s.phase >= 1 && s.phase < FINAL_PHASE && !asking(s)
 
   const jump = (p: string) => {
+    const close = { modal: null, openLine: null, chatOpen: false } as const
     if (p === 'P01') goToStep(1)
-    if (p === 'P02') set({ screen: 'home', modal: null, openDeliverable: null })
-    if (p === 'P03') goToStep(s.projectCreated ? Math.max(3, Math.min(cur, 6)) : 3)
+    if (p === 'P02f') goToStep(2)
+    if (p === 'P02') {
+      if (!s.projectCreated) goToStep(5)
+      set({ ...close, screen: 'home' })
+    }
+    if (p === 'P03a') {
+      if (!s.projectCreated) goToStep(3)
+      else set({ ...close, screen: 'project', view: 'plan' })
+    }
+    if (p === 'P03b') {
+      if (!s.projectCreated || s.phase < 1) goToStep(5)
+      else set({ ...close, screen: 'project', view: allDone(s) ? 'lines' : null })
+    }
     if (p === 'P04') {
       if (!s.projectCreated || s.phase < 1) goToStep(5)
-      set({ screen: 'project', openLine: questionLine(s) ?? 'market', rightTab: 'lines', modal: null, openDeliverable: null })
+      set({ ...close, screen: 'project', openLine: questionLine(s) ?? 'market' })
     }
     if (p === 'P05') goToStep(6)
-    if (p === 'P05p') {
-      goToStep(6)
-      set({ openDeliverable: 'report' })
-    }
-    if (p === 'P06') set({ screen: 'templates', modal: null, openDeliverable: null })
-    if (p === 'P06d') set({ screen: 'template', templateView: 'research', modal: null, openDeliverable: null })
+    if (p === 'P06') set({ ...close, screen: 'templates' })
+    if (p === 'P06d') set({ ...close, screen: 'template', templateView: 'research' })
     if (p === 'P07') {
       if (!s.projectCreated) goToStep(4)
-      set({ screen: 'project', modal: 'projectSettings', projectSettingsTab: 'general', openDeliverable: null })
+      set({ screen: 'project', modal: 'projectSettings', projectSettingsTab: 'general' })
     }
-    if (p === 'P08') set({ modal: 'appSettings', appSettingsTab: 'agents', openDeliverable: null })
+    if (p === 'P08') set({ modal: 'appSettings', appSettingsTab: 'agents' })
   }
 
   return (
@@ -128,11 +141,12 @@ export function ProtoBar() {
             <DropdownMenuLabel>跳到页面</DropdownMenuLabel>
             {[
               ['P01', '首次引导'],
-              ['P02', '首页'],
-              ['P03', '项目页（三栏）'],
+              ['P02f', '首页 · 还没有项目'],
+              ['P02', '首页 · 收件箱'],
+              ['P03a', '项目页 · 计划'],
+              ['P03b', '项目页 · 工作线'],
               ['P04', '工作线详情'],
-              ['P05', '成品清单'],
-              ['P05p', '成品预览'],
+              ['P05', '项目页 · 成品'],
               ['P06', '模板库'],
               ['P06d', '模板详情'],
               ['P07', '项目设置'],

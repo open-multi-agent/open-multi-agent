@@ -8,7 +8,7 @@ import { Onboarding } from './screens/Onboarding'
 import { Home } from './screens/Home'
 import { Project } from './screens/Project'
 import { TemplateDetail, TemplateList } from './screens/Templates'
-import { ExportDialog, FullPreview } from './screens/Deliverables'
+import { ExportDialog } from './screens/Deliverables'
 import { AppSettings, ProjectSettings } from './screens/Settings'
 
 // Toasts are receipts for something the user did (exported, rerun finished): ink, one line, no colour.
@@ -69,7 +69,6 @@ function Window() {
           <main className="flex min-h-0 min-w-0 flex-1 flex-col">{main}</main>
         </>
       )}
-      <FullPreview />
       <ExportDialog container={win} />
       <ProjectSettings container={win} />
       <AppSettings container={win} />

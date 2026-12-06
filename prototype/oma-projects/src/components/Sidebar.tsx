@@ -1,6 +1,6 @@
-import { LayoutTemplate, PanelLeft, Plus, Search, Settings } from 'lucide-react'
+import { Inbox, LayoutTemplate, PanelLeft, Plus, Search, Settings } from 'lucide-react'
 import { OTHER_PROJECTS, PROJECT } from '@/data'
-import { questionLine, useStore } from '@/store'
+import { asking, inboxItems, useStore } from '@/store'
 import { cn } from '@/lib/utils'
 import { Logo } from './common'
 
@@ -40,8 +40,8 @@ const waitingDot = <span className="size-1.5 rounded-full bg-warn" aria-label="�
 
 export function Sidebar() {
   const { s, set, toast } = useStore()
-  const waiting = s.projectCreated && s.phase === 2 && !s.answer && questionLine(s) !== null
   const inProject = s.screen === 'project'
+  const inbox = inboxItems(s).length
 
   return (
     <aside className="flex w-[220px] shrink-0 flex-col border-r bg-sidebar">
@@ -59,35 +59,51 @@ export function Sidebar() {
       </div>
 
       <nav className="space-y-px px-2">
-        <Row icon={<Plus className="size-4" />} label="新建项目" active={s.screen === 'home'} onClick={() => set({ screen: 'home', modal: null, openDeliverable: null })} />
+        <Row
+          icon={<Plus className="size-4" />}
+          label="新建项目"
+          onClick={() => set((p) => ({ screen: 'home', modal: null, composerPing: p.composerPing + 1 }))}
+        />
+        <Row
+          icon={<Inbox className="size-4" />}
+          label="收件箱"
+          active={s.screen === 'home'}
+          onClick={() => set({ screen: 'home', modal: null })}
+          trailing={inbox > 0 ? <span className="text-xs text-warn-ink tabular-nums">{inbox}</span> : null}
+        />
         <Row icon={<Search className="size-4" />} label="搜索" onClick={() => toast({ text: '原型里没做搜索' })} />
         <Row
           icon={<LayoutTemplate className="size-4" />}
           label="模板"
           active={s.screen === 'templates' || s.screen === 'template'}
-          onClick={() => set({ screen: 'templates', modal: null, openDeliverable: null })}
+          onClick={() => set({ screen: 'templates', modal: null })}
         />
       </nav>
 
       <div className="mt-6 px-4 pb-1 text-[11px] font-semibold text-muted-foreground">项目</div>
       <div className="thin-scroll flex-1 space-y-px overflow-y-auto px-2">
+        {/* A fresh install has no projects; the sample projects appear with the first one. */}
+        {!s.projectCreated && <p className="px-2 py-1 text-[13px] text-subtle">还没有项目</p>}
         {s.projectCreated && (
           <Row
             label={PROJECT.name}
             active={inProject}
             onClick={() => set({ screen: 'project', modal: null })}
-            trailing={waiting ? waitingDot : s.paused ? <span className="text-xs text-subtle">已暂停</span> : null}
+            trailing={asking(s) ? waitingDot : s.paused ? <span className="text-xs text-subtle">已暂停</span> : null}
           />
         )}
-        {OTHER_PROJECTS.map((p) => (
-          <Row
-            key={p.name}
-            label={p.name}
-            dim
-            onClick={() => toast({ text: `原型里只能打开「${PROJECT.name}」` })}
-            trailing={p.waiting > 0 ? waitingDot : p.state === '已暂停' ? <span className="text-xs text-subtle">已暂停</span> : null}
-          />
-        ))}
+        {s.projectCreated &&
+          OTHER_PROJECTS.map((p) => (
+            <Row
+              key={p.name}
+              label={p.name}
+              dim
+              onClick={() => toast({ text: `原型里只能打开「${PROJECT.name}」` })}
+              trailing={
+                p.waiting > 0 && !s.otherAnswered ? waitingDot : p.state === '已暂停' ? <span className="text-xs text-subtle">已暂停</span> : null
+              }
+            />
+          ))}
       </div>
 
       <div className="p-2">

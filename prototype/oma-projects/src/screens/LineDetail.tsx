@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from 'react'
-import { ArrowUp, Check, ChevronLeft, CircleCheck, Ellipsis, Play, RotateCw, Square } from 'lucide-react'
+import { ArrowUp, Check, CircleCheck, Ellipsis, Play, RotateCw, Square, X } from 'lucide-react'
 import { DELIVERABLES, LINE_BY_ID, type LineId } from '@/data'
 import { snapshot, useStore, type State } from '@/store'
 import { cn } from '@/lib/utils'
@@ -132,16 +132,13 @@ export function LineDetail({ id }: { id: LineId }) {
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <div className="shrink-0 px-5 pb-4">
+      <div className="shrink-0 px-5 pt-3 pb-4">
         <div className="flex items-center gap-1">
-          <Button variant="ghost" size="icon" className="-ml-2" aria-label="返回" onClick={() => set({ openLine: null })}>
-            <ChevronLeft />
-          </Button>
           <h2 className="min-w-0 flex-1 truncate text-[17px] font-semibold">{l.name}</h2>
           {st !== 'done' && st !== 'closed' && (
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
-                <Button variant="ghost" size="icon" className="-mr-2" aria-label="更多">
+                <Button variant="ghost" size="icon" aria-label="更多">
                   <Ellipsis />
                 </Button>
               </DropdownMenuTrigger>
@@ -150,8 +147,11 @@ export function LineDetail({ id }: { id: LineId }) {
               </DropdownMenuContent>
             </DropdownMenu>
           )}
+          <Button variant="ghost" size="icon" className="-mr-2" aria-label="关闭" onClick={() => set({ openLine: null })}>
+            <X />
+          </Button>
         </div>
-        <div className="mt-0.5 truncate pl-6 text-xs text-muted-foreground">
+        <div className="mt-0.5 truncate text-xs text-muted-foreground">
           <AgentLabel id={s.agents[id]} />
           {' · '}
           {meta.join(' · ')}

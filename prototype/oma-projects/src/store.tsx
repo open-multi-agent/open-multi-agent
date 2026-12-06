@@ -5,20 +5,25 @@ import {
   FINAL_PHASE,
   LINES,
   LINE_BY_ID,
+  OTHER_QUESTION,
+  PROJECT,
+  QUESTIONS,
   SCHEDULE,
   type AgentId,
   AGENT_ORDER,
   type DeliverableId,
   type LineId,
+  type LineStatus,
   type Snapshot,
   type TemplateId,
 } from './data'
 
 export type Screen = 'onboarding' | 'home' | 'project' | 'templates' | 'template'
-export type RightTab = 'lines' | 'outputs' | 'context'
+/** The project page's main area: the plan before the run, the board while it runs, the outputs at the end. */
+export type View = 'plan' | 'lines' | 'outputs'
 export type Modal = null | 'projectSettings' | 'appSettings' | 'export'
-/** 'overview' is accepted for compatibility; the design answers only in chat or in the line detail. */
-export type AnswerWhere = 'chat' | 'detail' | 'overview'
+/** Where a question was answered: the home inbox or the card on the board. Never both on one screen. */
+export type AnswerWhere = 'inbox' | 'board'
 
 export interface Toast {
   id: number
@@ -36,6 +41,10 @@ export interface State {
   composerText: string
   composerTemplate: TemplateId | null
   composerSources: string[]
+  /** Sources the example project was created with; the composer is cleared once the project exists. */
+  projectSources: string[]
+  /** Bumped by the sidebar's "新建项目": the home composer takes focus. */
+  composerPing: number
   projectCreated: boolean
   goal: string
   phase: number
@@ -48,13 +57,24 @@ export interface State {
   rerunning: LineId | null
   chatExtra: { key: number; text: string; reply: string }[]
   lineExtra: Partial<Record<LineId, { text: string; reply: string }[]>>
-  /** null = follow the run: outputs before start, lines while running, outputs when done. */
-  rightTab: RightTab | null
+  /** null = follow the run: plan before start, lines while running, outputs when done. Set = the user picked one. */
+  view: View | null
+  /** The board card opened in place (one at a time). */
+  expanded: LineId | null
+  /** The line whose full record is open on the right of the project page. */
   openLine: LineId | null
-  /** Non-null = the full-width preview of this deliverable is open. */
-  openDeliverable: DeliverableId | null
-  /** Bumped by goAnswer(); the chat scrolls the docked question card into view. */
+  /** The full coordinator conversation is open on the right of the project page. */
+  chatOpen: boolean
+  /** The deliverable shown in the outputs view. */
+  outputTab: DeliverableId
+  /** Bumped by goAnswer(); the waiting card on the board flashes once. */
   questionPing: number
+  /** The inbox item selected on the home page; null = the first one. */
+  inboxSel: string | null
+  /** The user has looked at the finished outputs, so "成品齐了" leaves the inbox. */
+  seenDone: boolean
+  /** The other project's question was answered from the inbox. */
+  otherAnswered: boolean
   modal: Modal
   projectSettingsTab: 'general' | 'memory' | 'run' | 'advanced'
   appSettingsTab: 'agents' | 'general'
@@ -74,6 +94,8 @@ export const initialState: State = {
   composerText: '',
   composerTemplate: null,
   composerSources: [],
+  projectSources: [],
+  composerPing: 0,
   projectCreated: false,
   goal: EXAMPLE_GOAL,
   phase: 0,
@@ -86,10 +108,15 @@ export const initialState: State = {
   rerunning: null,
   chatExtra: [],
   lineExtra: {},
-  rightTab: null,
+  view: null,
+  expanded: null,
   openLine: null,
-  openDeliverable: null,
+  chatOpen: false,
+  outputTab: 'report',
   questionPing: 0,
+  inboxSel: null,
+  seenDone: false,
+  otherAnswered: false,
   modal: null,
   projectSettingsTab: 'general',
   appSettingsTab: 'agents',
@@ -113,10 +140,10 @@ function usableAgents(s: Pick<State, 'dshLoggedIn' | 'agents'>): Record<LineId, 
   return Object.fromEntries(Object.entries(s.agents).map(([k, v]) => [k, ok.includes(v) ? v : fallback])) as Record<LineId, AgentId>
 }
 
-/** The right panel's tab: what the user picked, or what fits the moment. */
-export function rightTabOf(s: State): RightTab {
-  if (s.rightTab) return s.rightTab
-  if (!s.projectCreated || s.phase === 0) return 'outputs'
+/** The project page's main area: what the user picked, or what fits the moment. */
+export function viewOf(s: State): View {
+  if (s.view) return s.view
+  if (!s.projectCreated || s.phase === 0) return 'plan'
   return allDone(s) ? 'outputs' : 'lines'
 }
 
@@ -124,6 +151,11 @@ export function questionLine(s: State): 'competitors' | 'interviews' | null {
   if (!s.removed.includes('competitors')) return 'competitors'
   if (!s.removed.includes('interviews')) return 'interviews'
   return null
+}
+
+/** A question is waiting for an answer right now. */
+export function asking(s: State) {
+  return s.projectCreated && s.phase === 2 && !!questionLine(s) && !s.answer
 }
 
 export function activeLines(s: State) {
@@ -166,6 +198,45 @@ export function allDone(s: State) {
   return s.phase >= 1 && activeLines(s).every((l) => s.closed.includes(l.id) || snapshot(s, l.id)?.status === 'done')
 }
 
+export function running(s: State) {
+  return s.projectCreated && s.phase >= 1 && !allDone(s)
+}
+
+export type LineGroup = 'waiting' | 'active' | 'queued' | 'done'
+
+/** The board column a line sits in. Paused and stopped stay with the active ones; closed sits with the done ones. */
+export function lineGroup(status: LineStatus): LineGroup {
+  if (status === 'waiting') return 'waiting'
+  if (status === 'queued' || status === 'proposed') return 'queued'
+  if (status === 'done' || status === 'closed') return 'done'
+  return 'active'
+}
+
+// ---------- Inbox (the home page) ----------
+
+export type InboxKind = 'question' | 'plan' | 'done' | 'other'
+export interface InboxItem {
+  id: InboxKind
+  title: string
+  project: string
+  sub: string
+}
+
+/** Everything that waits on the user, across projects. Empty until the first project exists. */
+export function inboxItems(s: State): InboxItem[] {
+  if (!s.projectCreated) return []
+  const items: InboxItem[] = []
+  const q = questionLine(s)
+  if (asking(s) && q) items.push({ id: 'question', title: `${LINE_BY_ID[q].name}在问你`, project: PROJECT.name, sub: QUESTIONS[q].text })
+  if (s.phase === 0) items.push({ id: 'plan', title: '计划等你点开始', project: PROJECT.name, sub: `协调者建议 ${activeLines(s).length} 条工作线` })
+  if (!s.otherAnswered) items.push({ id: 'other', title: `${OTHER_QUESTION.line}在问你`, project: OTHER_QUESTION.project, sub: OTHER_QUESTION.text })
+  if (allDone(s) && !s.seenDone) {
+    const n = visibleDeliverables(s).length
+    items.push({ id: 'done', title: '成品齐了', project: PROJECT.name, sub: `${n} 样都已交付，验收通过` })
+  }
+  return items
+}
+
 // ---------- Store ----------
 
 interface Store {
@@ -175,8 +246,9 @@ interface Store {
   dismissToast: (id: number) => void
   advance: () => void
   answer: (text: string, where: AnswerWhere) => void
-  /** "去回答": close the line detail and bring the docked question card into view. */
+  /** "去回答": go to the board and flash the waiting card. */
   goAnswer: () => void
+  /** Show a deliverable in the project's outputs view. */
   openPreview: (id: DeliverableId) => void
   createProject: () => void
   goToStep: (step: number) => void
@@ -208,22 +280,29 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const advance = useCallback(() => {
     const cur = stateRef.current
     if (cur.phase >= FINAL_PHASE) return
-    if (cur.phase === 2 && questionLine(cur) && !cur.answer) return
-    // No toasts here: the sidebar dot and the docked question card carry "waiting on you",
-    // and the outputs tab opening carries "done".
+    if (asking(cur)) return
+    // No toasts here: the inbox, the sidebar dot and the board carry "waiting on you",
+    // and the outputs view opening carries "done".
     setS((prev) => ({ ...prev, phase: cur.phase + 1 }))
   }, [])
 
   const answer = useCallback<Store['answer']>((text, where) => {
-    setS((prev) => (prev.phase === 2 ? { ...prev, answer: { text, where }, phase: 3 } : prev))
+    setS((prev) => (prev.phase === 2 ? { ...prev, answer: { text, where }, phase: 3, inboxSel: null } : prev))
   }, [])
 
   const goAnswer = useCallback(() => {
-    setS((prev) => ({ ...prev, openLine: null, openDeliverable: null, questionPing: prev.questionPing + 1 }))
+    setS((prev) => ({
+      ...prev,
+      screen: 'project',
+      view: prev.view && prev.view !== 'lines' ? 'lines' : prev.view,
+      openLine: null,
+      chatOpen: false,
+      questionPing: prev.questionPing + 1,
+    }))
   }, [])
 
   const openPreview = useCallback((id: DeliverableId) => {
-    setS((prev) => ({ ...prev, openDeliverable: id }))
+    setS((prev) => ({ ...prev, view: 'outputs', outputTab: id, openLine: null, chatOpen: false, expanded: null }))
   }, [])
 
   const createProject = useCallback(() => {
@@ -232,10 +311,16 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       screen: 'project',
       projectCreated: true,
       goal: prev.composerText.trim() || EXAMPLE_GOAL,
+      projectSources: prev.composerSources,
+      composerText: '',
+      composerTemplate: null,
+      composerSources: [],
       phase: 0,
-      rightTab: null,
+      view: null,
+      expanded: null,
       openLine: null,
-      openDeliverable: null,
+      chatOpen: false,
+      seenDone: false,
       agents: usableAgents(prev),
     }))
   }, [])
@@ -245,33 +330,63 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   // Jump to a step of the core flow from the prototype bar.
   const goToStep = useCallback(
     (step: number) => {
-      const base = { modal: null as Modal, openLine: null, openDeliverable: null, paused: false, stopped: [], closed: [], rerunning: null, rightTab: null }
+      const base = {
+        modal: null as Modal,
+        openLine: null,
+        chatOpen: false,
+        expanded: null,
+        paused: false,
+        stopped: [],
+        closed: [],
+        rerunning: null,
+        view: null,
+        inboxSel: null,
+      }
       if (step === 1) set({ ...base, screen: 'onboarding' })
-      if (step === 2) set({ ...base, screen: 'home', composerTemplate: 'research', composerText: EXAMPLE_GOAL, composerSources: [] })
+      // Step 2 is a fresh install: no projects yet, so the home page shows the inbox introduction.
+      if (step === 2)
+        set({
+          ...base,
+          screen: 'home',
+          scanned: true,
+          projectCreated: false,
+          phase: 0,
+          answer: null,
+          removed: [],
+          seenDone: false,
+          otherAnswered: false,
+          composerTemplate: null,
+          composerText: '',
+          composerSources: [],
+          projectSources: [],
+        })
       const project = (p: State) => ({
         ...base,
         screen: 'project' as Screen,
         projectCreated: true,
         scanned: true,
         agents: usableAgents(p),
-        composerSources: p.composerSources.length ? p.composerSources : ['interviews', 'brands'],
+        projectSources: p.projectSources.length ? p.projectSources : ['interviews', 'brands'],
+        composerText: '',
+        composerTemplate: null,
+        composerSources: [],
       })
-      if (step === 3) set((p) => ({ ...project(p), phase: 0, answer: null }))
-      if (step === 4) set((p) => ({ ...project(p), phase: 1, answer: null }))
-      if (step === 5) set((p) => ({ ...project(p), phase: 2, answer: null }))
+      if (step === 3) set((p) => ({ ...project(p), phase: 0, answer: null, seenDone: false }))
+      if (step === 4) set((p) => ({ ...project(p), phase: 1, answer: null, seenDone: false }))
+      if (step === 5) set((p) => ({ ...project(p), phase: 2, answer: null, seenDone: false }))
       if (step === 6)
         set((p) => ({
           ...project(p),
           phase: FINAL_PHASE,
-          answer: p.answer ?? { text: '不算，只比另外 5 家', where: 'chat' },
+          answer: p.answer ?? { text: '不算，只比另外 5 家', where: 'board' },
         }))
     },
     [set],
   )
 
-  // Auto-advance the simulation while the project page is open.
+  // The run goes on wherever the user is: walking away is the point of the inbox.
   useEffect(() => {
-    if (s.screen !== 'project' || s.paused || !s.projectCreated) return
+    if (!s.projectCreated || s.paused || s.screen === 'onboarding') return
     let delay: number | null = null
     if (s.phase === 1) delay = 4500
     else if (s.phase === 2 && !questionLine(s)) delay = 800
