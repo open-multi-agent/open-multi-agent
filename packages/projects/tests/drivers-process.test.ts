@@ -4,8 +4,8 @@
 // shim on Windows, from a folder whose path has a space in it.
 import { chmod, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { join, resolve } from 'node:path'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   WorklineInterjectError,
   startWorkline,
@@ -33,6 +33,8 @@ afterEach(async () => {
 })
 
 const IS_WINDOWS = process.platform === 'win32'
+// The first start on a Windows runner (cmd.exe, node, a PowerShell process-table read) can take over 5 s.
+if (IS_WINDOWS) vi.setConfig({ testTimeout: 30_000 })
 
 /** A launcher that starts a stand-in agent, as an installed CLI would be started. */
 async function fakeExecutable(name: 'fake-codex.mjs' | 'fake-claude.mjs'): Promise<string> {
@@ -131,8 +133,10 @@ describe('Codex driver over app-server', () => {
     const workspace = events.filter((e) => e.type === 'file_change' && e.source === 'workspace')
     expect(workspace.map((e) => (e as { path: string }).path)).toEqual(['count.txt', 'notes.md'])
     const agent = events.filter((e) => e.type === 'file_change' && e.source === 'agent')
-    // The recording names its own working directory (/work), which is outside this one, so the path stays absolute.
-    expect(agent.map((e) => (e as { path: string }).path)).toEqual(['/work/notes.md'])
+    // The recording names its own working directory (/work), which is outside this one, so the path stays
+    // absolute (on Windows, resolved onto the current drive).
+    const outside = IS_WINDOWS ? resolve('/work/notes.md').replace(/\\/g, '/') : '/work/notes.md'
+    expect(agent.map((e) => (e as { path: string }).path)).toEqual([outside])
   })
 
   it('starts the agent without the host Claude Code session variables', async () => {

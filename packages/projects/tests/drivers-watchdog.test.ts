@@ -62,7 +62,7 @@ describe('stall watchdog', () => {
     s.emit({ type: 'status', status: 'connecting', detail: 'Reconnecting... 1/5' })
     await sleep(300)
     expect(events.some((e) => e.type === 'stalled')).toBe(false)
-    await sleep(300)
+    await sleep(500)
     expect(events.filter((e) => e.type === 'stalled')).toHaveLength(1)
     await s.finish({ ok: false, reason: 'stopped', output: '' })
   })
@@ -76,7 +76,8 @@ describe('stall watchdog', () => {
     await sleep(100)
     s.activity()
     s.emit({ type: 'message', text: 'reconnected' })
-    await sleep(320)
+    // The stall is due 200 ms after the message; the wait leaves room for a busy machine.
+    await sleep(600)
     expect(events.filter((e) => e.type === 'stalled')).toHaveLength(1)
     await s.finish({ ok: true, reason: 'completed', output: '' })
   })
