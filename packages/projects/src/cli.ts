@@ -65,6 +65,11 @@ async function main(): Promise<void> {
   // signal when the parent asks or goes away, so a crashed parent never
   // leaves the service running.
   if (process.send) {
+    // The parent went away while the service was starting.
+    if (!process.connected) {
+      stop()
+      return
+    }
     process.send({ type: 'ready', url: service.url })
     process.on('message', (message: unknown) => {
       if ((message as { type?: unknown } | null)?.type === 'stop') stop()

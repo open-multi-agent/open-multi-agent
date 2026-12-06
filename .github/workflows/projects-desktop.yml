@@ -104,9 +104,9 @@ jobs:
           APPLE_SIGNING_CERTIFICATE_PASSWORD: ${{ env.IS_RELEASE == 'true' && secrets.APPLE_SIGNING_CERTIFICATE_PASSWORD || '' }}
         run: |
           set -euo pipefail
-          if [ -z "$APPLE_SIGNING_CERTIFICATE_BASE64" ]; then
+          if [ -z "$APPLE_SIGNING_CERTIFICATE_BASE64" ] || [ -z "$APPLE_SIGNING_CERTIFICATE_PASSWORD" ]; then
             if [ "$IS_RELEASE" = "true" ]; then
-              echo "::warning title=Unsigned release build::The APPLE_SIGNING_CERTIFICATE_BASE64 secret is not set, so this release build is signed ad hoc and not notarized. macOS will warn people who open it."
+              echo "::warning title=Unsigned release build::APPLE_SIGNING_CERTIFICATE_BASE64 and APPLE_SIGNING_CERTIFICATE_PASSWORD are not both set, so this release build is signed ad hoc and not notarized. macOS will warn people who open it."
             else
               echo "::notice title=Unsigned build::Only projects-v* tag builds sign. This build is signed ad hoc and not notarized."
             fi
@@ -117,6 +117,7 @@ jobs:
           {
             echo "CSC_LINK=$cert"
             echo "CSC_KEY_PASSWORD=$APPLE_SIGNING_CERTIFICATE_PASSWORD"
+            echo "DEVELOPER_ID_SIGNED=true"
           } >> "$GITHUB_ENV"
 
       - name: Build the dmg files
@@ -146,10 +147,11 @@ jobs:
             codesign --verify --deep --strict --verbose=2 "$app"
             test -f "$app/Contents/Resources/service/dist/cli.js"
             test -f "$app/Contents/Resources/service/dist/third_party/open-design/LICENSE"
-            if [ -n "${CSC_LINK:-}" ]; then
-              codesign --display --verbose=2 "$app" 2>&1 | grep -q 'Authority=Developer ID Application'
+            if [ "${DEVELOPER_ID_SIGNED:-}" = "true" ]; then
+              signature="$(codesign --display --verbose=2 "$app" 2>&1)"
+              grep -q 'Authority=Developer ID Application' <<< "$signature"
             fi
-            if [ -n "${CSC_LINK:-}" ] && [ "$NOTARIZED" = "true" ]; then
+            if [ "${DEVELOPER_ID_SIGNED:-}" = "true" ] && [ "$NOTARIZED" = "true" ]; then
               xcrun stapler validate "$app"
               spctl --assess --type execute --verbose=2 "$app"
             fi

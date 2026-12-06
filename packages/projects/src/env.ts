@@ -34,15 +34,23 @@ const USER_SETTINGS: ReadonlySet<string> = new Set([
   'CLAUDE_CODE_GIT_BASH_PATH',
 ])
 
+/**
+ * Set by the desktop app so its own binary runs the service, and the workline
+ * runner, as Node. An agent never needs it, and it would turn any Electron app
+ * the agent starts (a project's own `electron .`, an editor) into plain Node.
+ */
+const DESKTOP_HOST_VARIABLE = 'ELECTRON_RUN_AS_NODE'
+
 export interface CleanEnvResult {
   env: NodeJS.ProcessEnv
-  /** Names removed because they belong to a host Claude Code session, sorted. */
+  /** Names removed because they belong to a host Claude Code session or the desktop app, sorted. */
   removed: string[]
 }
 
 /**
  * Copy `base` without the host session's variables, then apply `extra` on top.
- * Nothing is removed unless `base` is itself inside a Claude Code session
+ * `ELECTRON_RUN_AS_NODE` is always removed. Nothing else is removed unless
+ * `base` is itself inside a Claude Code session
  * (`CLAUDECODE=1` or `CLAUDE_CODE_ENTRYPOINT` set); there `ANTHROPIC_BASE_URL`
  * points at that session's proxy and is removed too. Values in `extra` are
  * always kept.
@@ -55,6 +63,10 @@ export function cleanAgentEnv(
   const removed: string[] = []
   const insideClaudeSession = base.CLAUDECODE === '1' || base.CLAUDE_CODE_ENTRYPOINT !== undefined
   for (const [key, value] of Object.entries(base)) {
+    if (key === DESKTOP_HOST_VARIABLE) {
+      removed.push(key)
+      continue
+    }
     const hostVariable = (HOST_SESSION_PATTERNS.some((re) => re.test(key)) && !USER_SETTINGS.has(key))
       || key === 'ANTHROPIC_BASE_URL'
     if (insideClaudeSession && hostVariable) {

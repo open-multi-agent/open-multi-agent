@@ -66,6 +66,11 @@ describe('cleanAgentEnv', () => {
     const base = { ANTHROPIC_BASE_URL: 'https://gateway.example', CLAUDE_CODE_USE_VERTEX: '1', CLAUDE_CODE_MAX_OUTPUT_TOKENS: '8000' }
     expect(cleanAgentEnv(base)).toEqual({ env: base, removed: [] })
   })
+
+  it('drops the variable the desktop app sets to run its binary as Node, so agents can start Electron apps', () => {
+    expect(cleanAgentEnv({ PATH: '/bin', ELECTRON_RUN_AS_NODE: '1' })).toEqual({ env: { PATH: '/bin' }, removed: ['ELECTRON_RUN_AS_NODE'] })
+    expect(cleanAgentEnv({ ELECTRON_RUN_AS_NODE: '1' }, { ELECTRON_RUN_AS_NODE: '1' }).env).toEqual({ ELECTRON_RUN_AS_NODE: '1' })
+  })
 })
 
 describe('workspace comparison', () => {

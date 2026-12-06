@@ -2,15 +2,16 @@
 // and nothing more: it starts the service that ships inside the app, points
 // one window at it, and stops the service when the app quits.
 import { createWriteStream, type WriteStream } from 'node:fs'
-import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { app, BrowserWindow, dialog, ipcMain, shell, type IpcMainInvokeEvent } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, session, shell, type IpcMainInvokeEvent } from 'electron'
 import { IPC, type DesktopAppInfo } from './bridge.js'
 import { startService, ServiceStartError, type RunningService } from './service.js'
 import { checkForUpdate, type UpdateCheck } from './update.js'
 
 const PRODUCT_NAME = 'OMA Projects'
+const ALLOWED_PERMISSIONS: ReadonlySet<string> = new Set(['clipboard-sanitized-write', 'fullscreen'])
 const here = dirname(fileURLToPath(import.meta.url))
 
 // Electron's own data (cache, local storage) goes in a subfolder, beside the
@@ -62,11 +63,19 @@ async function lastPort(): Promise<number> {
   }
 }
 
+function writeLog(text: string): void {
+  if (log !== undefined && !log.writableEnded) log.write(text)
+}
+
 async function launchService(): Promise<RunningService> {
   const logFile = join(app.getPath('logs'), 'service.log')
   await mkdir(dirname(logFile), { recursive: true })
   log?.end()
+  // Keep the previous run's log, which explains a crash the person restarts from.
+  await rename(logFile, join(dirname(logFile), 'service.previous.log')).catch(() => undefined)
   log = createWriteStream(logFile, { flags: 'w' })
+  // A log that cannot be written must not take the app down.
+  log.on('error', () => undefined)
   const start = (port: number) =>
     startService({
       // Electron's binary runs the service as plain Node. The variable stays
@@ -76,7 +85,7 @@ async function launchService(): Promise<RunningService> {
       cliPath: serviceCli(),
       port,
       env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
-      onOutput: (chunk) => log?.write(chunk),
+      onOutput: writeLog,
     })
   const preferred = await lastPort()
   let running: RunningService
@@ -174,7 +183,7 @@ function fromServicePage(event: IpcMainInvokeEvent): boolean {
 
 function startUpdateCheck(): Promise<UpdateCheck> {
   update = checkForUpdate({ currentVersion: app.getVersion() }).then((result) => {
-    log?.write(`update check: ${result.status}${result.latestVersion ? ` (latest ${result.latestVersion})` : ''}${result.error ? `: ${result.error}` : ''}\n`)
+    writeLog(`update check: ${result.status}${result.latestVersion ? ` (latest ${result.latestVersion})` : ''}${result.error ? `: ${result.error}` : ''}\n`)
     return result
   })
   return update
@@ -199,8 +208,8 @@ async function stopServiceAndQuit(): Promise<void> {
   const running = service
   service = undefined
   try {
-    // The service's own stop path: it closes its server and cleans up the
-    // runs it started before it exits.
+    // The service's own stop path, the same as SIGTERM: RunningServer.close(),
+    // then exit. Whatever the service must clean up on exit belongs there.
     await running?.stop()
   } finally {
     log?.end()
@@ -238,6 +247,10 @@ if (!app.requestSingleInstanceLock()) {
   void app
     .whenReady()
     .then(async () => {
+      // The page needs no device or location access. Copy buttons write to
+      // the clipboard; everything else is refused.
+      session.defaultSession.setPermissionRequestHandler((_contents, permission, callback) => callback(ALLOWED_PERMISSIONS.has(permission)))
+      session.defaultSession.setPermissionCheckHandler((_contents, permission) => ALLOWED_PERMISSIONS.has(permission))
       service = await launchService()
       window = createWindow(service)
       void startUpdateCheck()

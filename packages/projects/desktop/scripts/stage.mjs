@@ -45,9 +45,12 @@ for (const file of ['LICENSE', 'README.md']) {
 }
 
 // Production dependencies, resolved the way Node resolves them from each
-// package's real location, then placed so Node finds the same copies under
-// stage/service/node_modules. Optional peer dependencies stay out, as they do
-// for anyone who installs core without its optional integrations.
+// package's real location and copied to the same place relative to the
+// service, so Node finds the same copies under stage/service. Optional peer
+// dependencies stay out, as they do for anyone who installs core without its
+// optional integrations.
+const repoRoot = await realpath(join(projects, '..', '..'))
+const projectsReal = await realpath(projects)
 const placed = new Map() // staged folder -> source folder
 const isWorkspace = (dir) => !dir.split(sep).includes('node_modules')
 
@@ -59,10 +62,24 @@ async function findPackage(name, fromDir) {
   }
 }
 
+/** Where a package folder goes: the service stands in for both the repository root and its own workspace. */
+async function stagedPath(source) {
+  const parts = relative(repoRoot, source).split(sep)
+  const first = parts.indexOf('node_modules')
+  const owner = join(repoRoot, ...parts.slice(0, first === -1 ? parts.length : first))
+  const inner = first === -1 ? [] : parts.slice(first)
+  if (owner === repoRoot || owner === projectsReal) return join(out, ...inner)
+  // Another workspace package, such as core, and anything nested inside it.
+  const { name } = await readJson(join(owner, 'package.json'))
+  return join(out, 'node_modules', name, ...inner)
+}
+
 async function copyPackage(source, target) {
   if (isWorkspace(source)) {
     // A workspace package ships what npm would publish, not its sources.
-    const { files = [] } = await readJson(join(source, 'package.json'))
+    const { name, files = [] } = await readJson(join(source, 'package.json'))
+    const patterns = files.filter((entry) => /[*?[\]!]/.test(entry))
+    if (patterns.length > 0) throw new Error(`stage: ${name} lists patterns in "files" (${patterns.join(', ')}); copy them here explicitly.`)
     await mkdir(target, { recursive: true })
     for (const entry of ['package.json', ...files]) {
       if (await exists(join(source, entry))) await cp(join(source, entry), join(target, entry), { recursive: true, filter: skipBuildNoise })
@@ -75,20 +92,20 @@ async function copyPackage(source, target) {
   })
 }
 
-async function install(name, source, parentTarget) {
-  const top = join(out, 'node_modules', name)
-  let target = top
-  if (placed.has(top)) {
-    if (placed.get(top) === source) return
-    target = join(parentTarget, 'node_modules', name)
-    if (placed.has(target)) return
+async function install(source) {
+  const target = await stagedPath(source)
+  if (placed.has(target)) {
+    if (placed.get(target) === source) return
+    // Two installed copies would land in one place, so one of them would
+    // resolve differently than it does in this checkout.
+    throw new Error(`stage: ${relative(repoRoot, placed.get(target))} and ${relative(repoRoot, source)} would both go to ${relative(out, target)}.`)
   }
   placed.set(target, source)
   await copyPackage(source, target)
-  await installDependencies(source, target)
+  await installDependencies(source)
 }
 
-async function installDependencies(source, target) {
+async function installDependencies(source) {
   const pkg = await readJson(join(source, 'package.json'))
   const optionalPeers = new Set(Object.entries(pkg.peerDependenciesMeta ?? {}).filter(([, meta]) => meta?.optional).map(([name]) => name))
   const required = [...Object.keys(pkg.dependencies ?? {}), ...Object.keys(pkg.peerDependencies ?? {}).filter((name) => !optionalPeers.has(name))]
@@ -99,11 +116,11 @@ async function installDependencies(source, target) {
       if (optional.includes(name)) continue
       throw new Error(`stage: ${pkg.name} needs ${name}, which is not installed. Run npm ci at the repository root.`)
     }
-    await install(name, found, target)
+    await install(found)
   }
 }
 
-await installDependencies(await realpath(projects), out)
+await installDependencies(projectsReal)
 console.log(`stage: ${placed.size} packages in ${relative(process.cwd(), join(out, 'node_modules')) || '.'}`)
 for (const target of [...placed.keys()].sort()) console.log(`  ${relative(out, target)}`)
 

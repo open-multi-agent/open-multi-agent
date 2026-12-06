@@ -13,7 +13,7 @@ The [`Projects desktop`](../../../.github/workflows/projects-desktop.yml) workfl
 | Pull request, push to `main`, manual run on a branch | `0.0.0-dev.<run number>` | Ad hoc, never notarized; no secrets reach the job | dmg files for arm64 and x64 as a workflow artifact, kept 14 days |
 | `projects-v*` tag, or a manual run on such a tag | From the tag | Developer ID and notarization when the secrets below exist; otherwise ad hoc with a warning | The same artifact, plus a **draft** GitHub release with both dmg files |
 
-The draft is created with `--latest=false`, so publishing it later does not move the repository's Latest badge off the npm packages' release. A rerun on the same tag replaces the files of a release that is still a draft and refuses to touch one that is already published.
+A rerun on the same tag replaces the files of a release that is still a draft and refuses to touch one that is already published.
 
 ## Secrets
 
@@ -26,6 +26,8 @@ Set these as Actions secrets on the repository. Until they exist, release builds
 | `APPLE_ID` | The Apple Account email of a member of the developer team |
 | `APPLE_APP_SPECIFIC_PASSWORD` | An app-specific password for that account, from account.apple.com, Sign-In and Security |
 | `APPLE_TEAM_ID` | The 10-character Team ID from the Membership page of the developer account |
+
+Signing needs both certificate secrets; with only one of them the build stays ad hoc and warns. It is worth putting all five in a GitHub environment that only `projects-v*` tags can use and naming that environment in the workflow, since anyone who can push a branch here can otherwise change a workflow to read repository secrets.
 
 The certificate needs a paid Apple Developer Program membership; only the Account Holder can create a Developer ID certificate. The certificate signs; the other three notarize. With the certificate alone the build is signed but not notarized, which still makes macOS warn.
 
@@ -42,8 +44,8 @@ The certificate needs a paid Apple Developer Program membership; only the Accoun
    ```
 
 3. Wait for `Projects desktop` on the tag to finish. Check the log: the `signing:` lines say signed and notarized, and `Check the apps` ran `stapler validate` and `spctl --assess`.
-4. Download both dmg files from the draft release and check them on a Mac that has never run a development build: double-click opens the app without an "unidentified developer" or "damaged" warning, and the app creates a project. Also run `spctl --assess --type open --context context:primary-signature --verbose=2 <file>.dmg` and `xcrun stapler validate "/Volumes/OMA Projects/OMA Projects.app"` with the dmg mounted.
-5. Write the release notes on the draft and publish it. The app's update check then tells people on older versions.
+4. Download both dmg files from the draft release and check them on a Mac that has never run a development build: double-click opens the app without an "unidentified developer" or "damaged" warning, and the app creates a project. With the dmg mounted, `xcrun stapler validate "/Volumes/OMA Projects/OMA Projects.app"` and `spctl --assess --type execute --verbose=2 "/Volumes/OMA Projects/OMA Projects.app"` both pass. The dmg itself is not signed; the app inside it is signed, notarized, and stapled.
+5. Write the release notes on the draft, then publish it with `gh release edit projects-v0.1.0 --draft=false --latest=false`, or on the web page with "Set as the latest release" unticked: the Latest badge belongs to the npm packages' release. The app's update check then tells people on older versions.
 
 A broken release is never edited in place: delete the draft, or publish a new version.
 
