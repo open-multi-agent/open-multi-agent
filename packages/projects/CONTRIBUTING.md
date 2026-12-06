@@ -42,6 +42,7 @@ web/src/i18n/                UI string tables: en.ts and zh-CN.ts
 tests/                       unit tests
 scripts/smoke.mjs            smoke test for the built service
 scripts/live-workline.ts     live checks of the drivers against a signed-in agent (never in CI)
+scripts/live-template.ts     runs a template end to end on signed-in agents, with acceptance (never in CI)
 ```
 
 ## Service and UI
@@ -158,6 +159,8 @@ The UI is in Chinese and English. Every string it shows comes from the tables in
 ## Project templates
 
 A template is a folder with a `template.yaml` that fixes a project's worklines, deliverables, and acceptance rules; loading one gives an OMA `PlanArtifact`. The format, where templates are found, and the loader API are in [Project templates](../../docs/project-templates.md). Start a new template by copying [`sample-template/`](sample-template/), and change the format and that page together.
+
+`npx tsx scripts/live-template.ts --goal "..."` runs a template end to end on signed-in agents: the coordinator writes the briefs, OMA runs the plan with each workline on `worklineBackend`, and each workline is accepted as it finishes (the template's script checks, then its rubric through `Coordinator.review`) and redone once with the reasons if it fails. `--template` picks the template folder (default `templates/research-consulting`), `--agent` the workline agent, `--coordinator` the coordinator and reviewer, and `--input id=value` the template inputs. It writes the project to a temporary folder and a record of timings and acceptance results to `.oma/live-template.json` there. It uses the agents' quota and is not part of `npm test`.
 
 ## Code from Open Design
 
