@@ -19,6 +19,8 @@ async function userRepo(base: string): Promise<string> {
   git(repo, 'init', '-q', '-b', 'main')
   git(repo, 'config', 'user.email', 'dev@example.com')
   git(repo, 'config', 'user.name', 'Dev')
+  // Compare file contents byte for byte on Windows too.
+  git(repo, 'config', 'core.autocrlf', 'false')
   await writeFile(join(repo, 'app.txt'), 'v1\n')
   git(repo, 'add', '.')
   git(repo, 'commit', '-q', '-m', 'init')
