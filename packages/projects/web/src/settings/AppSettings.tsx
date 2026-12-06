@@ -1,10 +1,10 @@
 import { useState } from 'react'
 import { Check, LoaderCircle, RotateCw } from 'lucide-react'
-import { AGENT_IDS, AGENT_NAMES } from '@/api/agents'
+import { AGENT_IDS, AGENT_NAMES, type AgentId } from '@/api/agents'
 import { APP_VERSION, checkForUpdate, type UpdateCheck } from '@/api/updates'
 import { ExperimentalTag, InstallButton, SignInButton } from '@/agents/AgentActions'
 import { useAgents } from '@/agents/AgentsProvider'
-import { shownStatus, type AgentRow } from '@/agents/state'
+import { stateKey } from '@/agents/state'
 import { useShell, type AppSettingsTab } from '@/app/shell'
 import { AgentSelect } from '@/components/agent-select'
 import { SettingsGroup, SettingsRow, SettingsWindow } from '@/components/settings-window'
@@ -15,68 +15,98 @@ import { useI18n } from '@/i18n/I18nProvider'
 
 function AgentsPane() {
   const { t } = useI18n()
-  const { rows, rechecking, recheck, defaultAgent, setDefaultAgent } = useAgents()
+  const { statuses, checking, recheck, defaultAgent, setPreferredAgent, testing, testConnection } = useAgents()
 
-  const outcome = (row: AgentRow) => {
-    const status = shownStatus(row)
-    if (row.phase === 'checking' && status === null) {
+  const outcome = (id: AgentId) => {
+    const status = statuses[id]
+    if (checking || testing.includes(id)) {
       return (
         <span className="flex items-center gap-1.5 text-xs text-muted-foreground">
           <LoaderCircle className="size-3.5 animate-spin text-subtle" />
-          {t('agent.checking')}
+          {testing.includes(id) ? t('agent.testing') : t('agent.checking')}
         </span>
       )
     }
     if (status === null) return <span className="text-xs text-muted-foreground">{t('agent.checkFailed')}</span>
+    const testButton = (
+      <Button variant="outline" size="xs" onClick={() => testConnection(id)}>
+        {t('agent.test')}
+      </Button>
+    )
     if (status.state === 'ready') {
+      // Signed in as far as anyone can tell without a connection test (DeepSeek Harness has no login check).
+      if (status.login.state === 'unknown') {
+        return (
+          <>
+            <span className="text-xs text-muted-foreground">{t('agent.unverified')}</span>
+            {testButton}
+          </>
+        )
+      }
       return (
-        <span className="flex items-center gap-1 text-xs text-muted-foreground">
-          <Check className="size-3.5 text-brand" />
-          {t('agent.ready')}
-        </span>
+        <>
+          <span className="flex items-center gap-1 text-xs text-muted-foreground">
+            <Check className="size-3.5 text-brand" />
+            {t('agent.ready')}
+          </span>
+          {testButton}
+        </>
       )
     }
     return (
       <>
-        <span className="text-xs text-muted-foreground">{status.state === 'signedOut' ? t('agent.signedOut') : t('agent.notInstalled')}</span>
-        {status.state === 'signedOut' ? <SignInButton status={status} /> : <InstallButton status={status} />}
+        <span className="text-xs text-muted-foreground">{t(stateKey(status))}</span>
+        {status.next?.action === 'sign_in' && <SignInButton status={status} />}
+        {status.next?.action === 'install' && <InstallButton status={status} />}
+        {(status.next?.action === 'retry' || status.next?.action === 'test_connection') && testButton}
       </>
     )
+  }
+
+  const details = (id: AgentId): string | null => {
+    const status = statuses[id]
+    if (status === null || status.executable === null) return null
+    const parts = [status.version, status.executable.path]
+    const connection = status.connection
+    if (connection !== null) {
+      parts.push(connection.ok ? t('agent.testPassed', { ms: connection.latencyMs }) : t('agent.testFailed'))
+    }
+    return parts.filter((part) => part !== null).join(' · ')
   }
 
   return (
     <div>
       <div className="-mt-1 mb-2 flex h-7 items-center">
         <h3 className="text-[13px] font-semibold">{t('settings.agentsTitle')}</h3>
-        <Button variant="ghost" size="sm" className="-mr-2 ml-auto text-muted-foreground" onClick={() => recheck()} disabled={rechecking}>
-          {rechecking ? <LoaderCircle className="animate-spin" /> : <RotateCw />}
+        <Button variant="ghost" size="sm" className="-mr-2 ml-auto text-muted-foreground" onClick={() => recheck()} disabled={checking}>
+          {checking ? <LoaderCircle className="animate-spin" /> : <RotateCw />}
           {t('agent.recheck')}
         </Button>
       </div>
       <SettingsGroup>
         {AGENT_IDS.map((id) => {
-          const status = shownStatus(rows[id])
-          const details = status !== null && status.path !== null ? [status.version, status.path].filter((part) => part !== null).join(' · ') : null
+          const status = statuses[id]
+          const desc = details(id)
           return (
             <SettingsRow
               key={id}
               className="min-h-[52px]"
               label={
                 <span className="flex items-baseline gap-2 font-medium" data-agent={id}>
-                  {AGENT_NAMES[id]}
+                  {status?.name ?? AGENT_NAMES[id]}
                   <ExperimentalTag status={status} />
                 </span>
               }
-              desc={details !== null ? <span className="font-mono">{details}</span> : undefined}
+              desc={desc !== null ? <span className="font-mono">{desc}</span> : undefined}
             >
-              {outcome(rows[id])}
+              {outcome(id)}
             </SettingsRow>
           )
         })}
       </SettingsGroup>
       <SettingsGroup className="mt-6">
         <SettingsRow label={t('settings.defaultAgent')}>
-          <AgentSelect value={defaultAgent} onChange={setDefaultAgent} label={t('settings.defaultAgent')} className="h-7 text-[13px] [&_svg]:opacity-100" />
+          <AgentSelect value={defaultAgent} onChange={setPreferredAgent} label={t('settings.defaultAgent')} className="h-7 text-[13px] [&_svg]:opacity-100" />
         </SettingsRow>
       </SettingsGroup>
     </div>

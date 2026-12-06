@@ -1,19 +1,19 @@
 import { RotateCw } from 'lucide-react'
 import { useLocation } from 'wouter'
-import { AGENT_IDS, AGENT_NAMES } from '@/api/agents'
+import { AGENT_IDS, AGENT_NAMES, type AgentId } from '@/api/agents'
 import { ExperimentalTag, InstallButton, SignInButton } from '@/agents/AgentActions'
 import { useAgents } from '@/agents/AgentsProvider'
-import { shownStatus, type AgentRow } from '@/agents/state'
+import { stateKey } from '@/agents/state'
 import { Logo, ProgressRing, StatusIcon } from '@/components/common'
 import { Button } from '@/components/ui/button'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n/I18nProvider'
 
-/** P01: first launch. One row per agent with only the outcome; details live in settings. */
+/** P01: first launch. One row per agent with only the outcome; versions, paths, and connection tests live in settings. */
 export function Onboarding() {
   const { t } = useI18n()
   const [, navigate] = useLocation()
-  const { rows, usable, recheck, finishOnboarding } = useAgents()
+  const { statuses, usable, checking, failed, recheck, finishOnboarding } = useAgents()
 
   const recheckButton = (
     <Tooltip>
@@ -26,9 +26,9 @@ export function Onboarding() {
     </Tooltip>
   )
 
-  const outcome = (row: AgentRow) => {
-    const status = shownStatus(row)
-    if (row.phase === 'checking' && status === null) {
+  const outcome = (id: AgentId) => {
+    const status = statuses[id]
+    if (checking || (status === null && !failed)) {
       return (
         <>
           <ProgressRing progress={0.3} className="size-3.5 animate-spin" />
@@ -54,8 +54,17 @@ export function Onboarding() {
     }
     return (
       <>
-        {status.state === 'signedOut' ? t('agent.signedOut') : t('agent.notInstalled')}
-        <span className="ml-1">{status.state === 'signedOut' ? <SignInButton status={status} /> : <InstallButton status={status} />}</span>
+        {t(stateKey(status))}
+        {status.next?.action === 'sign_in' && (
+          <span className="ml-1">
+            <SignInButton status={status} />
+          </span>
+        )}
+        {status.next?.action === 'install' && (
+          <span className="ml-1">
+            <InstallButton status={status} />
+          </span>
+        )}
         {recheckButton}
       </>
     )
@@ -72,10 +81,10 @@ export function Onboarding() {
           {AGENT_IDS.map((id) => (
             <li key={id} data-agent={id} className="flex h-[52px] items-center gap-3 px-4">
               <span className="flex items-baseline gap-2 font-medium">
-                {AGENT_NAMES[id]}
-                <ExperimentalTag status={shownStatus(rows[id])} />
+                {statuses[id]?.name ?? AGENT_NAMES[id]}
+                <ExperimentalTag status={statuses[id]} />
               </span>
-              <div className="ml-auto flex items-center gap-2 text-muted-foreground">{outcome(rows[id])}</div>
+              <div className="ml-auto flex items-center gap-2 text-muted-foreground">{outcome(id)}</div>
             </li>
           ))}
         </ul>

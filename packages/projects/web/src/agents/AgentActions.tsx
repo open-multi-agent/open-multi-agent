@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Check, Copy } from 'lucide-react'
-import { AGENT_NAMES, type AgentStatus } from '@/api/agents'
+import type { AgentStatus } from '@/api/agents'
 import { Button } from '@/components/ui/button'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { useI18n } from '@/i18n/I18nProvider'
@@ -19,17 +19,16 @@ export function SignInButton({ status }: { status: AgentStatus }) {
     return () => window.clearTimeout(timer)
   }, [copied])
 
-  const command = status.loginCommand
-  if (command === null) return null
+  const command = status.next?.action === 'sign_in' ? status.next.command : status.loginCommand
   return (
     <Popover>
       <PopoverTrigger asChild>
-        <Button variant="outline" size="xs" aria-label={t('agent.signInFor', { name: AGENT_NAMES[status.id] })}>
+        <Button variant="outline" size="xs" aria-label={t('agent.signInFor', { name: status.name })}>
           {t('agent.signIn')}
         </Button>
       </PopoverTrigger>
       <PopoverContent align="end" className="w-80 text-[13px]">
-        <p className="text-muted-foreground">{t('agent.signInHint')}</p>
+        <p className="text-muted-foreground">{t(status.id === 'dsh' ? 'agent.signInHintDsh' : 'agent.signInHint')}</p>
         <div className="mt-3 flex h-8 items-center gap-2 rounded-md border bg-muted pr-1 pl-2.5">
           <code className="min-w-0 flex-1 truncate font-mono text-xs">{command}</code>
           <Button
@@ -51,12 +50,13 @@ export function SignInButton({ status }: { status: AgentStatus }) {
   )
 }
 
-/** "Install" for an agent that is not installed: opens its official install page. */
+/** "Install" for an agent that is not installed or cannot run: opens its official install page. */
 export function InstallButton({ status }: { status: AgentStatus }) {
   const { t } = useI18n()
+  const url = status.next?.action === 'install' ? status.next.url : status.installUrl
   return (
     <Button asChild variant="outline" size="xs">
-      <a href={status.installUrl} target="_blank" rel="noreferrer" aria-label={t('agent.installFor', { name: AGENT_NAMES[status.id] })}>
+      <a href={url} target="_blank" rel="noreferrer" aria-label={t('agent.installFor', { name: status.name })}>
         {t('agent.install')}
       </a>
     </Button>
@@ -66,6 +66,6 @@ export function InstallButton({ status }: { status: AgentStatus }) {
 /** Plain grey "Experimental" after an agent's name. */
 export function ExperimentalTag({ status }: { status: AgentStatus | null }) {
   const { t } = useI18n()
-  if (status?.experimental !== true) return null
+  if (status === null || !status.experimental) return null
   return <span className="text-xs font-normal text-subtle">{t('agent.experimental')}</span>
 }

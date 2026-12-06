@@ -1,7 +1,7 @@
 import { Check, ChevronDown } from 'lucide-react'
 import { AGENT_IDS, AGENT_NAMES, type AgentId } from '@/api/agents'
 import { useAgents } from '@/agents/AgentsProvider'
-import { shownStatus } from '@/agents/state'
+import { stateKey } from '@/agents/state'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { useI18n } from '@/i18n/I18nProvider'
 import { cn } from '@/lib/utils'
@@ -21,7 +21,7 @@ export function AgentSelect({
   label?: string
 }) {
   const { t } = useI18n()
-  const { rows, usable } = useAgents()
+  const { statuses, usable } = useAgents()
   const current = value === null ? t('agent.none') : AGENT_NAMES[value]
   return (
     <DropdownMenu>
@@ -38,25 +38,15 @@ export function AgentSelect({
           <ChevronDown className="size-3 opacity-0 transition-opacity group-hover:opacity-100 group-data-[state=open]:opacity-100" />
         </button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align={align} className="w-52">
+      <DropdownMenuContent align={align} className="w-56">
         {AGENT_IDS.map((id) => {
           const ok = usable.includes(id)
-          const state = shownStatus(rows[id])?.state ?? (rows[id].phase === 'failed' ? 'failed' : 'checking')
+          const status = statuses[id]
           return (
             <DropdownMenuItem key={id} disabled={!ok} onSelect={() => onChange(id)} className="data-[disabled]:opacity-50">
               <span className="w-4">{id === value && <Check className="size-3.5" />}</span>
               {AGENT_NAMES[id]}
-              {!ok && (
-                <span className="ml-auto text-xs text-subtle">
-                  {state === 'signedOut'
-                    ? t('agent.signedOut')
-                    : state === 'notInstalled'
-                      ? t('agent.notInstalled')
-                      : state === 'failed'
-                        ? t('agent.checkFailed')
-                        : t('agent.checking')}
-                </span>
-              )}
+              {!ok && <span className="ml-auto text-xs text-subtle">{status === null ? t('agent.checking') : t(stateKey(status))}</span>}
             </DropdownMenuItem>
           )
         })}

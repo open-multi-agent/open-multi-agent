@@ -1,21 +1,28 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { AGENT_IDS, detectAgent, getPreferences, updatePreferences, type AgentId } from '@/api/agents'
-import { effectiveDefault, INITIAL_ROWS, needsOnboarding, usableAgents, type AgentRow, type AgentRows } from './state'
+import { listAgents, rescanAgents, setPreferredAgent, testAgentConnection, type AgentId, type AgentsOverview } from '@/api/agents'
+import { needsOnboarding, NO_STATUSES, statusesOf, usableAgents, type AgentStatuses } from './state'
 
 const ONBOARDED_KEY = 'oma-projects.onboarded'
 /** Coming back to the window re-checks at most this often. */
 const FOCUS_RECHECK_MS = 3000
 
 interface AgentsValue {
-  readonly rows: AgentRows
+  readonly statuses: AgentStatuses
   readonly usable: readonly AgentId[]
-  /** True while a re-check the user asked for is running. */
-  readonly rechecking: boolean
+  /** True while a scan runs whose result should replace what is on screen: the first one, or one the user asked for. */
+  readonly checking: boolean
+  /** True when the service could not be reached and there is no earlier result. */
+  readonly failed: boolean
   /** Detect every agent again. `quiet` keeps the last results on screen while it runs. */
   readonly recheck: (options?: { quiet?: boolean }) => void
-  /** The agent used when nothing else is chosen: the saved choice if usable, else the first usable agent. */
+  /** The agent new work uses, as the service decides it. */
   readonly defaultAgent: AgentId | null
-  readonly setDefaultAgent: (id: AgentId) => void
+  /** The agent the user picked, or null for automatic. */
+  readonly preferredAgent: AgentId | null
+  readonly setPreferredAgent: (id: AgentId | null) => void
+  /** Agents whose connection test is running. */
+  readonly testing: readonly AgentId[]
+  readonly testConnection: (id: AgentId) => void
   /** Whether the app shows onboarding instead of the screen asked for. */
   readonly needsOnboarding: boolean
   /** Record that the user pressed "Get started". */
@@ -33,85 +40,75 @@ function readOnboarded(): boolean {
 }
 
 /**
- * Detects the agents on this computer when the app opens, again when the
- * window comes back to the front, and when the user asks. Each agent reports
- * on its own, so a usable agent shows as soon as it is found.
+ * Asks the service for the agents on this computer when the app opens, scans
+ * again when the window comes back to the front, and when the user asks.
  */
 export function AgentsProvider({ children }: { children: ReactNode }) {
-  const [rows, setRows] = useState<AgentRows>(INITIAL_ROWS)
-  const [rechecking, setRechecking] = useState(false)
-  const [preferred, setPreferred] = useState<AgentId | null>(null)
+  const [overview, setOverview] = useState<AgentsOverview | null>(null)
+  const [checking, setChecking] = useState(true)
+  const [failed, setFailed] = useState(false)
+  const [testing, setTesting] = useState<readonly AgentId[]>([])
   const [onboarded, setOnboarded] = useState(readOnboarded)
   const round = useRef(0)
   const controller = useRef<AbortController | null>(null)
   const lastCheck = useRef(0)
 
-  const setRow = useCallback((id: AgentId, row: AgentRow) => setRows((cur) => ({ ...cur, [id]: row })), [])
+  const load = useCallback((request: (signal: AbortSignal) => Promise<AgentsOverview>, quiet: boolean) => {
+    controller.current?.abort()
+    const abort = new AbortController()
+    controller.current = abort
+    const current = ++round.current
+    lastCheck.current = Date.now()
+    if (!quiet) setChecking(true)
+    request(abort.signal).then(
+      (next) => {
+        if (round.current !== current) return
+        setOverview(next)
+        setFailed(false)
+        setChecking(false)
+      },
+      () => {
+        if (round.current !== current || abort.signal.aborted) return
+        setFailed(true)
+        setChecking(false)
+      },
+    )
+  }, [])
 
-  const recheck = useCallback(
-    ({ quiet = false }: { quiet?: boolean } = {}) => {
-      controller.current?.abort()
-      const abort = new AbortController()
-      controller.current = abort
-      const current = ++round.current
-      lastCheck.current = Date.now()
-      if (!quiet) setRechecking(true)
-      setRows((cur) => {
-        const next = { ...cur }
-        for (const id of AGENT_IDS) {
-          const row = cur[id]
-          const previous = row.phase === 'done' ? row.status : row.phase === 'checking' ? row.previous : null
-          next[id] = { phase: 'checking', previous: quiet ? previous : null }
-        }
-        return next
-      })
-      const checks = AGENT_IDS.map((id) =>
-        detectAgent(id, { fresh: true, signal: abort.signal }).then(
-          (status) => {
-            if (round.current === current) setRow(id, { phase: 'done', status })
-          },
-          () => {
-            if (round.current === current && !abort.signal.aborted) setRow(id, { phase: 'failed' })
-          },
-        ),
-      )
-      void Promise.all(checks).then(() => {
-        if (round.current === current) setRechecking(false)
-      })
-    },
-    [setRow],
-  )
+  const recheck = useCallback(({ quiet = false }: { quiet?: boolean } = {}) => load(rescanAgents, quiet), [load])
 
   useEffect(() => {
-    recheck({ quiet: true })
-    const abort = new AbortController()
-    getPreferences(abort.signal)
-      .then((prefs) => setPreferred(prefs.defaultAgent))
-      .catch(() => {
-        // Without saved preferences the first usable agent is the default.
-      })
+    load(listAgents, false)
     const onFront = () => {
       if (document.visibilityState !== 'visible') return
       if (Date.now() - lastCheck.current < FOCUS_RECHECK_MS) return
-      recheck({ quiet: true })
+      load(rescanAgents, true)
     }
     window.addEventListener('focus', onFront)
     document.addEventListener('visibilitychange', onFront)
     return () => {
-      abort.abort()
       controller.current?.abort()
       window.removeEventListener('focus', onFront)
       document.removeEventListener('visibilitychange', onFront)
     }
-  }, [recheck])
+  }, [load])
 
-  const setDefaultAgent = useCallback((id: AgentId) => {
-    setPreferred(id)
-    updatePreferences({ defaultAgent: id })
-      .then((prefs) => setPreferred(prefs.defaultAgent))
-      .catch(() => {
-        // Kept for this session; the next launch falls back to the first usable agent.
-      })
+  const choosePreferred = useCallback((id: AgentId | null) => {
+    setPreferredAgent(id).then(setOverview, () => {
+      // The choice did not save; the list keeps showing the service's default.
+    })
+  }, [])
+
+  const testConnection = useCallback((id: AgentId) => {
+    setTesting((cur) => (cur.includes(id) ? cur : [...cur, id]))
+    testAgentConnection(id)
+      .then(
+        ({ agent }) => setOverview((cur) => (cur === null ? cur : { ...cur, agents: cur.agents.map((a) => (a.id === id ? agent : a)) })),
+        () => {
+          // The test request itself failed; the row keeps its last status.
+        },
+      )
+      .finally(() => setTesting((cur) => cur.filter((x) => x !== id)))
   }, [])
 
   const finishOnboarding = useCallback(() => {
@@ -123,19 +120,23 @@ export function AgentsProvider({ children }: { children: ReactNode }) {
     }
   }, [])
 
-  const value = useMemo<AgentsValue>(
-    () => ({
-      rows,
-      usable: usableAgents(rows),
-      rechecking,
+  const value = useMemo<AgentsValue>(() => {
+    const statuses = overview === null ? NO_STATUSES : statusesOf(overview)
+    return {
+      statuses,
+      usable: usableAgents(statuses),
+      checking,
+      failed: failed && overview === null,
       recheck,
-      defaultAgent: effectiveDefault(preferred, rows),
-      setDefaultAgent,
-      needsOnboarding: needsOnboarding(onboarded, rows),
+      defaultAgent: overview?.defaultAgent ?? null,
+      preferredAgent: overview?.preferredAgent ?? null,
+      setPreferredAgent: choosePreferred,
+      testing,
+      testConnection,
+      needsOnboarding: needsOnboarding(onboarded, statuses),
       finishOnboarding,
-    }),
-    [rows, rechecking, recheck, preferred, setDefaultAgent, onboarded, finishOnboarding],
-  )
+    }
+  }, [overview, checking, failed, recheck, choosePreferred, testing, testConnection, onboarded, finishOnboarding])
   return <AgentsContext.Provider value={value}>{children}</AgentsContext.Provider>
 }
 
