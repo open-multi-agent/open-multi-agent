@@ -4,6 +4,10 @@
  * management and the UI); keep changes additive.
  */
 
+import type { FailureCategory, FailureNextStep } from '../failure.js'
+
+export type { FailureCategory, FailureNextStep } from '../failure.js'
+
 /** Agents a workline can run on. */
 export type WorklineAgentId = 'claude-code' | 'codex'
 
@@ -41,7 +45,7 @@ export type WorklineEvent =
    * process starts and again while the agent retries its connection (Codex
    * retries a rejected sign-in for about 30 s before failing, and reconnects
    * mid-run after a network drop), `running` once the agent's output arrives
-   * and again when it resumes after a reconnect.
+   * and again when it resumes after a reconnect or after a `stalled` event.
    */
   | { type: 'status'; status: 'connecting' | 'running'; detail?: string }
   /** The agent's own session or thread id, and the model it resolved. */
@@ -72,8 +76,29 @@ export type WorklineEvent =
   /** An interjection was delivered to the agent. */
   | { type: 'user_message'; text: string }
   | ({ type: 'usage' } & WorklineUsage)
-  /** An error the agent reported. `retrying: true` means the agent keeps going. */
-  | { type: 'error'; message: string; retrying: boolean; code?: string }
+  /**
+   * An error the agent reported, or a failure to start or run it.
+   * `retrying: true` means the agent is retrying on its own and the run keeps
+   * going. `category` and `next` say why it failed and what to do (see
+   * `failure.ts`); they are set on every error event. `code` is the agent's
+   * own error code when it gives one (Codex `codexErrorInfo`, an HTTP status
+   * from Claude Code), for diagnostics only.
+   */
+  | {
+      type: 'error'
+      message: string
+      retrying: boolean
+      category: FailureCategory
+      next: FailureNextStep
+      code?: string
+    }
+  /**
+   * No output from the agent for `silentMs` (default 10 minutes, see
+   * `StartWorklineOptions.stallAfterMs`). Sent once per silence; the run is not
+   * stopped. When output resumes, a `status: running` event follows. Time the
+   * agent spends reconnecting after a retrying error does not count.
+   */
+  | { type: 'stalled'; silentMs: number }
   /** Always the last event of a run. */
   | {
       type: 'done'

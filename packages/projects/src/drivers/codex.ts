@@ -18,6 +18,7 @@ import {
   WorklineInterjectError,
   WorklineSession,
   clip,
+  errorEvent,
   stripAnsi,
   type StartWorklineOptions,
   type WorklineRun,
@@ -42,6 +43,8 @@ export class CodexTranslator {
   turn: { status: string; error?: string } | undefined
   /** The last error the agent reported without retrying. */
   lastError: string | undefined
+  /** `codexErrorInfo` of the last error, retrying or not. */
+  lastErrorInfo: unknown
   /** The run's own thread and turn; notifications about others (such as sub-agent threads) are ignored. */
   threadId: string | undefined
   turnId: string | undefined
@@ -81,10 +84,13 @@ export class CodexTranslator {
       }
       case 'error': {
         const message = String(params.error?.message ?? 'Codex reported an error')
-        const code = codexErrorCode(params.error?.codexErrorInfo)
+        const info = params.error?.codexErrorInfo
+        const code = codexErrorCode(info)
         const retrying = params.willRetry === true
         if (!retrying) this.lastError = message
-        const event: WorklineEvent = { type: 'error', message, retrying, ...(code ? { code } : {}) }
+        this.lastErrorInfo = info
+        const details = typeof params.error?.additionalDetails === 'string' ? params.error.additionalDetails : undefined
+        const event: WorklineEvent = errorEvent(message, retrying, { codexErrorInfo: info, extraText: details }, code)
         return retrying ? [event, { type: 'status', status: 'connecting', detail: message }] : [event]
       }
       case 'turn/completed': {
@@ -303,6 +309,7 @@ export function startCodex(options: StartWorklineOptions): WorklineRun {
   let stopped = false
   let stderr = ''
   let spawnError: string | undefined
+  let spawnErrorCode: string | undefined
   let settleTurn: () => void = () => {}
   const turnSettled = new Promise<void>((resolve) => {
     settleTurn = resolve
@@ -330,12 +337,16 @@ export function startCodex(options: StartWorklineOptions): WorklineRun {
       processGroup: options.processGroup,
     })
     session.emit({ type: 'status', status: 'connecting' })
+    child.stdout.on('data', () => session.activity())
     child.stderr.on('data', (chunk: Buffer) => {
+      session.activity()
       stderr = (stderr + stripAnsi(chunk.toString('utf8'))).slice(-8192)
     })
-    child.once('error', (err) => {
+    child.once('error', (err: NodeJS.ErrnoException) => {
       spawnError = err.message
+      spawnErrorCode = err.code
     })
+    session.startWatchdog()
     void waitForExit(child).then(() => settleTurn())
     rpc = new RpcPeer(child)
     rpc.onNotification = (method, params) => {
@@ -383,8 +394,8 @@ export function startCodex(options: StartWorklineOptions): WorklineRun {
       delay(3000).then(() => false),
     ])
     if (!exitedInTime) await stopProcessTree(child)
-    // The app-server's own children (git) outlive it; clear its group.
-    if ((options.processGroup ?? 'own') === 'own') clearProcessGroup(child.pid)
+    // The app-server's own children (git, shell commands in groups of their own) outlive it.
+    clearProcessGroup(child.pid)
     await waitForOutput(child)
   }
 
@@ -415,7 +426,13 @@ export function startCodex(options: StartWorklineOptions): WorklineRun {
       stderr.trim() ? clip(stderr.trim(), 2000) : undefined,
     ].filter((part, i, all): part is string => Boolean(part) && all.indexOf(part) === i).join('\n')
     // An error the agent reported has already been emitted as it arrived.
-    if (!translator.lastError) session.emit({ type: 'error', message: error || 'Codex exited before finishing the turn', retrying: false })
+    if (!translator.lastError) {
+      session.emit(errorEvent(error || 'Codex exited before finishing the turn', false, {
+        ...(spawnErrorCode ? { spawnErrorCode } : {}),
+        exitCode: child?.exitCode ?? null,
+        codexErrorInfo: translator.lastErrorInfo,
+      }))
+    }
     await session.finish({ ok: false, reason: 'failed', output: translator.finalText, error: error || 'Codex exited before finishing the turn' })
   })()
 

@@ -4,7 +4,7 @@
  *
  *   node runner.js --agent codex --events <file> [--inbox <file>] [--executable <path>]
  *                  [--effort <level>] [--model <name>] [--ignore <rel path>]... [--no-track-files]
- *                  [--keep-env <name>]...
+ *                  [--keep-env <name>]... [--stall-after-ms <ms>]
  *
  * The task prompt arrives on stdin and the working directory is the agent's.
  * Every event is appended to the events file as it happens; the agent's final
@@ -13,7 +13,9 @@
  * The agent runs in this process's group. OMA starts the runner as a group
  * leader and stops a run by killing that group, which then reaches the agent
  * and whatever it started; after a normal finish the runner kills what the
- * agent left in the group itself.
+ * agent left in the group itself. If the process that started the runner goes
+ * away without stopping it (the host crashed or was killed), the runner stops
+ * the agent itself.
  */
 import { appendFileSync, mkdirSync, readFileSync, statSync } from 'node:fs'
 import { open } from 'node:fs/promises'
@@ -36,6 +38,7 @@ const { values } = parseArgs({
     ignore: { type: 'string', multiple: true },
     'keep-env': { type: 'string', multiple: true },
     'no-track-files': { type: 'boolean' },
+    'stall-after-ms': { type: 'string' },
   },
   strict: true,
 })
@@ -68,6 +71,7 @@ const run = startWorkline({
   trackFiles: values['no-track-files'] ? false : { ignore: values.ignore ?? [] },
   ...(Object.keys(keepEnv).length > 0 ? { env: keepEnv } : {}),
   processGroup: leader ? 'inherit' : 'own',
+  ...(values['stall-after-ms'] !== undefined ? { stallAfterMs: Number(values['stall-after-ms']) } : {}),
   onEvent: (event) => appendFileSync(eventsFile, `${JSON.stringify(event)}\n`),
 })
 
@@ -121,16 +125,28 @@ if (values.inbox) {
 }
 
 let stopping = false
-for (const signal of ['SIGTERM', 'SIGINT'] as const) {
-  process.on(signal, () => {
-    if (stopping) return
-    stopping = true
-    void run.stop()
-  })
+const stopRun = () => {
+  if (stopping) return
+  stopping = true
+  void run.stop()
 }
+for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP'] as const) process.on(signal, stopRun)
+
+// The host normally stops the runner; if the host itself dies, nothing would.
+const PARENT_POLL_MS = 1000
+const parentPid = process.ppid
+const parentWatch = setInterval(() => {
+  try {
+    process.kill(parentPid, 0)
+  } catch {
+    stopRun()
+  }
+}, PARENT_POLL_MS)
+parentWatch.unref()
 
 const result = await run.done
 finished = true
+clearInterval(parentWatch)
 if (inboxTimer) clearInterval(inboxTimer)
 if (leader) killGroupMembers(process.pid)
 if (result.ok) {

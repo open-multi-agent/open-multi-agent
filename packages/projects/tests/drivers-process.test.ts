@@ -1,6 +1,7 @@
 // Runs the drivers against stand-in agents (tests/fixtures/drivers/fake-*.mjs)
-// that replay recorded output over stdio. POSIX only: the stand-ins start
-// through a shell script, and Windows process handling is not built yet.
+// that replay recorded output over stdio. The stand-ins start the way an
+// installed CLI does: through a shell script on POSIX and an npm-style `.cmd`
+// shim on Windows, from a folder whose path has a space in it.
 import { chmod, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -8,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import {
   WorklineInterjectError,
   startWorkline,
+  stopAllProcesses,
   type StartWorklineOptions,
   type WorklineEventRecord,
   type WorklineRun,
@@ -19,7 +21,7 @@ let work: string
 let logFile: string
 
 beforeEach(async () => {
-  dir = await mkdtemp(join(tmpdir(), 'oma-drivers-'))
+  dir = await mkdtemp(join(tmpdir(), 'oma drivers-'))
   work = join(dir, 'work')
   await import('node:fs/promises').then((fs) => fs.mkdir(work))
   logFile = join(dir, 'agent-log.jsonl')
@@ -30,12 +32,20 @@ afterEach(async () => {
   await rm(dir, { recursive: true, force: true })
 })
 
-/** A shell script that starts a stand-in agent, as an installed CLI would be started. */
+const IS_WINDOWS = process.platform === 'win32'
+
+/** A launcher that starts a stand-in agent, as an installed CLI would be started. */
 async function fakeExecutable(name: 'fake-codex.mjs' | 'fake-claude.mjs'): Promise<string> {
-  const file = join(dir, name.replace('.mjs', ''))
-  await writeFile(file, `#!/bin/sh\nexec "${process.execPath}" "${join(fixtures, name)}" "$@"\n`)
-  await chmod(file, 0o755)
-  return file
+  const base = join(dir, name.replace('.mjs', ''))
+  if (IS_WINDOWS) {
+    // The shape npm gives a CLI on Windows.
+    const file = `${base}.cmd`
+    await writeFile(file, `@echo off\r\n"${process.execPath}" "${join(fixtures, name)}" %*\r\n`)
+    return file
+  }
+  await writeFile(base, `#!/bin/sh\nexec "${process.execPath}" "${join(fixtures, name)}" "$@"\n`)
+  await chmod(base, 0o755)
+  return base
 }
 
 async function agentLog(): Promise<Array<Record<string, any>>> {
@@ -85,7 +95,7 @@ async function claude(extra: Partial<StartWorklineOptions> & { env?: Record<stri
   })
 }
 
-describe.skipIf(process.platform === 'win32')('Codex driver over app-server', () => {
+describe('Codex driver over app-server', () => {
   it('starts a never-asking, full-access thread and sends the effort with the turn', async () => {
     const run = await codex()
     await run.done
@@ -176,7 +186,17 @@ describe.skipIf(process.platform === 'win32')('Codex driver over app-server', ()
   })
 
   it('clears what the agent left in its process group after a normal finish', async () => {
-    const run = await codex({ env: { FAKE_GRANDCHILD: '1' } })
+    // Slow enough that Windows notes the child before its parent exits and orphans it.
+    const run = await codex({ env: { FAKE_GRANDCHILD: '1', FAKE_DELAY_MS: '100' } })
+    expect((await run.done).ok).toBe(true)
+    const grandchild = (await agentLog()).find((m) => m.grandchild)?.grandchild as number
+    await new Promise((r) => setTimeout(r, 200))
+    expect(isAlive(grandchild)).toBe(false)
+  })
+
+  it('clears a child the agent moved to a process group of its own, after the agent exits', async () => {
+    // Codex runs shell commands in groups of their own; killing the agent's group misses them.
+    const run = await codex({ env: { FAKE_GRANDCHILD: 'detached', FAKE_DELAY_MS: '100' } })
     expect((await run.done).ok).toBe(true)
     const grandchild = (await agentLog()).find((m) => m.grandchild)?.grandchild as number
     await new Promise((r) => setTimeout(r, 200))
@@ -192,6 +212,26 @@ describe.skipIf(process.platform === 'win32')('Codex driver over app-server', ()
     expect(events.filter((e) => e.type === 'error' && !e.retrying)).toHaveLength(1)
     expect(result).toMatchObject({ ok: false, reason: 'failed' })
     expect(result.error).toMatch(/401 Unauthorized/)
+    expect(events.filter((e) => e.type === 'error').every((e) => e.type === 'error' && e.category === 'signed_out' && e.next === 'sign_in')).toBe(true)
+  })
+
+  it('fails a model the account cannot use as a setting to change', async () => {
+    const run = await codex({ env: { FAKE_FIXTURE: join(fixtures, 'codex-model-not-found.jsonl') } })
+    const events = await collect(run)
+    expect(events.filter((e) => e.type === 'error')).toMatchObject([{ retrying: false, category: 'bad_config', next: 'change_settings' }])
+    expect((await run.done).reason).toBe('failed')
+  })
+
+  it('reports a stall after the configured silence, without stopping the run', async () => {
+    const run = await codex({ stallAfterMs: 400, env: { FAKE_HOLD: '1' } })
+    const events: WorklineEventRecord[] = []
+    for await (const event of run.events) {
+      events.push(event)
+      if (event.type === 'stalled') void run.stop()
+    }
+    const stalled = events.find((e) => e.type === 'stalled') as { silentMs: number } | undefined
+    expect(stalled?.silentMs).toBeGreaterThanOrEqual(400)
+    expect((await run.done).reason).toBe('stopped')
   })
 
   it('fails with a clear error when the executable does not exist', async () => {
@@ -200,10 +240,28 @@ describe.skipIf(process.platform === 'win32')('Codex driver over app-server', ()
     expect(result.ok).toBe(false)
     expect(result.reason).toBe('failed')
     expect(result.error).toMatch(/Could not start .*no-such-codex: spawn .*ENOENT/)
+    const errors = (await collect(run)).filter((e) => e.type === 'error')
+    expect(errors).toMatchObject([{ category: 'not_installed', next: 'install' }])
+  })
+
+  it('stops every agent and what it started when the host shuts down', async () => {
+    const run = await codex({ env: { FAKE_HOLD: '1', FAKE_GRANDCHILD: '1' } })
+    for await (const event of run.events) {
+      if (event.type === 'tool_start') break
+    }
+    // Let Windows note the grandchild before the tree is stopped.
+    await new Promise((r) => setTimeout(r, 1000))
+    await stopAllProcesses()
+    await run.done
+    const log = await agentLog()
+    const pids = [log.find((m) => m.pid)?.pid, log.find((m) => m.grandchild)?.grandchild] as number[]
+    expect(pids.every(Number.isInteger)).toBe(true)
+    await new Promise((r) => setTimeout(r, 200))
+    expect(pids.filter(isAlive)).toEqual([])
   })
 })
 
-describe.skipIf(process.platform === 'win32')('Claude Code driver over stream-json', () => {
+describe('Claude Code driver over stream-json', () => {
   it('starts headless with bypassPermissions and the per-call effort, and sends the prompt as stream-json', async () => {
     const run = await claude()
     const result = await run.done
@@ -264,10 +322,17 @@ describe.skipIf(process.platform === 'win32')('Claude Code driver over stream-js
     const result = await run.done
     expect(result).toMatchObject({ ok: false, reason: 'failed' })
     expect(result.error).toContain('Not logged in · Please run /login')
-    expect(events.filter((e) => e.type === 'error')).toHaveLength(1)
+    expect(events.filter((e) => e.type === 'error')).toMatchObject([{ category: 'signed_out', next: 'sign_in' }])
   })
 
-  it('finishes when the CLI exits even if something it started still holds its output', async () => {
+  it('passes arguments through unchanged, even with spaces and characters cmd.exe expands', async () => {
+    const model = 'C:\\Users\\First Last\\100% done %PATH% & more'
+    await (await claude({ model })).done
+    const argv = (await agentLog()).find((m) => m.argv)?.argv as string[]
+    expect(argv.slice(-2)).toEqual(['--model', model])
+  })
+
+  it.skipIf(IS_WINDOWS)('finishes when the CLI exits even if something it started still holds its output', async () => {
     const wrapper = join(dir, 'claude-with-background-child')
     await writeFile(wrapper, `#!/bin/sh\nsleep 8 &\nexec "${process.execPath}" "${join(fixtures, 'fake-claude.mjs')}" "$@"\n`)
     await chmod(wrapper, 0o755)

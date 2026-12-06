@@ -3,17 +3,19 @@
  * Each runs with a hard timeout and a cleaned environment, and its whole
  * process tree is stopped if it overruns.
  */
-import { spawn, spawnSync, type ChildProcess } from 'node:child_process'
+import { spawnSync, type ChildProcess } from 'node:child_process'
 import { homedir } from 'node:os'
 import path from 'node:path'
 import { cleanAgentEnv } from '../env.js'
-import { createCommandInvocation, type CommandInvocation } from '../third_party/open-design/command.js'
+import { commandInvocation, startProcess } from '../proc.js'
+import type { CommandInvocation } from '../third_party/open-design/command.js'
 import { readEnv, searchDirs, type AgentExecutable, type DiscoveryOptions } from './discovery.js'
 
 /**
  * How to spawn an agent executable with these arguments. Windows `.cmd` shims
  * go through `cmd.exe` with quoting that also stops `%VAR%` expansion; pass
- * `windowsVerbatimArguments` on to `spawn` when it is set.
+ * `windowsVerbatimArguments` on to `spawn` when it is set. Same as
+ * `commandInvocation` in `proc.ts`, which `startProcess` uses.
  */
 export function agentInvocation(
   executable: Pick<AgentExecutable, 'path'>,
@@ -21,7 +23,7 @@ export function agentInvocation(
   env: NodeJS.ProcessEnv = process.env,
   platform: NodeJS.Platform = process.platform,
 ): CommandInvocation {
-  return createCommandInvocation({ command: executable.path, args, env, platform })
+  return commandInvocation(executable.path, args, env, platform)
 }
 
 /**
@@ -86,19 +88,11 @@ const SETTLE_GRACE_MS = 3000
 /** Run one command to completion or timeout. Never rejects. */
 export function runProbe(executable: Pick<AgentExecutable, 'path'>, args: readonly string[], options: ProbeOptions): Promise<ProbeResult> {
   const started = Date.now()
-  const invocation = agentInvocation(executable, args, options.env)
   return new Promise((resolve) => {
     let child: ChildProcess
     try {
-      child = spawn(invocation.command, invocation.args, {
-        cwd: options.cwd ?? homedir(),
-        env: options.env,
-        stdio: ['pipe', 'pipe', 'pipe'],
-        // Own process group on POSIX, so a timeout can stop everything the agent started.
-        detached: process.platform !== 'win32',
-        windowsHide: true,
-        windowsVerbatimArguments: invocation.windowsVerbatimArguments,
-      })
+      // Own process group on POSIX, so a timeout can stop everything the agent started.
+      child = startProcess(executable.path, args, { cwd: options.cwd ?? homedir(), env: options.env })
     } catch (error) {
       resolve({
         exitCode: null,

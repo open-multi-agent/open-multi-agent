@@ -142,6 +142,7 @@ describe('CliLLMAdapter.chat', () => {
     const { runner } = replay({ exitCode: 1, stdoutLines: await fixtureLines('claude-signed-out.jsonl') })
     const error = await failureOf(new CliLLMAdapter({ agent: 'claude', runner }).chat(userMessage('x'), { model: 'm' }))
     expect(error.code).toBe('cli_signed_out')
+    expect(error.category).toBe('signed_out')
     expect(error.details[0]).toContain('Not logged in')
   })
 
@@ -158,12 +159,16 @@ describe('CliLLMAdapter.chat', () => {
     [{ aborted: true, exitCode: null }, 'cancelled'],
     [{ exitCode: 2, stderr: 'error: unexpected argument' }, 'cli_failed'],
     [{ exitCode: 0, stderr: 'Reconnecting... 1/5 (stream disconnected before completion: Transport error: network error: error decoding response body)' }, 'cli_upstream'],
-    [{ exitCode: 1, stdoutLines: ['{"type":"error","message":"unexpected status 429 Too Many Requests"}'] }, 'cli_upstream'],
+    [{ exitCode: 1, stdoutLines: ['{"type":"error","message":"unexpected status 429 Too Many Requests"}'] }, 'cli_rate_limited'],
+    [{ exitCode: 1, stdoutLines: ['{"type":"turn.failed","error":{"message":"Quota exceeded. Check your plan and billing details."}}'] }, 'cli_quota_exhausted'],
+    [{ exitCode: 1, stdoutLines: ['{"type":"turn.failed","error":{"message":"{\\"error\\":{\\"code\\":\\"model_not_found\\"}}"}}'] }, 'cli_bad_config'],
     [{ exitCode: 0, stdoutLines: [] }, 'cli_failed'],
   ] as const)('maps %o to %s', async (outcome, code) => {
     const { runner } = replay(outcome)
     const error = await failureOf(new CliLLMAdapter({ agent: 'codex', runner }).chat(userMessage('x'), { model: 'm' }))
     expect(error.code).toBe(code)
+    // A `cli_*` code is `cli_` plus the shared failure category (`cli_failed` for `unknown`).
+    if (error.category) expect(error.code).toBe(error.category === 'unknown' ? 'cli_failed' : `cli_${error.category}`)
   })
 
   it('refuses tool definitions instead of silently dropping them', async () => {

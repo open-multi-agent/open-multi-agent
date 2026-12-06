@@ -1,6 +1,11 @@
+import type { FailureCategory } from '../failure.js'
+
 /**
  * Every failure the coordinator reports carries a `code` the service and the
- * UI can branch on without parsing the message.
+ * UI can branch on without parsing the message. A failed CLI call also
+ * carries the same `category` a workline error event would (see
+ * `failure.ts`); its `cli_*` code is `cli_` plus that category, except
+ * `unknown`, which is `cli_failed`.
  */
 export type CoordinatorErrorCode =
   /** The CLI executable was not found or could not be started. */
@@ -9,8 +14,14 @@ export type CoordinatorErrorCode =
   | 'cli_signed_out'
   /** The CLI produced no answer within the call timeout. */
   | 'cli_timeout'
-  /** The model service behind the CLI was unreachable, overloaded, or rate limited; trying again later may work. */
+  /** The model service behind the CLI is rate limiting or overloaded; retrying after a wait works. */
+  | 'cli_rate_limited'
+  /** The CLI's plan, credits, or spend cap is used up; retrying will not work until it resets. */
+  | 'cli_quota_exhausted'
+  /** The model service behind the CLI had an outage or a network error; trying again later may work. */
   | 'cli_upstream'
+  /** The CLI rejected a setting, such as a model it does not have. */
+  | 'cli_bad_config'
   /** The CLI exited with an error or without an answer. */
   | 'cli_failed'
   /** The model API fallback failed (wrong key, unknown model, provider error, missing provider SDK). */
@@ -32,12 +43,20 @@ export class CoordinatorError extends Error {
   readonly code: CoordinatorErrorCode
   /** Specific problems, for example one entry per invalid plan task. */
   readonly details: readonly string[]
+  /** For a failed CLI call: the failure category shared with workline error events. */
+  readonly category?: FailureCategory
 
-  constructor(code: CoordinatorErrorCode, message: string, details: readonly string[] = [], options?: { cause?: unknown }) {
+  constructor(
+    code: CoordinatorErrorCode,
+    message: string,
+    details: readonly string[] = [],
+    options?: { cause?: unknown; category?: FailureCategory },
+  ) {
     super(message, options)
     this.name = 'CoordinatorError'
     this.code = code
     this.details = details
+    if (options?.category) this.category = options.category
   }
 }
 

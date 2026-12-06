@@ -30,7 +30,8 @@ import type {
 import { cleanAgentEnv } from '../env.js'
 import { runCliOnce, type CliOutcome, type CliRunner } from './cli-process.js'
 import type { CoordinatorCliAgent } from './effort.js'
-import { CoordinatorError } from './errors.js'
+import { classifyFailure, type FailureCategory } from '../failure.js'
+import { CoordinatorError, type CoordinatorErrorCode } from './errors.js'
 
 export const DEFAULT_CLI_TIMEOUT_MS = 600_000
 
@@ -153,29 +154,39 @@ export function parseCodexStream(lines: readonly string[]): Parsed {
   return { text, usage, errors }
 }
 
-const SIGNED_OUT = /not logged in|please run \/login|run `?(?:claude|codex) (?:auth )?login|unauthori[sz]ed|\b401\b|authentication[_ ](?:failed|error|required)|token (?:has |is )?expired|session expired/i
-
-const UPSTREAM = /\b429\b|rate[_ ]?limit|too many requests|overloaded|\b(?:status|code|HTTP)\W{0,3}5\d\d\b|internal server error|bad gateway|service unavailable|gateway timeout|stream disconnected|network error|connection failed|ECONNRESET|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|socket hang up/i
+const CLI_CODES: Readonly<Record<FailureCategory, CoordinatorErrorCode>> = {
+  not_installed: 'cli_not_installed',
+  signed_out: 'cli_signed_out',
+  rate_limited: 'cli_rate_limited',
+  quota_exhausted: 'cli_quota_exhausted',
+  upstream: 'cli_upstream',
+  bad_config: 'cli_bad_config',
+  unknown: 'cli_failed',
+}
 
 function failure(agent: CoordinatorCliAgent, outcome: CliOutcome, parsed: Parsed): CoordinatorError {
   const raw = [...parsed.errors, outcome.stderr].join('\n').trim()
   const detail = raw.slice(0, 500)
   if (outcome.aborted) return new CoordinatorError('cancelled', `The ${agent} coordinator call was cancelled.`)
-  if (outcome.spawnErrorCode === 'ENOENT' || outcome.spawnErrorCode === 'EACCES' || outcome.exitCode === 127 || outcome.exitCode === 9009) {
-    return new CoordinatorError('cli_not_installed', `The ${agent} CLI was not found or cannot be started.`, detail ? [detail] : [])
+  const { category } = classifyFailure({
+    text: raw,
+    exitCode: outcome.exitCode,
+    ...(outcome.spawnErrorCode ? { spawnErrorCode: outcome.spawnErrorCode } : {}),
+  })
+  if (outcome.timedOut && category !== 'not_installed') {
+    return new CoordinatorError('cli_timeout', `The ${agent} CLI gave no answer in time.`)
   }
-  if (outcome.timedOut) return new CoordinatorError('cli_timeout', `The ${agent} CLI gave no answer in time.`)
-  if (SIGNED_OUT.test(raw)) {
-    return new CoordinatorError('cli_signed_out', `The ${agent} CLI is not signed in. Sign in from a terminal, then try again.`, [detail])
+  const details = detail ? [detail] : []
+  const messages: Readonly<Record<FailureCategory, string>> = {
+    not_installed: `The ${agent} CLI was not found or cannot be started.`,
+    signed_out: `The ${agent} CLI is not signed in. Sign in from a terminal, then try again.`,
+    rate_limited: `The model service behind the ${agent} CLI is busy or rate limiting. Try again in a moment.`,
+    quota_exhausted: `The ${agent} CLI has used up its plan or credit limit. Use another agent, or wait for the limit to reset.`,
+    upstream: `The model service behind the ${agent} CLI could not be reached. Try again later.`,
+    bad_config: `The ${agent} CLI rejected the model or a setting. Pick another one.`,
+    unknown: `The ${agent} CLI failed${outcome.exitCode !== null ? ` with exit code ${outcome.exitCode}` : ''}${parsed.text === '' && raw === '' ? ' without an answer' : ''}.`,
   }
-  if (UPSTREAM.test(raw)) {
-    return new CoordinatorError('cli_upstream', `The model service behind the ${agent} CLI could not be reached. Try again later.`, [detail])
-  }
-  return new CoordinatorError(
-    'cli_failed',
-    `The ${agent} CLI failed${outcome.exitCode !== null ? ` with exit code ${outcome.exitCode}` : ''}${parsed.text === '' && raw === '' ? ' without an answer' : ''}.`,
-    detail ? [detail] : [],
-  )
+  return new CoordinatorError(CLI_CODES[category], messages[category], details, { category })
 }
 
 export class CliLLMAdapter implements LLMAdapter {

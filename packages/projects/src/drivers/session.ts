@@ -10,7 +10,11 @@ import type {
   WorklineFileChange,
   WorklineUsage,
 } from './events.js'
+import { classifyFailure, type FailureSignals } from '../failure.js'
 import { diffWorkspace, snapshotWorkspace, type WorkspaceSnapshot } from './workspace.js'
+
+/** Silence after which a run is reported as stalled, unless `stallAfterMs` says otherwise: 10 minutes. */
+export const DEFAULT_STALL_AFTER_MS = 600_000
 
 export type WorklineDoneEvent = Extract<WorklineEvent, { type: 'done' }>
 /** The outcome of a run: the `done` event without its `type`. */
@@ -44,6 +48,13 @@ export interface StartWorklineOptions {
   trackFiles?: boolean | { ignore?: readonly string[] }
   /** See `StartProcessOptions.processGroup` in `proc.ts`. Defaults to `'own'`. */
   processGroup?: 'own' | 'inherit'
+  /**
+   * Report a `stalled` event after this long without any output from the
+   * agent (stdout or stderr). Default {@link DEFAULT_STALL_AFTER_MS}; `0`
+   * turns the watchdog off. Time spent reconnecting after a retrying error
+   * does not count.
+   */
+  stallAfterMs?: number
   /** Called synchronously for every event, before it is queued on {@link WorklineRun.events}. */
   onEvent?: (event: WorklineEventRecord) => void
 }
@@ -101,7 +112,22 @@ export class EventQueue<T> implements AsyncIterable<T> {
 }
 
 /** Event types that do not count as the agent having started work. */
-const PRE_RUNNING_TYPES = new Set<WorklineEvent['type']>(['status', 'session', 'error', 'user_message'])
+const PRE_RUNNING_TYPES = new Set<WorklineEvent['type']>(['status', 'session', 'error', 'user_message', 'stalled'])
+
+/**
+ * An `error` event with its category and next step filled in from the
+ * message and whatever structured fields the agent reported.
+ */
+export function errorEvent(
+  message: string,
+  retrying: boolean,
+  signals: Omit<FailureSignals, 'text'> & { extraText?: string } = {},
+  code?: string,
+): Extract<WorklineEvent, { type: 'error' }> {
+  const { extraText, ...rest } = signals
+  const { category, next } = classifyFailure({ ...rest, text: extraText ? `${message}\n${extraText}` : message })
+  return { type: 'error', message, retrying, category, next, ...(code ? { code } : {}) }
+}
 
 export class WorklineSession {
   readonly queue = new EventQueue<WorklineEventRecord>()
@@ -114,11 +140,19 @@ export class WorklineSession {
   private usage: WorklineUsage | undefined
   private readonly openTools = new Set<string>()
   private readonly startedAt = Date.now()
+  private readonly stallAfterMs: number
+  private lastOutputAt = Date.now()
+  private stalled = false
+  /** The agent is reconnecting after a retrying error; silence does not count. */
+  private reconnecting = false
+  private watchdog: NodeJS.Timeout | undefined
 
   constructor(readonly options: StartWorklineOptions) {
     this.done = new Promise((resolve) => {
       this.resolveDone = resolve
     })
+    const limit = options.stallAfterMs ?? DEFAULT_STALL_AFTER_MS
+    this.stallAfterMs = Number.isFinite(limit) && limit > 0 ? limit : 0
   }
 
   get isFinished(): boolean {
@@ -131,8 +165,12 @@ export class WorklineSession {
       this.running = true
       this.deliver({ type: 'status', status: 'running' })
     }
+    if (this.running) this.reconnecting = false
     // A reconnect mid-run puts the run back to connecting; the next output resumes it.
-    if (event.type === 'status' && event.status === 'connecting') this.running = false
+    if (event.type === 'status' && event.status === 'connecting') {
+      this.running = false
+      if (event.detail !== undefined) this.reconnecting = true
+    }
     if (event.type === 'tool_start') this.openTools.add(event.id)
     if (event.type === 'tool_end') this.openTools.delete(event.id)
     if (event.type === 'usage') {
@@ -144,6 +182,46 @@ export class WorklineSession {
 
   emitAll(events: readonly WorklineEvent[]): void {
     for (const event of events) this.emit(event)
+  }
+
+  /**
+   * Output arrived from the agent (any bytes on stdout or stderr, whether or
+   * not they become events). Resets the watchdog, and ends a stall.
+   */
+  activity(): void {
+    this.lastOutputAt = Date.now()
+    if (!this.stalled || this.finished) return
+    this.stalled = false
+    this.running = true
+    this.deliver({ type: 'status', status: 'running' })
+  }
+
+  /** Start the no-output watchdog. Call once the agent process is started. */
+  startWatchdog(): void {
+    if (this.stallAfterMs === 0 || this.watchdog || this.finished) return
+    this.lastOutputAt = Date.now()
+    this.armWatchdog(this.stallAfterMs)
+  }
+
+  private armWatchdog(ms: number): void {
+    this.watchdog = setTimeout(() => this.checkStall(), Math.max(ms, 1))
+    this.watchdog.unref()
+  }
+
+  private checkStall(): void {
+    if (this.finished) return
+    const silentMs = Date.now() - this.lastOutputAt
+    if (this.reconnecting) {
+      // Count silence from the end of the reconnect, not from before it.
+      this.lastOutputAt = Date.now()
+      this.armWatchdog(this.stallAfterMs)
+      return
+    }
+    if (!this.stalled && silentMs >= this.stallAfterMs) {
+      this.stalled = true
+      this.emit({ type: 'stalled', silentMs })
+    }
+    this.armWatchdog(this.stalled ? this.stallAfterMs : this.stallAfterMs - silentMs)
   }
 
   private deliver(event: WorklineEvent): void {
@@ -172,6 +250,7 @@ export class WorklineSession {
   private finishing: Promise<WorklineResult> | undefined
 
   private async doFinish(outcome: { ok: boolean; reason: WorklineResult['reason']; output: string; error?: string }): Promise<WorklineResult> {
+    if (this.watchdog) clearTimeout(this.watchdog)
     // A run that was stopped or failed mid-call leaves tools without an end.
     for (const id of [...this.openTools]) this.emit({ type: 'tool_end', id, ok: false })
     let filesChanged: WorklineFileChange[] | undefined
