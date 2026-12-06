@@ -7,6 +7,7 @@ Scripts that check, before any UI is written, whether OMA can drive the coding a
 | Script | Question | Pass means |
 | --- | --- | --- |
 | `src/v1-coordinator.mts` | Can a CLI agent be the OMA coordinator? | `runTeam({ planOnly })` returns a plan, `createPlanArtifact` turns it into a valid `PlanArtifact` (assignees in the roster, dependencies resolve, no cycle, at least two tasks), and after a full `runTeam` with stub workers the coordinator's synthesis quotes figures that only the workers produced. Four variants: a hand-written `LLMAdapter` over `claude -p` / `codex exec`, and the community `ai-sdk-provider-claude-code` / `ai-sdk-provider-codex-cli` behind OMA's `AISdkAdapter`. |
+| `src/v7-materials.mts` | Can the coordinator plan from materials it has to open? | The goal names a chat screenshot and a compressed PDF from `fixtures/materials/`; the client's constraints exist only inside them. A valid plan must carry at least two facts from each file. Modes: `paths` (the CLI opens both files with its own read-only tools), `attach` (screenshot attached natively, PDF by path), `inline` (screenshot attached, PDF text pasted into the goal) and `sidecar` (screenshot attached, PDF text written to a `.txt` next to the PDF). A variant listed several times reports a pass rate. |
 | `src/v2-workers.mts` | Can each agent run as a worker? | **steps**: a run that writes a file and runs a shell command emits structured steps (session, text, tool start/end, usage) while it runs. **stop**: a run stuck in `sleep 300` is stopped on request and no process of its tree survives. **errors**: a missing binary, a signed-out home and an unknown model each fail fast and land in the right failure category. **omaacp** (DSH only): OMA's existing `acp` backend, unchanged, completes a task against `dsh --profile acp`. |
 | `src/v3-template-e2e.mts` | Does one template run end to end? | The research-consulting template (`templates/research-consulting/`) becomes a `PlanArtifact` (coordinator writes the per-line briefs), OMA `runFromPlan` runs three worklines in parallel and the memo after all three, every deliverable passes script checks plus a reviewer agent's rubric (one redo allowed), and the coordinator writes the result card. |
 | `src/v5-no-prompt.mts` | Do runs finish with every permission auto-approved? | Each agent writes inside and outside its directory, runs shell, reaches the network, commits to git and deletes a file; every side effect is verified on disk and no permission prompt or denial is recorded. |
@@ -25,6 +26,7 @@ npm install
 npm run typecheck
 npm test
 npx tsx src/v1-coordinator.mts --variants codex-cli,codex-aisdk
+npx tsx src/v7-materials.mts --variants codex-paths,codex-attach,codex-sidecar
 npx tsx src/v2-workers.mts --agents codex,dsh
 npx tsx src/v3-template-e2e.mts --assign market=codex,competitors=codex,regulation=dsh,memo=codex --coordinator codex --judge codex
 npx tsx src/v5-no-prompt.mts --agents codex,dsh

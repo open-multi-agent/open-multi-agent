@@ -5,6 +5,7 @@ Machine: macOS 27.2 (Apple Silicon), Node 22.23. Agents: Codex CLI with a ChatGP
 | # | Check | Codex | DSH (ACP) | Claude Code |
 | --- | --- | --- | --- | --- |
 | 1 | Coordinator on a CLI agent | Pass, one engine fix needed | not a coordinator candidate | Blocked (not signed in) |
+| 1b | Coordinator reads materials (screenshot + PDF) | Pass when files are given by path; pasting document text into the goal fails | not a coordinator candidate | Blocked |
 | 2 | Agent as a worker | Pass | Pass on 0.1.5 and 0.2.2; Open Design plugin route not viable | Blocked; sign-in failure is parsed and classified |
 | 3 | Template end to end | Pass (Codex on 3 lines + DSH on 1) | | Not run |
 | 4 | Windows | Not verified | Not verified | Not verified |
@@ -23,6 +24,20 @@ OMA's coordinator asks for structured output in the prompt and parses JSON from 
 
 - Each `codex exec` coordinator call took about 28 to 32 s and about 28,900 input tokens at effort low, most of it the CLI's own system prompt and the user's global instructions.
 - **Engine fix needed:** the synthesis pass reuses the coordinator system prompt, which still contains the decomposition output format. Both Codex variants opened the synthesis by restating the JSON task array (`startsWithJson: true`) before the real answer. The answer itself was correct. The synthesis pass should drop the output-format section, or strip a leading task array.
+
+## 1b. Coordinator reads project materials
+
+`src/v7-materials.mts`. The goal lists a chat screenshot (PNG) and a requirements PDF. The PDF is compressed like real-world files, so its text is not visible to `cat` or `strings`. The client's constraints exist only inside the two files: four in the screenshot and five in the PDF. A run passes when the plan is valid and carries at least two facts from each file. Codex ran as coordinator at effort low.
+
+| Mode | Passes | Time | How Codex read the materials |
+| --- | --- | --- | --- |
+| `paths`: both files by path | 4/4 | 52–90 s | Viewed the screenshot with its own tools; this left no step in the `exec --json` stream. For the PDF it tried tools that this machine lacks (`/usr/bin/pdftotext`, `pymupdf`, `mdls`), then found Homebrew's `pdftotext`. About 120,000 input tokens per call. |
+| `attach`: screenshot via `--image`, PDF by path | 3/4 | 39–50 s | `pdftotext` for the PDF. In the one failure it never opened the PDF and returned a single-task plan. |
+| `sidecar`: screenshot via `--image`, PDF text in a `.txt` next to the PDF | 3/3 | 33–38 s | A single `cat` of the `.txt`. |
+| `inline`: screenshot via `--image`, PDF text pasted into the goal | 2/9 (1/7 at effort low, 1/2 at medium) | 33–46 s | Every failure was the reply `[]`, an empty plan, twice in a row. OMA then rejects the run as `COORDINATOR_PLAN_INVALID`. One of the two passes ignored the pasted text and ran `pdftotext` on the PDF anyway. Cause not established. |
+
+- Before planning, Codex also read the user's own Codex memory file and global instructions. Planning therefore depends on the user's personal agent setup as well as on the materials.
+- The PDF was readable here only because a PDF tool happened to be installed. On a machine without one, `paths` and `attach` are unverified. `sidecar` works without one if the app extracts the text itself.
 
 ## 2. Workers
 
@@ -113,6 +128,7 @@ Once Claude Code is signed in:
 
 ```bash
 npx tsx src/v1-coordinator.mts --variants claude-cli,claude-aisdk
+npx tsx src/v7-materials.mts --variants claude-paths,claude-attach,claude-sidecar
 npx tsx src/v2-workers.mts --agents claude
 npx tsx src/v5-no-prompt.mts --agents claude
 npx tsx src/v6-effort.mts --agents claude

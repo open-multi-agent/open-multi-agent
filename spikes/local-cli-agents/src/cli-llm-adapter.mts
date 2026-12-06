@@ -1,17 +1,23 @@
 /**
  * An OMA LLMAdapter that answers through a local CLI agent instead of a model
  * API, so the coordinator (decompose + synthesize) and review passes run on
- * the user's own Claude Code or Codex login. Text in, text out: the
- * coordinator has no tools, and OMA's structured output is prompt-driven
- * (schema in the system prompt, JSON extracted from the reply), so a plain
- * completion is all it needs.
+ * the user's own Claude Code or Codex login. OMA talks to it in text: the
+ * structured output is prompt-driven (schema in the system prompt, JSON
+ * extracted from the reply), so no tool-calling protocol is needed.
  *
- *   claude -p --output-format json --tools "" --system-prompt <sys> [--effort e]
- *   codex exec --json --sandbox read-only --skip-git-repo-check --ephemeral
+ * Project materials (screenshots, PDFs, spreadsheets) reach it two ways:
+ *   readDirs  the CLI may open files under these directories with its own
+ *             read-only tools; the goal text lists the paths
+ *   images    attached to every call natively (Codex `--image`, Claude
+ *             stream-json image blocks)
+ *
+ *   claude -p --output-format stream-json --verbose --tools "" | Read,Glob,Grep
+ *          [--add-dir d] [--input-format stream-json] --system-prompt <sys> [--effort e]
+ *   codex exec [--image f] --json --sandbox read-only --skip-git-repo-check --ephemeral
  *              [-c model_reasoning_effort=e]   (system prompt prepended)
  */
 import { spawn } from 'node:child_process'
-import { mkdirSync } from 'node:fs'
+import { mkdirSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { createInterface } from 'node:readline'
@@ -36,6 +42,10 @@ export interface CliAdapterOptions {
   /** Scratch working directory; the coordinator never needs the project dir. */
   cwd?: string
   timeoutMs?: number
+  /** Directories the coordinator may read with the CLI's own read-only tools. */
+  readDirs?: string[]
+  /** Images attached natively to every call. */
+  images?: string[]
 }
 
 export interface CliCallRecord {
@@ -48,6 +58,10 @@ export interface CliCallRecord {
   reportedEffort?: string
   model?: string
   error?: string
+  /** What the CLI did to answer: tool names (Claude) or shell commands (Codex), truncated. */
+  actions?: string[]
+  /** Start of the reply text, for debugging parse failures. */
+  reply?: string
 }
 
 function messageText(m: LLMMessage): string {
@@ -145,16 +159,36 @@ export class CliLLMAdapter implements LLMAdapter {
   }
 
   private async runClaude(prompt: string, system?: string) {
-    const args = ['-p', '--output-format', 'json', '--tools', '', '--no-session-persistence']
+    const read = this.opts.readDirs?.length ? 'Read,Glob,Grep' : ''
+    const images = this.opts.images ?? []
+    const args = ['-p', '--output-format', 'stream-json', '--verbose', '--tools', read, '--no-session-persistence']
+    for (const d of this.opts.readDirs ?? []) args.push('--add-dir', d)
+    if (images.length) args.push('--input-format', 'stream-json')
     if (system) args.push('--system-prompt', system)
     if (this.opts.effort) args.push('--effort', this.opts.effort)
     if (this.opts.model) args.push('--model', this.opts.model)
     const started = Date.now()
     let result: Record<string, any> | undefined
-    const { code, stderr } = await this.exec('claude', args, prompt, (line) => {
+    const actions: string[] = []
+    const stdin = images.length
+      ? JSON.stringify({
+          type: 'user',
+          message: {
+            role: 'user',
+            content: [
+              ...images.map((f) => ({ type: 'image', source: { type: 'base64', media_type: mediaType(f), data: readFileSync(f).toString('base64') } })),
+              { type: 'text', text: prompt },
+            ],
+          },
+        }) + '\n'
+      : prompt
+    const { code, stderr } = await this.exec('claude', args, stdin, (line) => {
       try {
         const e = JSON.parse(line)
         if (e.type === 'result') result = e
+        if (e.type === 'assistant') {
+          for (const b of e.message?.content ?? []) if (b.type === 'tool_use') actions.push(`${b.name} ${JSON.stringify(b.input).slice(0, 160)}`)
+        }
       } catch {
         // not JSON
       }
@@ -166,7 +200,7 @@ export class CliLLMAdapter implements LLMAdapter {
     const model = result?.modelUsage ? Object.keys(result.modelUsage)[0] : undefined
     const ok = code === 0 && result !== undefined && result.is_error !== true
     this.calls.push({
-      agent: 'claude', args: redactArgs(args), durationMs: Date.now() - started, ok, usage, model,
+      agent: 'claude', args: redactArgs(args), durationMs: Date.now() - started, ok, usage, model, actions, reply: String(result?.result ?? '').slice(0, 2000),
       ...(ok ? {} : { error: String(result?.result ?? stderr).slice(0, 500) }),
     })
     if (!ok) {
@@ -178,7 +212,10 @@ export class CliLLMAdapter implements LLMAdapter {
   }
 
   private async runCodex(prompt: string, system?: string) {
-    const args = ['exec', '--json', '--sandbox', 'read-only', '--skip-git-repo-check', '--ephemeral']
+    const args = ['exec']
+    // `--image` takes several values, so it goes before the next flag, never right before the `-` prompt argument.
+    for (const f of this.opts.images ?? []) args.push('--image', f)
+    args.push('--json', '--sandbox', 'read-only', '--skip-git-repo-check', '--ephemeral')
     if (this.opts.effort) args.push('-c', `model_reasoning_effort="${this.opts.effort}"`)
     if (this.opts.model) args.push('-m', this.opts.model)
     args.push('-')
@@ -187,10 +224,14 @@ export class CliLLMAdapter implements LLMAdapter {
     let text = ''
     let usage = { input_tokens: 0, output_tokens: 0 }
     const errors: string[] = []
+    const actions: string[] = []
     const { code, stderr } = await this.exec('codex', args, full, (line) => {
       try {
         const e = JSON.parse(line)
         if (e.type === 'item.completed' && e.item?.type === 'agent_message') text = e.item.text ?? text
+        if (e.type === 'item.completed' && e.item?.type && e.item.type !== 'agent_message' && e.item.type !== 'reasoning') {
+          actions.push(`${e.item.type} ${String(e.item.command ?? e.item.tool ?? e.item.query ?? '').slice(0, 400)}`.trim())
+        }
         if (e.type === 'turn.completed' && e.usage) {
           usage = { input_tokens: e.usage.input_tokens ?? 0, output_tokens: e.usage.output_tokens ?? 0 }
         }
@@ -201,7 +242,7 @@ export class CliLLMAdapter implements LLMAdapter {
     })
     const ok = code === 0 && errors.length === 0 && text !== ''
     this.calls.push({
-      agent: 'codex', args: redactArgs(args), durationMs: Date.now() - started, ok, usage,
+      agent: 'codex', args: redactArgs(args), durationMs: Date.now() - started, ok, usage, actions, reply: text.slice(0, 2000),
       ...(ok ? {} : { error: [...errors, stderr].join('\n').slice(0, 500) }),
     })
     if (!ok) {
@@ -211,6 +252,11 @@ export class CliLLMAdapter implements LLMAdapter {
     }
     return { text, usage, model: undefined }
   }
+}
+
+function mediaType(file: string): string {
+  const ext = path.extname(file).toLowerCase()
+  return ext === '.png' ? 'image/png' : ext === '.gif' ? 'image/gif' : ext === '.webp' ? 'image/webp' : 'image/jpeg'
 }
 
 /** Keep call records readable: drop the long system prompt from logged args. */

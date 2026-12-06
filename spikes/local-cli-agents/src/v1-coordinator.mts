@@ -19,12 +19,13 @@ import path from 'node:path'
 import { parseArgs } from 'node:util'
 import { OpenMultiAgent } from '../../../packages/core/src/index.js'
 import { AISdkAdapter } from '../../../packages/core/src/llm/ai-sdk.js'
-import type { AgentConfig, LLMAdapter, PlanArtifact } from '../../../packages/core/src/types.js'
+import type { LLMAdapter, PlanArtifact } from '../../../packages/core/src/types.js'
 import { CliLLMAdapter } from './cli-llm-adapter.mts'
 import { cleanAgentEnv } from './env.mts'
 import { resolveBin } from './proc.mts'
 import { GOAL } from './goal.mts'
-import { SPIKE_ROOT, stamp, verdict, workDir, writeResult } from './report.mts'
+import { roster, validatePlan } from './plan-check.mts'
+import { stamp, verdict, workDir, writeResult } from './report.mts'
 
 const { values } = parseArgs({
   options: {
@@ -37,65 +38,6 @@ const { values } = parseArgs({
 
 // The spike installs its own @ai-sdk/provider copy; the model objects are structurally identical.
 type AiSdkModel = ConstructorParameters<typeof AISdkAdapter>[0]
-
-const STUB = path.join(SPIKE_ROOT, 'src', 'stub-worker.mjs')
-
-/** Roster: one worker per local CLI agent. The coordinator picks among these. */
-function roster(stub: boolean): AgentConfig[] {
-  const backend = (name: string) =>
-    stub ? { backend: { kind: 'process' as const, command: process.execPath, args: [STUB], cwd: workDir('v1', 'stub', name) } } : {}
-  return [
-    { name: 'claude-code', description: 'Claude Code CLI agent. Strong at research with web search, long-form writing, and code.', ...backend('claude-code') },
-    { name: 'codex', description: 'Codex CLI agent. Strong at code, data analysis, spreadsheets, and shell work; has web search.', ...backend('codex') },
-    { name: 'deepseek-harness', description: 'DeepSeek Harness agent. Cheaper; good at research and writing in Chinese and English.', ...backend('deepseek-harness') },
-  ] as AgentConfig[]
-}
-
-export function validatePlan(plan: PlanArtifact, names: string[]): { errors: string[]; stats: Record<string, number> } {
-  const errors: string[] = []
-  if (plan.version !== 1) errors.push(`version ${plan.version}`)
-  const ids = new Set<string>()
-  for (const t of plan.tasks) {
-    if (ids.has(t.id)) errors.push(`duplicate id ${t.id}`)
-    ids.add(t.id)
-    if (!t.title?.trim()) errors.push(`task ${t.id} has no title`)
-    if (!t.description?.trim()) errors.push(`task ${t.id} has no description`)
-    if (!t.assignee) errors.push(`task ${t.id} has no assignee`)
-    else if (!names.includes(t.assignee)) errors.push(`task ${t.id} assignee ${t.assignee} not in roster`)
-  }
-  for (const t of plan.tasks) {
-    for (const d of t.dependsOn ?? []) {
-      if (!ids.has(d)) errors.push(`task ${t.id} depends on unknown ${d}`)
-      if (d === t.id) errors.push(`task ${t.id} depends on itself`)
-    }
-  }
-  // Cycle check (Kahn).
-  const indeg = new Map(plan.tasks.map((t) => [t.id, (t.dependsOn ?? []).filter((d) => ids.has(d)).length]))
-  const queue = [...indeg].filter(([, n]) => n === 0).map(([id]) => id)
-  let seen = 0
-  while (queue.length) {
-    const id = queue.shift()!
-    seen++
-    for (const t of plan.tasks) {
-      if ((t.dependsOn ?? []).includes(id)) {
-        indeg.set(t.id, indeg.get(t.id)! - 1)
-        if (indeg.get(t.id) === 0) queue.push(t.id)
-      }
-    }
-  }
-  if (seen !== plan.tasks.length) errors.push('dependency cycle')
-  if (plan.tasks.length < 2) errors.push('fewer than 2 tasks: not a decomposition')
-  const roots = plan.tasks.filter((t) => (t.dependsOn ?? []).length === 0).length
-  return {
-    errors,
-    stats: {
-      tasks: plan.tasks.length,
-      parallelRoots: roots,
-      withDependencies: plan.tasks.length - roots,
-      distinctAssignees: new Set(plan.tasks.map((t) => t.assignee)).size,
-    },
-  }
-}
 
 function codexDefaultModel(): string {
   try {
@@ -162,12 +104,12 @@ async function runVariant(variant: string, effort: string, skipSynthesis: boolea
   const out: VariantResult = { variant }
   const { adapter, calls } = await makeAdapter(variant, effort)
   const oma = new OpenMultiAgent({ defaultModel: `coordinator-on-${variant}` })
-  const names = roster(true).map((a) => a.name)
+  const names = roster('v1', true).map((a) => a.name)
 
   // 1) decompose only
   let t0 = Date.now()
   try {
-    const team = oma.createTeam(`v1-plan-${variant}`, { name: `v1-plan-${variant}`, agents: roster(true) })
+    const team = oma.createTeam(`v1-plan-${variant}`, { name: `v1-plan-${variant}`, agents: roster('v1', true) })
     const preview = await oma.runTeam(team, GOAL, { planOnly: true, coordinator: { adapter } })
     if (!preview.success) throw new Error(`planOnly run failed: ${JSON.stringify(preview.agentResults.get('coordinator:decompose')?.output ?? '').slice(0, 400)}`)
     const artifact = oma.createPlanArtifact(preview)
@@ -181,7 +123,7 @@ async function runVariant(variant: string, effort: string, skipSynthesis: boolea
   if (!skipSynthesis && out.plan.ok) {
     t0 = Date.now()
     try {
-      const team = oma.createTeam(`v1-run-${variant}`, { name: `v1-run-${variant}`, agents: roster(true), sharedMemory: true })
+      const team = oma.createTeam(`v1-run-${variant}`, { name: `v1-run-${variant}`, agents: roster('v1', true), sharedMemory: true })
       const result = await oma.runTeam(team, GOAL, { mode: 'team', coordinator: { adapter } })
       const final = result.agentResults.get('coordinator')?.output ?? ''
       const cited = FIGURES.filter((f) => final.includes(f))
