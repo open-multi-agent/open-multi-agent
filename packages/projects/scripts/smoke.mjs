@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // Smoke-tests the BUILT service the way a user starts it: runs dist/cli.js on a
 // free port against a throwaway projects folder, loads the home page and its
-// script bundle, then creates a project through the API and reads it back.
+// script bundle, creates a project through the API and reads it back, then
+// lists the agents found on this machine.
 // Run `npm run build -w @open-multi-agent/projects` first.
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
@@ -16,6 +17,8 @@ const projectsRoot = join(base, 'OMA Projects')
 
 const child = spawn(process.execPath, [cli, '--port', '0', '--dir', projectsRoot], {
   stdio: ['ignore', 'pipe', 'inherit'],
+  // App settings go to the throwaway folder, not the real per-user one.
+  env: { ...process.env, OMA_PROJECTS_CONFIG_DIR: join(base, 'config') },
 })
 const exited = new Promise((resolve) => child.once('exit', resolve))
 
@@ -68,7 +71,16 @@ try {
   assert.equal(read.status, 200)
   assert.deepEqual(await read.json(), snapshot)
 
-  console.log(`projects smoke OK: ${url} served the home page and round-tripped project ${snapshot.project.id}`)
+  // Real detection: on CI no agent is installed, on a workstation some are.
+  const agents = await fetch(`${url}/api/agents`)
+  assert.equal(agents.status, 200)
+  const overview = await agents.json()
+  assert.deepEqual(overview.agents.map((a) => a.id), ['claude', 'codex', 'dsh'])
+  const states = new Set(['ready', 'not_installed', 'not_runnable', 'signed_out', 'connection_failed'])
+  for (const agent of overview.agents) assert.ok(states.has(agent.state), `${agent.id} has a known state, got ${agent.state}`)
+  const summary = overview.agents.map((a) => `${a.id}=${a.state}`).join(' ')
+
+  console.log(`projects smoke OK: ${url} served the home page, round-tripped project ${snapshot.project.id}, agents ${summary}, default ${overview.defaultAgent}`)
 } finally {
   child.kill()
   await exited

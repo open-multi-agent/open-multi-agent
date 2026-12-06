@@ -1,0 +1,216 @@
+/**
+ * The lifecycle every driver shares: numbering and delivering events, the
+ * switch from `connecting` to `running`, the working-directory comparison,
+ * and the final `done` event.
+ */
+import type {
+  WorklineAgentId,
+  WorklineEvent,
+  WorklineEventRecord,
+  WorklineFileChange,
+  WorklineUsage,
+} from './events.js'
+import { diffWorkspace, snapshotWorkspace, type WorkspaceSnapshot } from './workspace.js'
+
+export type WorklineDoneEvent = Extract<WorklineEvent, { type: 'done' }>
+/** The outcome of a run: the `done` event without its `type`. */
+export type WorklineResult = Omit<WorklineDoneEvent, 'type'>
+
+export interface StartWorklineOptions {
+  agent: WorklineAgentId
+  /** The task for the agent; sent as the first user message. */
+  prompt: string
+  /** Working directory the agent reads and edits. */
+  cwd: string
+  /**
+   * Executable to start. Defaults to the command name (`claude`, `codex`),
+   * looked up on `PATH`. Detecting where an agent is installed is the caller's job.
+   */
+  executable?: string
+  /**
+   * Reasoning effort for this run only, in the agent's own vocabulary (Codex:
+   * `minimal`, `low`, `medium`, `high`, `xhigh`; Claude Code: `low`, `medium`,
+   * `high`, `xhigh`, `max`). Omit to keep the agent's default.
+   */
+  effort?: string
+  /** Model name in the agent's own vocabulary. Omit to keep the agent's default. */
+  model?: string
+  /** Extra environment, applied over the host environment with host-session variables removed. */
+  env?: Readonly<Record<string, string>>
+  /**
+   * Compare the working directory before and after the run (default `true`).
+   * `ignore` lists relative paths to skip, such as a state folder inside `cwd`.
+   */
+  trackFiles?: boolean | { ignore?: readonly string[] }
+  /** See `StartProcessOptions.processGroup` in `proc.ts`. Defaults to `'own'`. */
+  processGroup?: 'own' | 'inherit'
+  /** Called synchronously for every event, before it is queued on {@link WorklineRun.events}. */
+  onEvent?: (event: WorklineEventRecord) => void
+}
+
+export interface WorklineRun {
+  readonly agent: WorklineAgentId
+  /** Every event in order, ending after `done`. Iterate it once. */
+  readonly events: AsyncIterable<WorklineEventRecord>
+  /** Resolves with the outcome once the agent has exited and its processes are gone. Never rejects. */
+  readonly done: Promise<WorklineResult>
+  /**
+   * Add a user message to the running session. Resolves once the agent has
+   * accepted it; rejects when the run has finished or the agent refuses it.
+   */
+  interject(text: string): Promise<void>
+  /** Interrupt the agent and stop its processes. Resolves once the run is done. */
+  stop(): Promise<void>
+}
+
+/** Thrown by {@link WorklineRun.interject} when the message cannot be delivered. */
+export class WorklineInterjectError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = 'WorklineInterjectError'
+  }
+}
+
+/** Push-based queue behind {@link WorklineRun.events}. */
+export class EventQueue<T> implements AsyncIterable<T> {
+  private readonly items: T[] = []
+  private readonly waiters: Array<(result: IteratorResult<T>) => void> = []
+  private closed = false
+
+  push(item: T): void {
+    if (this.closed) return
+    const waiter = this.waiters.shift()
+    if (waiter) waiter({ value: item, done: false })
+    else this.items.push(item)
+  }
+
+  close(): void {
+    this.closed = true
+    for (const waiter of this.waiters.splice(0)) waiter({ value: undefined, done: true })
+  }
+
+  [Symbol.asyncIterator](): AsyncIterator<T> {
+    return {
+      next: () => {
+        if (this.items.length > 0) return Promise.resolve({ value: this.items.shift() as T, done: false })
+        if (this.closed) return Promise.resolve({ value: undefined, done: true })
+        return new Promise((resolve) => this.waiters.push(resolve))
+      },
+    }
+  }
+}
+
+/** Event types that do not count as the agent having started work. */
+const PRE_RUNNING_TYPES = new Set<WorklineEvent['type']>(['status', 'session', 'error', 'user_message'])
+
+export class WorklineSession {
+  readonly queue = new EventQueue<WorklineEventRecord>()
+  readonly done: Promise<WorklineResult>
+  private resolveDone!: (result: WorklineResult) => void
+  private seq = 0
+  private running = false
+  private finished = false
+  private before: WorkspaceSnapshot | undefined
+  private usage: WorklineUsage | undefined
+  private readonly openTools = new Set<string>()
+  private readonly startedAt = Date.now()
+
+  constructor(readonly options: StartWorklineOptions) {
+    this.done = new Promise((resolve) => {
+      this.resolveDone = resolve
+    })
+  }
+
+  get isFinished(): boolean {
+    return this.finished
+  }
+
+  emit(event: WorklineEvent): void {
+    if (this.finished) return
+    if (!this.running && !PRE_RUNNING_TYPES.has(event.type) && event.type !== 'done') {
+      this.running = true
+      this.deliver({ type: 'status', status: 'running' })
+    }
+    // A reconnect mid-run puts the run back to connecting; the next output resumes it.
+    if (event.type === 'status' && event.status === 'connecting') this.running = false
+    if (event.type === 'tool_start') this.openTools.add(event.id)
+    if (event.type === 'tool_end') this.openTools.delete(event.id)
+    if (event.type === 'usage') {
+      const { type: _type, ...usage } = event
+      this.usage = usage
+    }
+    this.deliver(event)
+  }
+
+  emitAll(events: readonly WorklineEvent[]): void {
+    for (const event of events) this.emit(event)
+  }
+
+  private deliver(event: WorklineEvent): void {
+    const record = { ...event, seq: this.seq++, at: Date.now() } as WorklineEventRecord
+    try {
+      this.options.onEvent?.(record)
+    } catch {
+      // A failing listener must not break the run.
+    }
+    this.queue.push(record)
+  }
+
+  /** Snapshot the working directory, when tracking is on. Call before starting the agent. */
+  async prepare(): Promise<void> {
+    const track = this.options.trackFiles ?? true
+    if (track === false) return
+    this.before = await snapshotWorkspace(this.options.cwd, track === true ? {} : { ignore: track.ignore })
+  }
+
+  /** Emit the workspace comparison and `done`, then close the event stream. Idempotent. */
+  finish(outcome: { ok: boolean; reason: WorklineResult['reason']; output: string; error?: string }): Promise<WorklineResult> {
+    this.finishing ??= this.doFinish(outcome)
+    return this.finishing
+  }
+
+  private finishing: Promise<WorklineResult> | undefined
+
+  private async doFinish(outcome: { ok: boolean; reason: WorklineResult['reason']; output: string; error?: string }): Promise<WorklineResult> {
+    // A run that was stopped or failed mid-call leaves tools without an end.
+    for (const id of [...this.openTools]) this.emit({ type: 'tool_end', id, ok: false })
+    let filesChanged: WorklineFileChange[] | undefined
+    if (this.before) {
+      const track = this.options.trackFiles
+      const after = await snapshotWorkspace(
+        this.options.cwd,
+        typeof track === 'object' ? { ignore: track.ignore } : {},
+      )
+      // A walk cut short at the entry limit stops at different files each time; its comparison would be wrong.
+      if (!this.before.truncated && !after.truncated) {
+        filesChanged = diffWorkspace(this.before, after)
+        for (const change of filesChanged) this.emit({ type: 'file_change', source: 'workspace', ...change })
+      }
+    }
+    const result: WorklineResult = {
+      ok: outcome.ok,
+      reason: outcome.reason,
+      output: outcome.output,
+      ...(outcome.error !== undefined ? { error: outcome.error } : {}),
+      durationMs: Date.now() - this.startedAt,
+      ...(filesChanged ? { filesChanged } : {}),
+      ...(this.usage ? { usage: this.usage } : {}),
+    }
+    this.deliver({ type: 'done', ...result })
+    this.finished = true
+    this.queue.close()
+    this.resolveDone(result)
+    return result
+  }
+}
+
+/** Shorten free text for a title or a tool output preview. */
+export function clip(text: string, max = 200): string {
+  const oneLine = text.replace(/\s+/g, ' ').trim()
+  return oneLine.length > max ? `${oneLine.slice(0, max - 1)}…` : oneLine
+}
+
+/** Remove terminal color codes from CLI logs. */
+export function stripAnsi(text: string): string {
+  return text.replace(/\u001b\[[0-9;]*[A-Za-z]/g, '')
+}

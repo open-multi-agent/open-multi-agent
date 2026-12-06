@@ -14,7 +14,8 @@
     "prelint": "npm run build -w @open-multi-agent/core",
     "lint": "tsc --noEmit -p tsconfig.lint.json && tsc --noEmit -p web/tsconfig.json",
     "test": "vitest run",
-    "smoke": "node scripts/smoke.mjs"
+    "smoke": "node scripts/smoke.mjs",
+    "live:workline": "tsx scripts/live-workline.ts"
   },
   "license": "MIT",
   "repository": {
@@ -26,7 +27,8 @@
     "node": ">=22.0.0"
   },
   "dependencies": {
-    "@open-multi-agent/core": "*"
+    "@open-multi-agent/core": "*",
+    "yaml": "2.9.1"
   },
   "devDependencies": {
     "@radix-ui/react-dialog": "1.3.1",
