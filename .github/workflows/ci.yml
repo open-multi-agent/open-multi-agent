@@ -263,6 +263,28 @@ jobs:
           OMA_OBSERVABILITY_MIN_CORE_TARBALL: ${{ steps.minimum-otel-core.outputs.tarball }}
         run: npm run test:observability-pack
 
+  projects:
+    # OMA Projects ships as a desktop app for macOS and Windows, so its tests,
+    # build, and built-service smoke run on every OS it targets. Lint stays in
+    # the `lint` job: type-checking does not depend on the OS.
+    name: projects (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - run: npm run test -w @open-multi-agent/projects
+      - run: npm run build -w @open-multi-agent/projects
+      - run: npm run smoke -w @open-multi-agent/projects
+
   scaffold-e2e:
     runs-on: ubuntu-latest
     timeout-minutes: 15

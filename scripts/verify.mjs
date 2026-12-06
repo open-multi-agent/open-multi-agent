@@ -50,6 +50,14 @@ for (const f of changed) {
     if (f === 'packages/otel/package.json' || f === 'packages/otel/src/index.ts') add('npm run build -w @open-multi-agent/otel')
   } else if (f.startsWith('packages/release-bot/')) {
     add('npm run lint -w @open-multi-agent/release-bot', 'npm run test -w @open-multi-agent/release-bot')
+  } else if (f.startsWith('packages/projects/')) {
+    // Build and smoke too: the web UI bundle and the built service are what the shell will load.
+    add(
+      'npm run lint -w @open-multi-agent/projects',
+      'npm run test -w @open-multi-agent/projects',
+      'npm run build -w @open-multi-agent/projects',
+      'npm run smoke -w @open-multi-agent/projects',
+    )
   } else if (f.startsWith('packages/create-oma-app/')) {
     add('npm run lint -w create-oma-app', 'npm run test -w create-oma-app', 'npm run typecheck:template -w create-oma-app')
     if (/^packages\/create-oma-app\/(template|templates)\//.test(f) || f.endsWith('src/scaffold.ts')) add('npm run test:scaffold -w create-oma-app')
