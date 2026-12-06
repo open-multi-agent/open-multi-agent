@@ -25,7 +25,8 @@ export interface Decision {
   alt: string
 }
 
-// Review markers for Jack (prototype only, off by default). Each is pinned where it applies.
+// Review markers (prototype only, off by default). Each is pinned where it applies.
+// Jack settled all nine on 2026-12-06 and the PRD was updated to match.
 export const DECISIONS: Decision[] = [
   {
     id: 1,
@@ -54,9 +55,9 @@ export const DECISIONS: Decision[] = [
   {
     id: 4,
     page: 'P03 / P04',
-    title: '提问只在对话里答（Jack 12-06 已定）',
+    title: '提问只在对话里答',
     chose: '没回答的提问卡停在对话输入框正上方，不会被新消息挤走。右栏那条线只写「等你回答 · 去回答」，工作线详情也只给「去回答」。答完卡片消失，对话里留一行「你回答了：…」。',
-    why: 'Jack 定了一屏不出现重复功能；上一版同一个问题同屏出现 2 到 3 张能答的卡，还有 toast。Jack 12-06 定了这一条，PRD 3.4 已同步。',
+    why: 'Jack 定了一屏不出现重复功能；上一版同一个问题同屏出现 2 到 3 张能答的卡，还有 toast。',
     alt: '三处都能答（上一版）：同屏重复，用户不确定在哪答才算数。',
   },
   {

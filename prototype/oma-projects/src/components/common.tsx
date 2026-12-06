@@ -160,7 +160,7 @@ export function Pin({ id, className }: { id: number; className?: string }) {
         <div className="mb-2 flex items-center gap-2">
           <span className="inline-flex size-5 items-center justify-center rounded-full bg-pin text-[11px] font-semibold text-black">{id}</span>
           <span className="font-semibold">{d.title}</span>
-          <span className="ml-auto text-xs text-muted-foreground">{d.page}</span>
+          <span className="ml-auto text-xs text-muted-foreground">{d.page} · 已定</span>
         </div>
         <dl className="space-y-2">
           <div>
