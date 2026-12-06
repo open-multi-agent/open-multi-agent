@@ -47,6 +47,11 @@ if (!values.agent || !values.events) {
   process.stderr.write('workline runner: --agent and --events are required\n')
   process.exit(2)
 }
+const stallAfterMs = values['stall-after-ms'] === undefined ? undefined : Number(values['stall-after-ms'])
+if (stallAfterMs !== undefined && !(Number.isInteger(stallAfterMs) && stallAfterMs >= 0)) {
+  process.stderr.write('workline runner: --stall-after-ms must be a whole number of milliseconds\n')
+  process.exit(2)
+}
 
 const eventsFile = values.events
 mkdirSync(path.dirname(eventsFile), { recursive: true })
@@ -71,7 +76,7 @@ const run = startWorkline({
   trackFiles: values['no-track-files'] ? false : { ignore: values.ignore ?? [] },
   ...(Object.keys(keepEnv).length > 0 ? { env: keepEnv } : {}),
   processGroup: leader ? 'inherit' : 'own',
-  ...(values['stall-after-ms'] !== undefined ? { stallAfterMs: Number(values['stall-after-ms']) } : {}),
+  ...(stallAfterMs !== undefined ? { stallAfterMs } : {}),
   onEvent: (event) => appendFileSync(eventsFile, `${JSON.stringify(event)}\n`),
 })
 
@@ -136,10 +141,13 @@ for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP'] as const) process.on(signal
 const PARENT_POLL_MS = 1000
 const parentPid = process.ppid
 const parentWatch = setInterval(() => {
+  // POSIX re-parents an orphan, so a changed ppid means the host is gone even
+  // if its PID was reused. EPERM means the process exists under another user.
+  if (process.ppid !== parentPid) return stopRun()
   try {
     process.kill(parentPid, 0)
-  } catch {
-    stopRun()
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'EPERM') stopRun()
   }
 }, PARENT_POLL_MS)
 parentWatch.unref()

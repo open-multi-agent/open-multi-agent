@@ -53,19 +53,30 @@ describe('stall watchdog', () => {
     expect(events.some((e) => e.type === 'stalled')).toBe(false)
   })
 
-  it('does not count the time the agent spends reconnecting after a retrying error', async () => {
-    const { s, events } = session(150)
+  it('gives a reconnect one extra window, and still reports an agent that never comes back', async () => {
+    const { s, events } = session(200)
     s.emit({ type: 'status', status: 'connecting' })
     s.startWatchdog()
     s.activity()
     s.emit({ type: 'error', message: 'Reconnecting... 1/5', retrying: true, category: 'signed_out', next: 'sign_in' })
     s.emit({ type: 'status', status: 'connecting', detail: 'Reconnecting... 1/5' })
-    await sleep(450)
+    await sleep(300)
     expect(events.some((e) => e.type === 'stalled')).toBe(false)
-    // Once the agent is back, silence counts again.
+    await sleep(300)
+    expect(events.filter((e) => e.type === 'stalled')).toHaveLength(1)
+    await s.finish({ ok: false, reason: 'stopped', output: '' })
+  })
+
+  it('counts silence normally once the agent is back from reconnecting', async () => {
+    const { s, events } = session(200)
+    s.emit({ type: 'status', status: 'connecting' })
+    s.startWatchdog()
+    s.activity()
+    s.emit({ type: 'status', status: 'connecting', detail: 'Reconnecting... 1/5' })
+    await sleep(100)
     s.activity()
     s.emit({ type: 'message', text: 'reconnected' })
-    await sleep(400)
+    await sleep(320)
     expect(events.filter((e) => e.type === 'stalled')).toHaveLength(1)
     await s.finish({ ok: true, reason: 'completed', output: '' })
   })

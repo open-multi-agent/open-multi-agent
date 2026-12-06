@@ -47,6 +47,11 @@ describe('commandInvocation', () => {
     })
   })
 
+  it('keeps an empty argument through cmd.exe', () => {
+    const invocation = commandInvocation('C:\\bin\\claude.cmd', ['--tools', '', '-p'], { ComSpec: 'cmd.exe' }, 'win32')
+    expect(invocation.args.at(-1)).toBe('"C:\\bin\\claude.cmd --tools "" -p"')
+  })
+
   it('starts an .exe and anything on POSIX directly', () => {
     expect(commandInvocation('C:\\bin\\codex.exe', ['app-server'], {}, 'win32')).toEqual({ command: 'C:\\bin\\codex.exe', args: ['app-server'] })
     expect(commandInvocation('/usr/local/bin/claude.cmd', ['-p'], {}, 'darwin')).toEqual({ command: '/usr/local/bin/claude.cmd', args: ['-p'] })
@@ -105,6 +110,14 @@ describe('process table', () => {
     expect(processTreeDescendants(reused, 10, start).size).toBe(0)
     const noted = new Map([[12, start + 20]])
     expect(processTreeDescendants([{ pid: 12, parentPid: 99, created: start + 90_000 }], 10, start, noted).size).toBe(0)
+  })
+
+  it('does not walk below a root PID that now belongs to a newer process', () => {
+    const reusedRoot = [
+      { pid: 10, parentPid: 1, created: start + 60_000 },
+      { pid: 11, parentPid: 10, created: start + 60_010 },
+    ]
+    expect(processTreeDescendants(reusedRoot, 10, start).size).toBe(0)
   })
 })
 

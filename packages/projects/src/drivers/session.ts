@@ -212,7 +212,9 @@ export class WorklineSession {
     if (this.finished) return
     const silentMs = Date.now() - this.lastOutputAt
     if (this.reconnecting) {
-      // Count silence from the end of the reconnect, not from before it.
+      // A reconnect gets one extra window: count silence from here, but an
+      // agent that never comes back from reconnecting still stalls.
+      this.reconnecting = false
       this.lastOutputAt = Date.now()
       this.armWatchdog(this.stallAfterMs)
       return

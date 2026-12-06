@@ -69,7 +69,13 @@ describe('classifyFailure', () => {
     expect(classifyFailure({ text: 'request failed', httpStatus: 418 }).category).toBe('unknown')
   })
 
-  it('reports what decided the category', () => {
+  it('reads ENOENT as a missing agent only when starting the agent failed', () => {
+    expect(classifyFailure({ text: 'spawn C:\\Program Files\\codex\\codex.exe ENOENT' }).category).toBe('not_installed')
+    expect(classifyFailure({ text: "Error: ENOENT: no such file or directory, open '/home/me/.claude/settings.json'" }).category).toBe('unknown')
+    expect(classifyFailure({ text: 'MCP server failed: ENOENT\nunexpected status 401 Unauthorized' }).category).toBe('signed_out')
+  })
+
+    it('reports what decided the category', () => {
     expect(classifyFailure({ codexErrorInfo: 'usageLimitExceeded', text: 'x' }).matched).toBe('usageLimitExceeded')
     expect(classifyFailure({ text: 'Not logged in · Please run /login' }).matched).toBe('Not logged in')
   })

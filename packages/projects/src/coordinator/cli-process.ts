@@ -82,8 +82,9 @@ export const runCliOnce: CliRunner = (invocation) =>
       clearTimeout(timer)
       invocation.signal?.removeEventListener('abort', onAbort)
       // The leader is gone; stop anything it left in its group.
-      clearProcessGroup(child.pid)
-      resolve({ exitCode, stdoutLines, stderr, timedOut, aborted, ...(spawnErrorCode ? { spawnErrorCode } : {}) })
+      void clearProcessGroup(child.pid).catch(() => undefined).then(() => {
+        resolve({ exitCode, stdoutLines, stderr, timedOut, aborted, ...(spawnErrorCode ? { spawnErrorCode } : {}) })
+      })
     }
     child.once('error', (error: NodeJS.ErrnoException) => {
       spawnErrorCode = error.code ?? 'ERROR'

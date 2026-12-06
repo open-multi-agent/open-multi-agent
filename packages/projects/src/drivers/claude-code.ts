@@ -203,6 +203,8 @@ export class ClaudeCodeTranslator {
         e.api_error_status ? String(e.api_error_status) : undefined,
       ))
     }
+    // The API error belongs to this result; a later turn starts clean.
+    this.apiError = undefined
     return events
   }
 }
@@ -319,7 +321,7 @@ export function startClaudeCode(options: StartWorklineOptions): WorklineRun {
     const { code } = await exited
     inputClosed = true
     if (quietTimer) clearTimeout(quietTimer)
-    clearProcessGroup(started.pid)
+    await clearProcessGroup(started.pid)
     await waitForOutput(started)
 
     const result = translator.result

@@ -1,6 +1,6 @@
 // Ported from nexu-io/open-design packages/platform/src/command.ts at de4359c6ee6b4f36f9585b7d6c146e26ccb7f2bf.
 // Copyright 2026 Open Design contributors. Licensed under the Apache License, Version 2.0; see LICENSE in this folder.
-// Modified by the OMA Projects authors: kept createCommandInvocation only, with an injectable platform for tests.
+// Modified by the OMA Projects authors: kept createCommandInvocation only, with an injectable platform for tests; an empty argument is quoted so it is not dropped.
 /**
  * @module command
  *
@@ -44,6 +44,8 @@ export type CommandInvocationRequest = {
 // child receives the original arg byte-for-byte while cmd never has a chance
 // to expand anything inside it.
 export function quoteWindowsCommandArg(value: string): string {
+  // An empty argument (`--tools ''`) would vanish from the command line unquoted.
+  if (value === '') return '""'
   if (!/[\s"&<>|^%]/.test(value)) return value
   const escaped = value.replace(/"/g, '""').replace(/%/g, '"^%"')
   return `"${escaped}"`

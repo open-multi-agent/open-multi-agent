@@ -74,7 +74,9 @@ export interface FailureSignals {
   claudeError?: string | null
 }
 
-const NOT_INSTALLED_TEXT = /\bENOENT\b|\bEACCES\b|command not found|is not recognized as an internal or external command|cannot find the path specified/i
+// Only a failed start of the agent itself: an ENOENT from a missing settings
+// file or a tool path in the agent's own output is not a missing install.
+const NOT_INSTALLED_TEXT = /\bspawn .+ (?:ENOENT|EACCES)\b|command not found|is not recognized as an internal or external command/i
 
 const BAD_CONFIG_TEXT = /model_not_found|unknown model|model (?:is )?not (?:found|supported|available)|issue with the selected model|invalid model|unsupported model|模型不存在/i
 

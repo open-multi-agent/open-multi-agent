@@ -176,18 +176,30 @@ export async function waitForOutput(child: ChildProcessWithoutNullStreams, timeo
 
 /**
  * After the process `pid` has exited, kill whatever it left behind: SIGKILL
- * to its process group when it led one (after checking that the group still
- * has members, so a PID reused by an unrelated new group is not signalled),
- * and every descendant noted while it ran that is still alive with the same
- * creation time. A process started with `processGroup: 'inherit'` shares its
- * caller's group, so only its descendants are killed. Also stops tracking `pid`.
+ * to its process group when it led one, and every descendant noted while it
+ * ran that is still alive with the same creation time. Nothing is signalled
+ * through `pid` once another process has taken that PID. A process started
+ * with `processGroup: 'inherit'` shares its caller's group, so only its
+ * descendants are killed. Also stops tracking `pid`. Reads the process table
+ * without blocking; resolves once the kills are sent.
  */
-export function clearProcessGroup(pid: number | undefined): void {
+export async function clearProcessGroup(pid: number | undefined): Promise<void> {
   if (pid === undefined) return
   const entry = tracked.get(pid)
-  if (!IS_WINDOWS && (entry?.ownGroup ?? true) && listProcessGroup(pid).length > 0) signalProcessGroup(pid, 'SIGKILL')
-  if (entry && (entry.descendants.size > 0 || !IS_WINDOWS)) killDescendants(entry, queryProcessTableSync())
+  const rows = entry || !IS_WINDOWS ? await queryProcessTable() : []
+  if (!IS_WINDOWS && (entry?.ownGroup ?? true) && !pidReused(pid, entry, rows)) signalProcessGroup(pid, 'SIGKILL')
+  if (entry) killDescendants(entry, rows)
   forget(pid)
+}
+
+/**
+ * Whether `pid` now belongs to another process: it is alive in `rows` but
+ * untracked, or with a creation time other than the tracked process's.
+ */
+function pidReused(pid: number, entry: Tracked | undefined, rows: readonly ProcessRow[]): boolean {
+  const row = rows.find((r) => r.pid === pid)
+  if (!row) return false
+  return !entry || (row.created !== 0 && !sameProcess(row.created, entry.startedAt))
 }
 
 /** Send `signal` to the process group led by `pid`. Returns false when no such group exists. */
@@ -235,7 +247,7 @@ export async function stopProcessTree(
     }
     await exited
   }
-  clearProcessGroup(pid)
+  await clearProcessGroup(pid)
 }
 
 /**
@@ -245,7 +257,7 @@ export async function stopProcessTree(
  */
 export async function stopAllProcesses(options: { graceMs?: number } = {}): Promise<void> {
   await Promise.all([...tracked.entries()].map(async ([pid, entry]) => {
-    if (entry.exited) clearProcessGroup(pid)
+    if (entry.exited) await clearProcessGroup(pid)
     else await stopProcessTree(entry.child, options).catch(() => undefined)
   }))
 }
@@ -263,7 +275,7 @@ export function killAllProcessesSync(): void {
     if (IS_WINDOWS) {
       if (!entry.exited) spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true })
     } else if (entry.ownGroup) {
-      signalProcessGroup(pid, 'SIGKILL')
+      if (!pidReused(pid, entry, rows)) signalProcessGroup(pid, 'SIGKILL')
     } else if (!entry.exited) {
       try {
         process.kill(pid, 'SIGKILL')
@@ -416,7 +428,10 @@ export function processTreeDescendants(
 ): Map<number, number> {
   const alive = new Map(rows.map((r) => [r.pid, r]))
   const found = new Map<number, number>()
-  const parents = new Set<number>([rootPid])
+  // A root that is alive but was created at another time is a reused PID: its children are not ours.
+  const root = alive.get(rootPid)
+  const rootIsOurs = !root || root.created === 0 || sameProcess(root.created, since)
+  const parents = new Set<number>(rootIsOurs ? [rootPid] : [])
   for (const [pid, created] of known) {
     const row = alive.get(pid)
     if (row && sameProcess(row.created, created)) found.set(pid, created)
@@ -471,8 +486,10 @@ const treeWatcher = (() => {
   let users = 0
   let timer: NodeJS.Timeout | undefined
   let busy = false
+  // A start that arrives while a look is running asks for the next look soon,
+  // instead of starting a second chain of timers.
+  let lookSoon = false
   const look = async () => {
-    if (busy) return
     busy = true
     try {
       const running = [...tracked.values()].filter((e) => !e.exited)
@@ -485,14 +502,21 @@ const treeWatcher = (() => {
   }
   const schedule = (ms: number) => {
     timer = setTimeout(() => {
+      timer = undefined
       void look().finally(() => {
-        if (users > 0) schedule(INTERVAL_MS)
+        const next = lookSoon ? FIRST_LOOK_MS : INTERVAL_MS
+        lookSoon = false
+        if (users > 0) schedule(next)
       })
     }, ms).unref()
   }
   return {
     add() {
       users++
+      if (busy) {
+        lookSoon = true
+        return
+      }
       if (timer) clearTimeout(timer)
       schedule(FIRST_LOOK_MS)
     },

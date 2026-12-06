@@ -43,7 +43,7 @@ export class CodexTranslator {
   turn: { status: string; error?: string } | undefined
   /** The last error the agent reported without retrying. */
   lastError: string | undefined
-  /** `codexErrorInfo` of the last error, retrying or not. */
+  /** `codexErrorInfo` of the last error that ended the turn (not of a retry). */
   lastErrorInfo: unknown
   /** The run's own thread and turn; notifications about others (such as sub-agent threads) are ignored. */
   threadId: string | undefined
@@ -87,8 +87,11 @@ export class CodexTranslator {
         const info = params.error?.codexErrorInfo
         const code = codexErrorCode(info)
         const retrying = params.willRetry === true
-        if (!retrying) this.lastError = message
-        this.lastErrorInfo = info
+        // A retry that later succeeds must not label a later, unrelated failure.
+        if (!retrying) {
+          this.lastError = message
+          this.lastErrorInfo = info
+        }
         const details = typeof params.error?.additionalDetails === 'string' ? params.error.additionalDetails : undefined
         const event: WorklineEvent = errorEvent(message, retrying, { codexErrorInfo: info, extraText: details }, code)
         return retrying ? [event, { type: 'status', status: 'connecting', detail: message }] : [event]
@@ -96,6 +99,7 @@ export class CodexTranslator {
       case 'turn/completed': {
         const turn = params.turn ?? {}
         this.turn = { status: String(turn.status ?? 'completed'), ...(turn.error?.message ? { error: String(turn.error.message) } : {}) }
+        if (turn.error?.codexErrorInfo !== undefined) this.lastErrorInfo = turn.error.codexErrorInfo
         return []
       }
       default:
@@ -395,7 +399,7 @@ export function startCodex(options: StartWorklineOptions): WorklineRun {
     ])
     if (!exitedInTime) await stopProcessTree(child)
     // The app-server's own children (git, shell commands in groups of their own) outlive it.
-    clearProcessGroup(child.pid)
+    await clearProcessGroup(child.pid)
     await waitForOutput(child)
   }
 

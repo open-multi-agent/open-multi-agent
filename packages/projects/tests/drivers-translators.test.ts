@@ -127,6 +127,14 @@ describe('CodexTranslator error classes', () => {
     expect(errorOf({ message: 'Reconnecting... 1/5', codexErrorInfo: { responseStreamDisconnected: { httpStatusCode: 502 } } }, true)).toMatchObject({ category: 'upstream' })
     expect(errorOf({ message: 'Reconnecting... 1/5', codexErrorInfo: { responseStreamDisconnected: { httpStatusCode: null } }, additionalDetails: 'unexpected status 401 Unauthorized' }, true)).toMatchObject({ category: 'signed_out' })
   })
+
+  it('keeps the error info of a retry that recovered out of a later failure', () => {
+    const t = new CodexTranslator('/work')
+    t.notification('error', { error: { message: 'Reconnecting... 1/5', codexErrorInfo: { responseStreamDisconnected: { httpStatusCode: 429 } } }, willRetry: true })
+    expect(t.lastErrorInfo).toBeUndefined()
+    t.notification('turn/completed', { turn: { status: 'failed', error: { message: 'boom', codexErrorInfo: 'internalServerError' } } })
+    expect(t.lastErrorInfo).toBe('internalServerError')
+  })
 })
 
 describe('CodexTranslator protocol details', () => {
@@ -270,7 +278,8 @@ describe('ClaudeCodeTranslator on the stream-json format', () => {
     expect(ofType(signedOut.events, 'error')).toEqual([{
       type: 'error', message: 'Not logged in · Please run /login', retrying: false, category: 'signed_out', next: 'sign_in',
     }])
-    expect(signedOut.translator.apiError).toBe('authentication_failed')
+    // `authentication_failed` decided the category, then was cleared for any later turn.
+    expect(signedOut.translator.apiError).toBeUndefined()
     expect(signedOut.translator.result?.is_error).toBe(true)
   })
 
@@ -290,6 +299,13 @@ describe('ClaudeCodeTranslator on the stream-json format', () => {
     const outage = new ClaudeCodeTranslator('/work')
     expect(ofType(outage.line({ type: 'result', is_error: true, result: 'API Error: 500 Internal server error', api_error_status: 500 }), 'error')[0])
       .toMatchObject({ category: 'upstream', next: 'retry' })
+  })
+
+  it('does not carry one result\'s API error into a later failed result', () => {
+    const t = new ClaudeCodeTranslator('/work')
+    t.line({ type: 'assistant', message: { content: [] }, error: 'authentication_failed', parent_tool_use_id: null })
+    expect(ofType(t.line({ type: 'result', is_error: true, result: 'Not logged in' }), 'error')[0].category).toBe('signed_out')
+    expect(ofType(t.line({ type: 'result', is_error: true, result: 'Tool loop aborted' }), 'error')[0].category).toBe('unknown')
   })
 
   it('ignores text from subagents but keeps their tool calls', () => {
