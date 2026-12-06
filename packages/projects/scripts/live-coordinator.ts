@@ -21,8 +21,9 @@ import {
   coordinatorEffort,
   planProblems,
   savePlanAndBriefs,
+  parseTemplateSpec,
   type CliCoordinatorSettings,
-  type TemplateStructure,
+  type TemplateSpec,
   type WorklineAgent,
 } from '../src/index.js'
 
@@ -46,17 +47,41 @@ const AGENTS: WorklineAgent[] = [
   { name: 'deepseek-harness', description: 'DeepSeek Harness agent. Cheaper; good at research and writing in Chinese and English.' },
 ]
 
-const TEMPLATE: TemplateStructure = {
-  id: 'research-consulting',
-  name: 'Research and consulting',
-  coordinatorNotes: 'Write every brief in English and give each deliverable a length budget.',
-  worklines: [
-    { id: 'market', name: 'Market sizing', brief: 'Size the market and its growth.', deliverable: 'market.md' },
-    { id: 'competitors', name: 'Competitor scan', brief: 'Map the main competitors and their offers.', deliverable: 'competitors.md' },
-    { id: 'regulation', name: 'Subsidies and regulation', brief: 'Summarise subsidies and rules in the top markets.', deliverable: 'regulation.md' },
-    { id: 'memo', name: 'Decision memo', brief: 'Recommend go or no-go, citing the other lines.', deliverable: 'memo.md', dependsOn: ['market', 'competitors', 'regulation'] },
-  ],
-}
+const TEMPLATE: TemplateSpec = parseTemplateSpec(`
+formatVersion: 1
+id: research-consulting
+name: Research and consulting
+description: Market, competitor and regulation research ending in a decision memo.
+version: 0.1.0
+category: research-consulting
+language: en
+limits:
+  maxWords: 900
+worklines:
+  - id: market
+    name: Market sizing
+    brief: Size the market and its growth.
+    outputs: [market.md]
+  - id: competitors
+    name: Competitor scan
+    brief: Map the main competitors and their offers.
+    outputs: [competitors.md]
+  - id: regulation
+    name: Subsidies and regulation
+    brief: Summarise subsidies and rules in the top markets.
+    outputs: [regulation.md]
+  - id: memo
+    name: Decision memo
+    brief: Recommend go or no-go, citing the other lines.
+    dependsOn: [market, competitors, regulation]
+    outputs: [memo.md]
+deliverables:
+  - workline: memo
+    path: memo.md
+    title: Decision memo
+coordinator:
+  notes: Give each brief a length budget.
+`).spec!
 
 const STUB_WORKER = `let input = ''
 process.stdin.on('data', (d) => (input += d))

@@ -1436,6 +1436,65 @@ describe('OpenMultiAgent', () => {
       expect(coordinatorPrompt).not.toContain('You are a task coordinator responsible')
     })
 
+    it('leaves the decomposition output format out of the synthesis system prompt', async () => {
+      mockAdapterResponses = [
+        '```json\n[{"title": "Plan", "description": "Plan", "assignee": "worker-a"}]\n```',
+        'done',
+        'final',
+      ]
+
+      const oma = new OpenMultiAgent({
+        defaultModel: 'mock-model',
+        defaultProvider: 'openai',
+      })
+      const team = oma.createTeam('t', teamCfg([
+        { ...agentConfig('worker-a'), model: 'worker-model' },
+      ]))
+
+      await oma.runTeam(team, 'First implement, then verify', {
+        coordinator: {
+          systemPrompt: 'You are a custom coordinator for monorepo planning.',
+        },
+      })
+
+      expect(capturedChatOptions).toHaveLength(3)
+      const decompositionPrompt = capturedChatOptions[0]?.systemPrompt ?? ''
+      const synthesisPrompt = capturedChatOptions[2]?.systemPrompt ?? ''
+      expect(decompositionPrompt).toContain('## Output Format')
+      expect(decompositionPrompt).toContain('respond ONLY with a JSON array')
+      expect(synthesisPrompt).toContain('You are a custom coordinator for monorepo planning.')
+      expect(synthesisPrompt).toContain('## Team Roster')
+      expect(synthesisPrompt).toContain('## When synthesising results')
+      expect(synthesisPrompt).not.toContain('## Output Format')
+      expect(synthesisPrompt).not.toContain('JSON array')
+      expect(synthesisPrompt).not.toContain('## Dependency Guidance')
+    })
+
+    it('keeps coordinator.instructions in the synthesis system prompt', async () => {
+      mockAdapterResponses = [
+        '```json\n[{"title": "Plan", "description": "Plan", "assignee": "worker-a"}]\n```',
+        'done',
+        'final',
+      ]
+
+      const oma = new OpenMultiAgent({
+        defaultModel: 'mock-model',
+        defaultProvider: 'openai',
+      })
+      const team = oma.createTeam('t', teamCfg([
+        { ...agentConfig('worker-a'), model: 'worker-model' },
+      ]))
+
+      await oma.runTeam(team, 'First implement, then verify', {
+        coordinator: { instructions: 'Answer in French.' },
+      })
+
+      const synthesisPrompt = capturedChatOptions[2]?.systemPrompt ?? ''
+      expect(synthesisPrompt).toContain('You are a task coordinator responsible')
+      expect(synthesisPrompt).toContain('## Additional Instructions\nAnswer in French.')
+      expect(synthesisPrompt).not.toContain('## Output Format')
+    })
+
     it('applies advanced coordinator options (maxTokens, temperature, tools, disallowedTools)', async () => {
       mockAdapterResponses = [
         '```json\n[{"title": "Inspect", "description": "Inspect", "assignee": "worker-a"}]\n```',

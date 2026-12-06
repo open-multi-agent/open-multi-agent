@@ -13,8 +13,9 @@ import {
   planProblems,
   savePlanAndBriefs,
   shouldReport,
+  parseTemplateSpec,
   type CoordinatorAdapterFactory,
-  type TemplateStructure,
+  type TemplateSpec,
   type WorklineAgent,
 } from '../src/index.js'
 
@@ -63,16 +64,40 @@ async function failureOf(promise: Promise<unknown>): Promise<CoordinatorError> {
 
 const GOAL = 'Decide whether to launch a heat-pump subscription in Germany.'
 
-const TEMPLATE: TemplateStructure = {
-  id: 'research',
-  name: 'Research and consulting',
-  coordinatorNotes: 'Write every deliverable in English.',
-  worklines: [
-    { id: 'market', name: 'Market sizing', brief: 'Size the market.', deliverable: 'market.md' },
-    { id: 'competitors', name: 'Competitors', brief: 'Map competitors.', deliverable: 'competitors.md' },
-    { id: 'memo', name: 'Decision memo', brief: 'Recommend go or no-go.', deliverable: 'memo.md', dependsOn: ['market', 'competitors'] },
-  ],
-}
+const TEMPLATE: TemplateSpec = parseTemplateSpec(`
+formatVersion: 1
+id: research
+name: Research and consulting
+description: Market and competitor research ending in a decision memo.
+version: 0.1.0
+category: research-consulting
+language: en
+inputs:
+  - id: region
+    label: Region to cover
+    required: true
+worklines:
+  - id: market
+    name: Market sizing
+    brief: Size the market in {{inputs.region}}.
+    outputs: [market.md]
+  - id: competitors
+    name: Competitors
+    brief: Map competitors.
+    outputs: [competitors.md]
+  - id: memo
+    name: Decision memo
+    brief: Recommend go or no-go.
+    dependsOn: [market, competitors]
+    agent: code
+    outputs: [memo.md]
+deliverables:
+  - workline: memo
+    path: memo.md
+    title: Memo
+coordinator:
+  notes: Write every deliverable in English.
+`).spec!
 
 let dir: string
 beforeEach(async () => {
@@ -166,54 +191,49 @@ describe('Coordinator.planProject with a template', () => {
 
   it('keeps the template structure and uses the coordinator briefs as each line description', async () => {
     const { factory, calls } = scripted([briefs()])
-    const plan = await new Coordinator({ adapter: factory }).planProject({ goal: GOAL, agents: AGENTS, template: TEMPLATE })
+    const plan = await new Coordinator({ adapter: factory }).planProject({
+      goal: GOAL, agents: AGENTS, template: TEMPLATE, inputs: { region: 'Germany' },
+    })
     expect(plan.tasks.map((t) => [t.id, t.title, t.assignee, t.dependsOn])).toEqual([
       ['market', 'Market sizing', 'claude', undefined],
       ['competitors', 'Competitors', 'codex', undefined],
       ['memo', 'Decision memo', 'claude', ['market', 'competitors']],
     ])
-    expect(plan.tasks[2]!.description).toBe([
-      `Project goal: ${GOAL}`,
-      '',
-      'Your workline: Decision memo.',
-      'Recommend go or no-go with three reasons.',
-      '',
-      'Build on the deliverables of these worklines:',
-      '- Market sizing (workline "market", deliverable market.md)',
-      '- Competitors (workline "competitors", deliverable competitors.md)',
-      '',
-      'Your deliverable: memo.md.',
-    ].join('\n'))
+    const memo = plan.tasks[2]!.description
+    expect(memo).toContain(`Project goal: ${GOAL}\n\nYour workline: Decision memo.\nRecommend go or no-go with three reasons.`)
+    expect(memo).not.toContain('Recommend go or no-go.\n')
+    expect(memo).toContain('- outputs/market/market.md')
+    expect(memo).toContain('- Region to cover: Germany')
+    expect(memo).toContain('Write every output in this language: en.')
     expect(calls[0]!.systemPrompt).toContain('Write every deliverable in English.')
-    expect(calls[0]!.prompt).toContain('- memo (Decision memo): Recommend go or no-go. Builds on: market, competitors.')
+    expect(calls[0]!.prompt).toContain('- memo (Decision memo): Recommend go or no-go. Builds on: market, competitors. Writes: memo.md. Needs an agent that can change a code repository.')
   })
 
   it('lets the person\'s agent choice win and replaces an unknown agent with the first available one', async () => {
     const { factory } = scripted([briefs({ competitors: { brief: 'Compare offers.', agent: 'gemini' } })])
     const plan = await new Coordinator({ adapter: factory }).planProject({
-      goal: GOAL, agents: AGENTS, template: TEMPLATE, assignees: { market: 'codex' },
+      goal: GOAL, agents: AGENTS, template: TEMPLATE, inputs: { region: 'Germany' }, assignees: { market: 'codex' },
     })
     expect(plan.tasks.map((t) => t.assignee)).toEqual(['codex', 'codex', 'claude'])
   })
 
   it('names every workline the coordinator left without a brief', async () => {
     const { factory } = scripted([briefs({ market: { brief: '' }, memo: undefined })])
-    const error = await failureOf(new Coordinator({ adapter: factory }).planProject({ goal: GOAL, agents: AGENTS, template: TEMPLATE }))
+    const error = await failureOf(new Coordinator({ adapter: factory }).planProject({ goal: GOAL, agents: AGENTS, template: TEMPLATE, inputs: { region: 'Germany' } }))
     expect(error.code).toBe('reply_invalid')
     expect(error.details).toEqual(['no brief for workline "market"', 'no brief for workline "memo"'])
   })
 
   it('rejects a reply that is not JSON as reply_invalid', async () => {
     const { factory } = scripted(['Here are the briefs: market first.'])
-    expect((await failureOf(new Coordinator({ adapter: factory }).planProject({ goal: GOAL, agents: AGENTS, template: TEMPLATE }))).code).toBe('reply_invalid')
+    expect((await failureOf(new Coordinator({ adapter: factory }).planProject({ goal: GOAL, agents: AGENTS, template: TEMPLATE, inputs: { region: 'Germany' } }))).code).toBe('reply_invalid')
   })
 
-  it('rejects a template whose lines depend on a missing line before calling the model', async () => {
+  it('rejects a missing required input before calling the model', async () => {
     const { factory, calls } = scripted([briefs()])
-    const broken: TemplateStructure = { ...TEMPLATE, worklines: [{ id: 'memo', name: 'Memo', brief: 'b', dependsOn: ['market'] }] }
-    const error = await failureOf(new Coordinator({ adapter: factory }).planProject({ goal: GOAL, agents: AGENTS, template: broken }))
+    const error = await failureOf(new Coordinator({ adapter: factory }).planProject({ goal: GOAL, agents: AGENTS, template: TEMPLATE }))
     expect(error.code).toBe('plan_invalid')
-    expect(error.details).toEqual(['workline "memo" depends on unknown workline "market"'])
+    expect(error.details).toEqual(['input "region" (Region to cover) is required'])
     expect(calls).toHaveLength(0)
   })
 })

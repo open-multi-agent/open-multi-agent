@@ -21,16 +21,8 @@ export { codexConfiguredEffort, coordinatorEffort, EFFORT_LEVELS } from './effor
 export type { CoordinatorCliAgent } from './effort.js'
 export { CoordinatorError, isCoordinatorError } from './errors.js'
 export type { CoordinatorErrorCode } from './errors.js'
-export {
-  assertRunnablePlan,
-  BRIEFS_DIR,
-  composeWorklineBrief,
-  planFromTemplate,
-  planProblems,
-  savePlanAndBriefs,
-  templateProblems,
-} from './plan.js'
-export type { TemplateStructure, TemplateWorkline, WorklineAgent } from './plan.js'
+export { assertRunnablePlan, BRIEFS_DIR, planProblems, savePlanAndBriefs } from './plan.js'
+export type { WorklineAgent } from './plan.js'
 export {
   coordinatorAdapterFactory,
   createCoordinator,

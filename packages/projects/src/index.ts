@@ -20,3 +20,4 @@ export type { CreateProjectInput, ProjectFile, ProjectList, ProjectSnapshot, Pro
 export { DEFAULT_PORT, startServer } from './server.js'
 export type { RunningServer, StartServerOptions, WebMiddleware } from './server.js'
 export * from './coordinator/index.js'
+export * from './templates/index.js'

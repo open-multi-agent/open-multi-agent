@@ -20,13 +20,9 @@ import {
 } from '@open-multi-agent/core'
 import { MAX_NAME_LENGTH } from '../projects.js'
 import { CoordinatorError, isCoordinatorError } from './errors.js'
-import {
-  assertRunnablePlan,
-  planFromTemplate,
-  templateProblems,
-  type TemplateStructure,
-  type WorklineAgent,
-} from './plan.js'
+import { templateToPlan } from '../templates/plan.js'
+import { TemplatePlanError, type TemplateSpec } from '../templates/types.js'
+import { assertRunnablePlan, type WorklineAgent } from './plan.js'
 
 /** Gives the adapter for one call; `readDirs` are the folders that call may read. */
 export type CoordinatorAdapterFactory = (access: { readonly readDirs: readonly string[] }) => LLMAdapter
@@ -52,9 +48,15 @@ export interface PlanProjectInput {
   /** Agents worklines can run on; every plan task is assigned to one of them. */
   readonly agents: readonly WorklineAgent[]
   /** With a template the structure is fixed and the coordinator writes the briefs; without one it splits the goal. */
-  readonly template?: TemplateStructure
+  readonly template?: TemplateSpec
   /** Agent per workline id chosen by the person; overrides the coordinator's choice. Template plans only. */
   readonly assignees?: Readonly<Record<string, string>>
+  /** Values for the template's inputs, as `templateToPlan` takes them. Template plans only. */
+  readonly inputs?: Readonly<Record<string, string | readonly string[]>>
+  /** Overrides the template's output language. Template plans only. */
+  readonly language?: string
+  /** Absolute project folder, so output paths in the briefs are absolute. Template plans only. */
+  readonly projectDir?: string
   /** Absolute paths of project materials. The coordinator opens them itself and never gets their content pasted in. */
   readonly materials?: readonly string[]
   /** The project's instructions. */
@@ -282,16 +284,31 @@ export class Coordinator {
     return input.template ? this.planFromTemplate(input, input.template) : this.decompose(input)
   }
 
-  private async planFromTemplate(input: PlanProjectInput, template: TemplateStructure): Promise<PlanArtifact> {
-    const problems = templateProblems(template)
-    if (problems.length > 0) {
-      throw new CoordinatorError('plan_invalid', `The template cannot be planned: ${problems[0]}.`, problems)
-    }
+  private async planFromTemplate(input: PlanProjectInput, template: TemplateSpec): Promise<PlanArtifact> {
     const names = input.agents.map((a) => a.name)
+    const toPlan = (briefs?: Record<string, string>, assignees?: Record<string, string>): PlanArtifact => {
+      try {
+        return templateToPlan(template, {
+          goal: input.goal,
+          ...(briefs ? { briefs } : {}),
+          ...(assignees ? { assignees } : {}),
+          ...(input.inputs ? { inputs: input.inputs } : {}),
+          ...(input.language ? { language: input.language } : {}),
+          ...(input.projectDir ? { projectDir: input.projectDir } : {}),
+        })
+      } catch (error) {
+        if (error instanceof TemplatePlanError) {
+          throw new CoordinatorError('plan_invalid', `The template cannot be planned: ${error.message}.`, [error.message], { cause: error })
+        }
+        throw error
+      }
+    }
+    // Missing required inputs and unknown ids fail here, before a slow coordinator call.
+    toPlan()
     const system = [
       'You are the coordinator of a project. You plan and brief worklines; you never do their work yourself.',
       'Reply with one JSON object only, no prose and no code fence.',
-      ...(template.coordinatorNotes ? ['', template.coordinatorNotes] : []),
+      ...(template.coordinator.notes ? ['', template.coordinator.notes] : []),
     ].join('\n')
     const prompt = [
       `## Goal`,
@@ -300,7 +317,12 @@ export class Coordinator {
       ...materialsSection(input.materials),
       '',
       `## Worklines fixed by the "${template.name}" template`,
-      ...template.worklines.map((w) => `- ${w.id} (${w.name}): ${w.brief}${w.dependsOn?.length ? ` Builds on: ${w.dependsOn.join(', ')}.` : ''}`),
+      ...template.worklines.map((w) => [
+        `- ${w.id} (${w.name}): ${w.brief}`,
+        w.dependsOn.length > 0 ? ` Builds on: ${w.dependsOn.join(', ')}.` : '',
+        w.outputs.length > 0 ? ` Writes: ${w.outputs.join(', ')}.` : '',
+        w.agent === 'code' ? ' Needs an agent that can change a code repository.' : '',
+      ].join('')),
       '',
       '## Agents',
       ...rosterLines(input.agents),
@@ -330,7 +352,7 @@ export class Coordinator {
     if (missing.length > 0) {
       throw new CoordinatorError('reply_invalid', `The coordinator left out a brief: ${missing[0]}.`, missing)
     }
-    return assertRunnablePlan(planFromTemplate({ goal: input.goal, template, briefs, assignees }), names)
+    return assertRunnablePlan(toPlan(briefs, assignees), names)
   }
 
   private decompose(input: PlanProjectInput): Promise<PlanArtifact> {
