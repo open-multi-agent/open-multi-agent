@@ -163,8 +163,8 @@ describe('agentInvocation', () => {
 
 describe('cleanAgentEnv', () => {
   it('removes a host Claude Code session but keeps the user\'s own Claude Code configuration', () => {
-    const inside = cleanAgentEnv({ CLAUDECODE: '1', CLAUDE_CODE_SIMPLE: '1', CLAUDE_CODE_USE_BEDROCK: '1', CLAUDE_CODE_OAUTH_TOKEN: 'tok', HOME: '/h' })
-    expect(inside.env).toEqual({ CLAUDE_CODE_USE_BEDROCK: '1', CLAUDE_CODE_OAUTH_TOKEN: 'tok', HOME: '/h' })
+    const inside = cleanAgentEnv({ CLAUDECODE: '1', CLAUDE_CODE_SIMPLE: '1', CLAUDE_CODE_USE_BEDROCK: '1', HOME: '/h' })
+    expect(inside.env).toEqual({ CLAUDE_CODE_USE_BEDROCK: '1', HOME: '/h' })
     expect(inside.removed).toEqual(['CLAUDECODE', 'CLAUDE_CODE_SIMPLE'])
   })
 

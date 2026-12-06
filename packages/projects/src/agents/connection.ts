@@ -22,7 +22,7 @@ import {
 import type { AgentId } from './catalog.js'
 import { clip, secretValues } from './detect.js'
 import type { AgentExecutable } from './discovery.js'
-import { agentEnv, runProbe, stopProcessTree, type ProbeResult } from './probe.js'
+import { agentEnv, runProbe, stopProbeTree, type ProbeResult } from './probe.js'
 import type { ConnectionOutcome, ConnectionTestResult } from './status.js'
 
 export interface ConnectionTestOptions {
@@ -183,7 +183,7 @@ async function runAcp(
     const started = child
     if (started) {
       setTimeout(() => {
-        if (started.exitCode === null && started.signalCode === null) stopProcessTree(started)
+        if (started.exitCode === null && started.signalCode === null) stopProbeTree(started)
       }, ACP_EXIT_GRACE_MS)
     }
   }

@@ -140,7 +140,7 @@ export function runProbe(executable: Pick<AgentExecutable, 'path'>, args: readon
       settled = true
       clearTimeout(timer)
       // Anything the agent left running in its group goes with it.
-      stopProcessTree(child, { onlyIfRunning: true })
+      stopProbeTree(child, { onlyIfRunning: true })
       resolve({
         exitCode,
         signal,
@@ -170,7 +170,7 @@ export function runProbe(executable: Pick<AgentExecutable, 'path'>, args: readon
       }, SETTLE_GRACE_MS)
     const timer = setTimeout(() => {
       timedOut = true
-      stopProcessTree(child)
+      stopProbeTree(child)
       settleSoon()
     }, options.timeoutMs)
     child.once('exit', () => settleSoon())
@@ -179,7 +179,7 @@ export function runProbe(executable: Pick<AgentExecutable, 'path'>, args: readon
 }
 
 /** Kill an agent process and everything it started: its process group on POSIX, its tree on Windows. */
-export function stopProcessTree(child: ChildProcess, options: { onlyIfRunning?: boolean } = {}): void {
+export function stopProbeTree(child: ChildProcess, options: { onlyIfRunning?: boolean } = {}): void {
   const pid = child.pid
   if (pid === undefined) return
   if (process.platform === 'win32') {
