@@ -13,6 +13,7 @@ import { RunInputError, writeAtomic } from './store.js'
 
 const MAX_ENTRY_CHARS = 20_000
 const NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/
+const WINDOWS_RESERVED_NAME = /^(con|prn|aux|nul|com[0-9]|lpt[0-9])(\..*)?$/i
 
 export interface MemoryFile {
   /** File name without `.md`; also the entry's key. */
@@ -28,7 +29,7 @@ export function memoryName(key: string): string {
     .replace(/[^A-Za-z0-9._-]+/g, '-')
     .replace(/^[-._]+|[-.]+$/g, '')
     .slice(0, 80)
-  return NAME.test(name) && name.toUpperCase() !== 'MEMORY' ? name : `entry-${hash(key)}`
+  return NAME.test(name) && name.toUpperCase() !== 'MEMORY' && !WINDOWS_RESERVED_NAME.test(name) ? name : `entry-${hash(key)}`
 }
 
 export class ProjectMemory implements MemoryStore {

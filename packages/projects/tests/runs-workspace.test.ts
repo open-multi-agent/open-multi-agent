@@ -1,10 +1,10 @@
 import { execFileSync } from 'node:child_process'
-import { chmod, mkdir, readFile, stat, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, describe, expect, it } from 'vitest'
-import { loadTemplate, ProjectMemory, RunManager, savePlanAndBriefs, templateToPlan, worklineBranch } from '../src/index.js'
-import { harness, readyAgents, task, waitFor, type Harness } from './runs-helpers.js'
+import { loadTemplate, memoryName, ProjectMemory, RunManager, savePlanAndBriefs, templateToPlan, worklineBranch, type ProjectRun } from '../src/index.js'
+import { harness, readyAgents, sleep, task, waitFor, type Harness } from './runs-helpers.js'
 
 let h: Harness
 afterEach(async () => {
@@ -67,6 +67,68 @@ describe('code projects', () => {
     expect(await readFile(join(repo, 'app.txt'), 'utf8')).toBe('v1 plus my edit\n')
   }, 30_000)
 
+  it('leaves the person\'s other worktrees alone and recreates its own when the folder was deleted', async () => {
+    h = await harness([task('a')])
+    const repo = await userRepo(h.base)
+    // A worktree of the person's whose folder is gone for now (an unmounted drive, say).
+    const theirs = join(h.base, 'their-worktree')
+    git(repo, 'worktree', 'add', '-q', '-b', 'theirs', theirs, 'main')
+    await rename(theirs, `${theirs}-moved`)
+    const run = await h.manager.project(h.projectId)
+    await run.updateSettings({ workspace: { kind: 'git', repo } })
+    await run.start()
+    await waitFor(() => h.fake.runs.length === 1, 'a running')
+    const first = h.fake.last('a').options.cwd
+    h.fake.last('a').finish()
+    await waitFor(() => run.view().done, 'done')
+    expect(git(repo, 'worktree', 'list', '--porcelain')).toContain('branch refs/heads/theirs')
+
+    await rm(first, { recursive: true, force: true })
+    await run.rerun('a')
+    await waitFor(() => h.fake.runs.length === 2, 'a again')
+    expect(git(h.fake.last('a').options.cwd, 'branch', '--show-current')).toBe(worklineBranch(h.projectId, 'a'))
+    h.fake.last('a').finish()
+    await waitFor(() => run.view().done, 'done again')
+    expect(git(repo, 'worktree', 'list', '--porcelain')).toContain('branch refs/heads/theirs')
+  }, 30_000)
+
+  it.skipIf(process.platform === 'win32')('keeps a stop that lands while the work is committed', async () => {
+    let run!: ProjectRun
+    let stopped: Promise<unknown> | undefined
+    h = await harness([task('a'), task('b', ['a'])], {
+      // Stop the workline just after review, while its work is being committed.
+      review: async () => {
+        setTimeout(() => (stopped = run.stop('a')), 50)
+        return null
+      },
+    })
+    const repo = await userRepo(h.base)
+    // A clean filter that takes a second makes the commit slow enough to land in.
+    git(repo, 'config', 'filter.slow.clean', 'sleep 1; cat')
+    await writeFile(join(git(repo, 'rev-parse', '--git-common-dir').replace(/^(?!\/)/, `${repo}/`), 'info', 'attributes'), '*.txt filter=slow\n')
+    run = await h.manager.project(h.projectId)
+    await run.updateSettings({ workspace: { kind: 'git', repo } })
+    await run.start()
+    await waitFor(() => h.fake.runs.length === 1, 'a running')
+    await writeFile(join(h.fake.last('a').options.cwd, 'work.txt'), 'done\n')
+    h.fake.last('a').finish()
+    await waitFor(() => stopped !== undefined, 'stop sent')
+    await stopped
+    // Wait until the commit has landed on the workline's branch.
+    const branch = worklineBranch(h.projectId, 'a')
+    await waitFor(() => git(repo, 'log', '-1', '--format=%s', branch) === 'Line a', 'committed', 15_000)
+    await sleep(100)
+    expect(run.view().worklines.map((w) => w.state)).toEqual(['stopped', 'queued'])
+    expect(h.fake.of('b')).toHaveLength(0)
+  }, 30_000)
+
+  it('makes valid branch names from any workline id', () => {
+    for (const id of ['a..b', 'x.lock', 'plain-id']) {
+      expect(() => git('.', 'check-ref-format', '--branch', worklineBranch('0123456789', id))).not.toThrow()
+    }
+    expect(worklineBranch('0123456789', 'a..b.lock')).toBe('oma/01234567/a-b-lock')
+  })
+
   it('refuses to start a code project whose folder is not a git repository', async () => {
     h = await harness([task('a')])
     const run = await h.manager.project(h.projectId)
@@ -124,6 +186,8 @@ describe('project memory', () => {
     expect(h.fake.runs[0].options.prompt).toContain(join(h.projectDir, 'memory', 'MEMORY.md'))
     h.fake.runs[0].finish()
     await waitFor(async () => (await memory.index()).includes('from-agent'), 'index rebuilt')
+    expect(memoryName('CON')).toMatch(/^entry-/)
+    expect(memoryName('nul.txt')).toMatch(/^entry-/)
     await memory.remove('Prices-in-USD')
     expect((await memory.files()).map((f) => f.name)).toEqual(['from-agent', 'team-style'])
   })

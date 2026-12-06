@@ -9,7 +9,8 @@
  * command runs with `git -C <repo> worktree ...` or inside the worktree.
  */
 import { execFile } from 'node:child_process'
-import { stat } from 'node:fs/promises'
+import { mkdir, realpath, stat } from 'node:fs/promises'
+import { basename, dirname, join, resolve } from 'node:path'
 
 /** Folders the run machinery puts into a working folder: installed skills and plugins. Never part of a workline's changes. */
 export const INSTALLED_DIRS: readonly string[] = ['.claude/skills', '.agents/skills', '.oma']
@@ -19,7 +20,9 @@ export class WorkspaceError extends Error {
 }
 
 export function worklineBranch(projectId: string, worklineId: string): string {
-  return `oma/${projectId.slice(0, 8)}/${worklineId}`
+  // Workline ids may hold sequences git refuses in a branch name (`a..b`, `x.lock`).
+  const name = worklineId.replace(/\.{2,}/g, '-').replace(/\.lock$/i, '-lock')
+  return `oma/${projectId.slice(0, 8)}/${name}`
 }
 
 /** The commit `repo` is on, which every workline branch starts from. */
@@ -44,10 +47,19 @@ export async function prepareWorktree(options: { repo: string; path: string; bra
       if (current === branch) return
       throw new WorkspaceError(`${path} exists but is on "${current}", not "${branch}".`)
     }
-    // Drop records of worktrees whose folders were deleted, so their branches can be checked out again.
-    await git(repo, ['worktree', 'prune'])
-    if (await branchExists(repo, branch)) await git(repo, ['worktree', 'add', path, branch])
-    else await git(repo, ['worktree', 'add', '-b', branch, path, startPoint])
+    // Only this workline's own worktree record may be overridden; the person's other worktrees are left as they are.
+    await mkdir(dirname(path), { recursive: true })
+    const target = join(await realpath(dirname(path)), basename(path))
+    let stale = false
+    for (const entry of await worktrees(repo)) {
+      const listed = resolve(entry.path)
+      const own = listed === target || listed === resolve(path)
+      if (own) stale = true
+      else if (entry.branch === `refs/heads/${branch}`) throw new WorkspaceError(`The branch "${branch}" is checked out at ${entry.path}.`)
+    }
+    const force = stale ? ['-f'] : []
+    if (await branchExists(repo, branch)) await git(repo, ['worktree', 'add', ...force, path, branch])
+    else await git(repo, ['worktree', 'add', ...force, '-b', branch, path, startPoint])
   } catch (error) {
     if (error instanceof WorkspaceError) throw error
     throw new WorkspaceError(`Could not prepare the worktree for ${branch}: ${(error as Error).message}`)
@@ -79,6 +91,15 @@ export async function commitWorkline(path: string, message: string): Promise<str
   const identity = (await gitOptional(path, ['config', 'user.email'])) ? [] : ['-c', 'user.name=OMA Projects', '-c', 'user.email=oma-projects@localhost']
   await git(path, [...identity, 'commit', '--no-verify', '-q', '-m', message])
   return (await git(path, ['rev-parse', 'HEAD'])).trim()
+}
+
+async function worktrees(repo: string): Promise<{ path: string; branch?: string }[]> {
+  const list: { path: string; branch?: string }[] = []
+  for (const line of (await git(repo, ['worktree', 'list', '--porcelain'])).split('\n')) {
+    if (line.startsWith('worktree ')) list.push({ path: line.slice('worktree '.length) })
+    else if (line.startsWith('branch ') && list.length > 0) list[list.length - 1].branch = line.slice('branch '.length)
+  }
+  return list
 }
 
 async function branchExists(repo: string, branch: string): Promise<boolean> {

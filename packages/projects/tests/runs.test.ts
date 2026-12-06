@@ -301,6 +301,64 @@ describe('errors', () => {
     expect(h.fake.runs).toHaveLength(0)
   })
 
+  it('keeps an open question through a pause and does not rerun the agent on resume', async () => {
+    h = await harness([task('a')])
+    const run = await h.manager.project(h.projectId)
+    await run.start()
+    await waitFor(() => h.fake.runs.length === 1, 'running')
+    h.fake.last('a').emit({ type: 'question', id: 'q1', text: 'Which color?' })
+    await waitFor(async () => (await stateOf('a')) === 'needs_you', 'asked')
+    await run.pause()
+    await waitFor(() => h.fake.last('a').finished, 'agent stopped')
+    expect(run.view().worklines[0]).toMatchObject({ state: 'needs_you', attention: { kind: 'question' } })
+    expect((await h.manager.inbox()).items.filter((i) => i.kind === 'question')).toHaveLength(1)
+
+    await run.resume()
+    await sleep(30)
+    expect(h.fake.runs).toHaveLength(1)
+    expect(run.view().worklines[0].state).toBe('needs_you')
+    const [q] = run.view().worklines[0].questions
+    await run.answer('a', q.id, 'Blue', 'inbox')
+    await waitFor(() => h.fake.runs.length === 2, 'continued')
+    expect(h.fake.last('a').options.prompt).toContain('Answer to your question "Which color?": Blue')
+  })
+
+  it('lets a pause made while a resume waits for agents win', async () => {
+    h = await harness([task('a')])
+    const run = await h.manager.project(h.projectId)
+    await run.start()
+    await waitFor(() => h.fake.runs.length === 1, 'running')
+    // An agent that takes a moment to exit after the pause.
+    const fake = h.fake.last('a')
+    const stop = fake.stop.bind(fake)
+    fake.stop = async () => {
+      await sleep(50)
+      await stop()
+    }
+    await run.pause()
+    const resuming = run.resume()
+    await run.pause()
+    await resuming
+    expect(run.view().paused).toBe(true)
+    await sleep(30)
+    expect(h.fake.runs).toHaveLength(1)
+    expect((await run.activity()).filter((e) => e.type === 'project_resumed')).toHaveLength(0)
+  })
+
+  it('keeps a message sent during review for another attempt', async () => {
+    let release!: (outcome: null) => void
+    h = await harness([task('a')], { review: () => new Promise((r) => (release = r)) })
+    const run = await h.manager.project(h.projectId)
+    await run.start()
+    await waitFor(() => h.fake.runs.length === 1, 'running')
+    h.fake.last('a').finish()
+    await waitFor(async () => (await stateOf('a')) === 'reviewing', 'reviewing')
+    await run.interject('a', 'Also add a summary.')
+    release(null)
+    await waitFor(() => h.fake.runs.length === 2, 'next attempt')
+    expect(h.fake.last('a').options.prompt).toContain('Also add a summary.')
+  })
+
   it('flags a silent agent without stopping it and clears the flag when output resumes', async () => {
     h = await harness([task('a')])
     const run = await h.manager.project(h.projectId)

@@ -124,6 +124,8 @@ export interface RunManagerOptions {
 const DRIVERS: Partial<Record<AgentId, WorklineAgentId>> = { claude: 'claude-code', codex: 'codex' }
 
 const REVIEW_REDO_LIMIT = 1
+/** The longest delay `setTimeout` honors. */
+const MAX_TIMEOUT_MS = 2_147_483_647
 
 interface LiveRun {
   readonly attempt: number
@@ -255,6 +257,10 @@ export class ProjectRun {
   private state: RunStateFile | undefined
   private readonly live = new Map<string, LiveRun>()
   private readonly retryTimers = new Map<string, NodeJS.Timeout>()
+  /** Commits in progress, so a next attempt in the same worktree waits for them. */
+  private readonly commits = new Map<string, Promise<unknown>>()
+  /** Bumped by every pause and resume, so a resume still waiting for agents to exit can tell it was overtaken. */
+  private resumeToken = 0
   private readonly dirs = new Set<string>()
   private writer: StateWriter
   private activityCount = 0
@@ -453,6 +459,7 @@ export class ProjectRun {
 
   async pause(): Promise<ProjectRunView> {
     const state = this.requireStarted()
+    this.resumeToken += 1
     if (state.paused) return this.view()
     state.paused = true
     for (const live of this.live.values()) {
@@ -475,8 +482,11 @@ export class ProjectRun {
   async resume(): Promise<ProjectRunView> {
     const state = this.requireStarted()
     if (!state.paused) return this.view()
+    const token = ++this.resumeToken
     // Agents stopped by the pause may still be exiting; their worklines turn `paused` when they do.
     await Promise.all([...this.live.values()].map((l) => l.done))
+    // A pause or another resume came in meanwhile and decides instead.
+    if (token !== this.resumeToken || !state.paused) return this.view()
     state.paused = false
     for (const rec of Object.values(state.worklines)) {
       if (rec.state === 'paused') this.queue(rec, 'resume')
@@ -722,6 +732,7 @@ export class ProjectRun {
       const repo = this.settings.workspace.repo
       const branch = worklineBranch(this.projectId, task.id)
       workdir = worktreePath(this.dir, task.id)
+      await this.commits.get(task.id)?.catch(() => {})
       try {
         await prepareWorktree({ repo, path: workdir, branch, startPoint: await this.startPoint(task, repo) })
       } catch (error) {
@@ -748,7 +759,56 @@ export class ProjectRun {
 
     // The prompt, built last so it carries every message that arrived meanwhile.
     const carryOver = rec.carryOver.splice(0)
-    const prompt = worklinePrompt({
+    // Messages go back to the workline unless an agent really starts with them.
+    const restore = () => rec.carryOver.unshift(...carryOver.filter((m) => !rec.carryOver.includes(m)))
+    let prompt: string
+    try {
+      prompt = await this.buildPrompt(task, rec, { workdir, outputDir, reason, carryOver, ...(maxMinutes !== undefined ? { maxMinutes } : {}) })
+      await mkdir(worklineRunDir(this.dir, task.id), { recursive: true })
+      await writeFile(promptFile(this.dir, task.id, live.attempt), prompt)
+    } catch (error) {
+      restore()
+      throw error
+    }
+    if (live.intent) {
+      restore()
+      return this.finishAttempt(task, rec, live, { ok: false, reason: 'stopped', output: '', durationMs: 0 }, true)
+    }
+
+    const file = eventsFile(this.dir, task.id, live.attempt)
+    const env = agentEnv(executable)
+    const pathKey = Object.keys(env).find((k) => k.toUpperCase() === 'PATH') ?? 'PATH'
+    const run = this.manager.startWorkline({
+      agent: driver,
+      prompt,
+      cwd: workdir,
+      executable: executable.path,
+      ...(env[pathKey] ? { env: { [pathKey]: env[pathKey] as string } } : {}),
+      trackFiles: { ignore: INSTALLED_DIRS },
+      onEvent: (event) => this.onEvent(task, rec, live, file, event),
+    })
+    live.run = run
+    const limitMs = maxMinutes !== undefined ? maxMinutes * this.manager.msPerMinute : undefined
+    // Node fires longer timeouts at once, so a limit past about 24 days is not enforced.
+    if (limitMs !== undefined && limitMs <= MAX_TIMEOUT_MS) {
+      live.timer = setTimeout(() => {
+        live.intent ??= 'time_limit'
+        void run.stop()
+      }, limitMs)
+    }
+    await this.save()
+    const result = await run.done
+    if (live.timer) clearTimeout(live.timer)
+    await this.finishAttempt(task, rec, live, result, false)
+  }
+
+  private async buildPrompt(
+    task: Task,
+    rec: WorklineRecord,
+    input: { workdir: string; outputDir: string; reason: AttemptReason; carryOver: string[]; maxMinutes?: number },
+  ): Promise<string> {
+    const { workdir, outputDir, reason, carryOver, maxMinutes } = input
+    return worklinePrompt({
       title: task.title,
       brief: await this.brief(task),
       instructions: (await readOptional(join(this.dir, INSTRUCTIONS_FILE))) ?? '',
@@ -764,34 +824,6 @@ export class ProjectRun {
       previousOutput: await readOptional(join(worklineRunDir(this.dir, task.id), 'output.md')),
       ...(rec.review?.feedback ? { reviewFeedback: rec.review.feedback } : {}),
     })
-    await mkdir(worklineRunDir(this.dir, task.id), { recursive: true })
-    await writeFile(promptFile(this.dir, task.id, live.attempt), prompt)
-
-    const file = eventsFile(this.dir, task.id, live.attempt)
-    const env = agentEnv(executable)
-    const pathKey = Object.keys(env).find((k) => k.toUpperCase() === 'PATH') ?? 'PATH'
-    const run = this.manager.startWorkline({
-      agent: driver,
-      prompt,
-      cwd: workdir,
-      executable: executable.path,
-      ...(env[pathKey] ? { env: { [pathKey]: env[pathKey] as string } } : {}),
-      trackFiles: { ignore: INSTALLED_DIRS },
-      onEvent: (event) => this.onEvent(task, rec, live, file, event),
-    })
-    live.run = run
-    // Stopped or paused while the prompt was being written.
-    if (live.intent) void run.stop()
-    if (maxMinutes !== undefined) {
-      live.timer = setTimeout(() => {
-        live.intent ??= 'time_limit'
-        void run.stop()
-      }, maxMinutes * this.manager.msPerMinute)
-    }
-    await this.save()
-    const result = await run.done
-    if (live.timer) clearTimeout(live.timer)
-    await this.finishAttempt(task, rec, live, result, false)
   }
 
   private onEvent(task: Task, rec: WorklineRecord, live: LiveRun, file: string, event: WorklineEventRecord): void {
@@ -881,7 +913,13 @@ export class ProjectRun {
         break
       case 'pause':
       case 'shutdown':
-        this.setState(rec, 'paused')
+        // An open question keeps waiting for its answer through the pause.
+        if (rec.questions.length > 0) {
+          rec.attention = { kind: 'question' }
+          this.setState(rec, 'needs_you')
+        } else {
+          this.setState(rec, 'paused')
+        }
         break
       case 'close':
         rec.questions = []
@@ -930,6 +968,8 @@ export class ProjectRun {
         delete rec.retryAt
         this.queue(rec, 'retry')
         this.pump()
+        this.emitWorkline(task)
+        void this.save()
       }, decision.delayMs)
       this.retryTimers.set(task.id, timer)
       return
@@ -976,14 +1016,24 @@ export class ProjectRun {
   }
 
   private async complete(task: Task, rec: WorklineRecord, result: WorklineResult): Promise<void> {
+    const before = { state: rec.state, attempts: rec.attempts.length }
+    // The person may stop, close, or rerun the workline while its work is committed.
+    const unchanged = () => rec.state === before.state && rec.attempts.length === before.attempts
     if (this.settings.workspace.kind === 'git' && rec.workdir) {
+      const commit = commitWorkline(rec.workdir, `${task.title}\n\nWork of the OMA Projects workline "${task.id}".`)
+      this.commits.set(task.id, commit)
       try {
-        await commitWorkline(rec.workdir, `${task.title}\n\nWork of the OMA Projects workline "${task.id}".`)
+        await commit
       } catch (error) {
-        this.needsYou(task, rec, { kind: 'error', code: 'workspace_failed', message: `Could not commit the workline's changes: ${(error as Error).message}` })
+        if (unchanged()) this.needsYou(task, rec, { kind: 'error', code: 'workspace_failed', message: `Could not commit the workline's changes: ${(error as Error).message}` })
         return
+      } finally {
+        if (this.commits.get(task.id) === commit) this.commits.delete(task.id)
       }
     }
+    if (!unchanged()) return
+    // A message that came in while the work was reviewed or committed starts another attempt.
+    if (rec.carryOver.length > 0) return this.queue(rec, 'continue')
     rec.conclusion = oneSentence(result.output) || 'Finished.'
     this.setState(rec, 'completed')
     this.log({ type: 'workline_done', at: iso(), worklineId: task.id, title: task.title, conclusion: rec.conclusion })
