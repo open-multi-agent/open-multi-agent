@@ -1,6 +1,6 @@
 import { chmod, mkdir, mkdtemp, readFile, rm, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import { OpenMultiAgent } from '@open-multi-agent/core'
 import { createProcessBackend } from '@open-multi-agent/core/process'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -94,7 +94,7 @@ describe('workspace comparison', () => {
   it('makes paths relative to the working directory and leaves outside paths absolute', () => {
     expect(relativeToCwd('/work', '/work/a/b.md')).toBe('a/b.md')
     expect(relativeToCwd('/work', 'c.md')).toBe('c.md')
-    expect(relativeToCwd('/work', '/elsewhere/d.md')).toBe('/elsewhere/d.md')
+    expect(relativeToCwd('/work', '/elsewhere/d.md')).toBe(resolve('/elsewhere/d.md').replace(/\\/g, '/'))
   })
 })
 
