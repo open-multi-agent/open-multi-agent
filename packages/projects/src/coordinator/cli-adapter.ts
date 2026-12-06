@@ -5,13 +5,16 @@
  * parses JSON from the reply, so the adapter only exchanges text; it refuses
  * calls that carry tool definitions.
  *
- * A call can carry a JSON Schema for its answer (`outputSchema`). Codex gets
- * it as `--output-schema <file>` and its answer stays the final agent message;
- * Claude Code gets `--json-schema <schema>` and its answer is the result's
- * `structured_output`, or the result text when that field is missing. The
- * reply is parsed and checked exactly as without a schema. When the CLI
- * rejects the schema itself, the call runs once more without it, so the worst
- * case is a call without a schema.
+ * The adapter supports OMA's native structured output for every model
+ * (`supportsNativeStructuredOutput`): a call with `responseFormat` hands its
+ * schema to the CLI. Codex gets it as `--output-schema <file>` and its answer
+ * stays the final agent message; Claude Code gets `--json-schema <schema>` and
+ * its answer is the result's `structured_output`, or the result text when that
+ * field is missing. The caller parses and checks the reply as without a
+ * schema. When the CLI rejects the schema itself, the call runs once more
+ * without it, and later calls on this adapter send no schema, so the worst
+ * case is a call without a schema. The adapter never throws
+ * `StructuredOutputRejectedError`, so OMA's runner never adds a third run.
  *
  * Project materials are passed by path. The CLI may open them with its own
  * read-only tools: Codex runs in its read-only sandbox, Claude Code gets
@@ -31,6 +34,7 @@ import { join } from 'node:path'
 import type {
   LLMAdapter,
   LLMChatOptions,
+  LLMResponseFormat,
   LLMMessage,
   LLMResponse,
   LLMStreamOptions,
@@ -56,8 +60,6 @@ export interface CliLLMAdapterOptions {
   readonly cwd?: string
   /** Directories the CLI may read with its own read-only tools. */
   readonly readDirs?: readonly string[]
-  /** JSON Schema the answer must follow; see the file comment. */
-  readonly outputSchema?: Readonly<Record<string, unknown>>
   /** Per call. Default 10 minutes. */
   readonly timeoutMs?: number
   /** Base environment; host Claude Code session variables are removed from it. Default `process.env`. */
@@ -75,7 +77,7 @@ export interface CliCallRecord {
   readonly usage: { readonly input_tokens: number; readonly output_tokens: number }
   readonly model?: string
   readonly error?: string
-  /** `used`: the call carried the output schema. `rejected`: the CLI refused the schema, so the next call ran without it. */
+  /** `used`: the call carried the `responseFormat` schema. `rejected`: the CLI refused the schema, so the next call ran without it. */
   readonly outputSchema?: 'used' | 'rejected'
 }
 
@@ -230,14 +232,18 @@ export class CliLLMAdapter implements LLMAdapter {
   readonly name: string
   /** One record per call, oldest first; at most the last 50. */
   readonly calls: CliCallRecord[] = []
-  /** The schema every call asks for first; see the file comment. */
-  readonly outputSchema?: Readonly<Record<string, unknown>>
   private readonly options: CliLLMAdapterOptions
+  /** Set once the CLI rejects a schema; later calls on this adapter send none. */
+  private schemaRefused = false
 
   constructor(options: CliLLMAdapterOptions) {
     this.options = options
     this.name = `cli:${options.agent}`
-    if (options.outputSchema) this.outputSchema = options.outputSchema
+  }
+
+  /** Both CLIs take a JSON Schema for the answer, whatever the model. */
+  supportsNativeStructuredOutput(): boolean {
+    return true
   }
 
   async chat(messages: LLMMessage[], options: LLMChatOptions): Promise<LLMResponse> {
@@ -248,9 +254,10 @@ export class CliLLMAdapter implements LLMAdapter {
       )
     }
     const prompt = renderPrompt(messages)
-    const schema = this.outputSchema
+    const schema = this.schemaRefused ? undefined : options.responseFormat?.schema
     let result = await this.call(prompt, options, schema)
     if (schema && !result.ok && schemaRejected(this.options.agent, result.outcome, result.parsed)) {
+      this.schemaRefused = true
       this.record({ ...result.record, outputSchema: 'rejected' })
       result = await this.call(prompt, options, undefined)
     }
@@ -267,7 +274,7 @@ export class CliLLMAdapter implements LLMAdapter {
   }
 
   /** One CLI run; with `schema` the answer must follow it. Temporary files are removed afterwards. */
-  private async call(prompt: string, options: LLMChatOptions, schema: Readonly<Record<string, unknown>> | undefined): Promise<{
+  private async call(prompt: string, options: LLMChatOptions, schema: LLMResponseFormat['schema'] | undefined): Promise<{
     ok: boolean
     outcome: CliOutcome
     parsed: Parsed
@@ -330,7 +337,7 @@ export class CliLLMAdapter implements LLMAdapter {
   }
 
   /** Arguments for `claude -p`; the prompt goes to stdin. */
-  claudeArgs(systemPromptFile?: string, outputSchema?: Readonly<Record<string, unknown>>): string[] {
+  claudeArgs(systemPromptFile?: string, outputSchema?: LLMResponseFormat['schema']): string[] {
     const { readDirs = [], effort, model } = this.options
     const args = [
       '-p', '--output-format', 'stream-json', '--verbose',
