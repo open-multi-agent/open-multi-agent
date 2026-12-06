@@ -348,7 +348,7 @@ function buildInferenceConfig(options: LLMChatOptions): InferenceConfiguration |
 /**
  * Bedrock has no `topK` in the Converse `inferenceConfig`; each model family
  * takes it (or not) in its own native field via `additionalModelRequestFields`.
- * Claude takes `top_k`, Nova takes `inferenceConfig.topK`, and families such as
+ * Claude and the Mistral text-completion models (Mistral 7B, Mixtral) take `top_k`, Nova takes `inferenceConfig.topK`, and families such as
  * Llama, Titan, and Mistral Large reject an unknown `top_k` key, so it is
  * omitted for them. An application inference profile ARN does not name its
  * model, so it keeps the Claude field.
@@ -363,6 +363,8 @@ function topKFields(
   if (
     model.startsWith('claude-') ||
     claudeIdFromBedrock(model) !== undefined ||
+    model.includes('mistral.mistral-7b-') ||
+    model.includes('mistral.mixtral-') ||
     model.includes(':application-inference-profile/')
   ) {
     return { top_k: topK }

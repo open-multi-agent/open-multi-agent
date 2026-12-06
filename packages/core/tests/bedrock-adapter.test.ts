@@ -379,6 +379,8 @@ describe('BedrockAdapter', () => {
       'anthropic.claude-sonnet-4-20250514-v1:0',
       'us.anthropic.claude-haiku-4-5-20251001-v1:0',
       'arn:aws:bedrock:us-east-1:123456789012:application-inference-profile/abc123',
+      'mistral.mistral-7b-instruct-v0:2',
+      'mistral.mixtral-8x7b-instruct-v0:1',
     ])('keeps sampling parameters for %s', async (model) => {
       const input = await send({ model })
       expect(input.inferenceConfig).toMatchObject({
