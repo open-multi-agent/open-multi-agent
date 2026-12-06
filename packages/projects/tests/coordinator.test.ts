@@ -30,6 +30,7 @@ interface SeenCall {
   readonly prompt: string
   readonly systemPrompt: string
   readonly readDirs: readonly string[]
+  readonly outputSchema?: Readonly<Record<string, unknown>>
 }
 
 /**
@@ -39,12 +40,12 @@ interface SeenCall {
 function scripted(replies: Array<string | Error>): { factory: CoordinatorAdapterFactory; calls: SeenCall[] } {
   const calls: SeenCall[] = []
   let next = 0
-  const factory: CoordinatorAdapterFactory = ({ readDirs }) => {
+  const factory: CoordinatorAdapterFactory = ({ readDirs, outputSchema }) => {
     const adapter: LLMAdapter = {
       name: 'scripted',
       async chat(messages: LLMMessage[], options: LLMChatOptions): Promise<LLMResponse> {
         const prompt = messages.flatMap((m) => m.content).map((b) => (b.type === 'text' ? b.text : '')).join('\n')
-        calls.push({ prompt, systemPrompt: options.systemPrompt ?? '', readDirs })
+        calls.push({ prompt, systemPrompt: options.systemPrompt ?? '', readDirs, ...(outputSchema ? { outputSchema } : {}) })
         const reply = replies[Math.min(next++, replies.length - 1)]!
         if (reply instanceof Error) throw reply
         return { id: 'r', content: [{ type: 'text', text: reply }], model: 'scripted', stop_reason: 'end_turn', usage: { input_tokens: 1, output_tokens: 1 } }
@@ -259,6 +260,30 @@ describe('Coordinator.planProject on recorded Codex replies', () => {
   })
   const plan = (reply: string) => new Coordinator({ adapter: scripted([reply]).factory }).planProject({ goal: ZH_GOAL, agents: CODEX, template })
 
+  it('asks for briefs in a strict schema with one entry per workline and the available agents', async () => {
+    const { factory, calls } = scripted([valid])
+    await new Coordinator({ adapter: factory }).planProject({ goal: ZH_GOAL, agents: CODEX, template })
+    const line = {
+      type: 'object',
+      properties: { brief: { type: 'string' }, agent: { type: 'string', enum: ['codex'] } },
+      required: ['brief', 'agent'],
+      additionalProperties: false,
+    }
+    expect(calls[0]!.outputSchema).toEqual({
+      type: 'object',
+      properties: {
+        worklines: {
+          type: 'object',
+          properties: { market: line, competitors: line, regulation: line, report: line },
+          required: ['market', 'competitors', 'regulation', 'report'],
+          additionalProperties: false,
+        },
+      },
+      required: ['worklines'],
+      additionalProperties: false,
+    })
+  })
+
   it('turns a recorded valid reply into the template plan', async () => {
     const result = await plan(valid)
     expect(result.tasks.map((t) => [t.id, t.assignee, t.dependsOn])).toEqual([
@@ -366,6 +391,8 @@ describe('Coordinator.reply', () => {
     expect(await run()).toEqual({ action: 'answer', message: 'The market line is still running.' })
     expect(calls[0]!.prompt).toContain('- market: Market sizing [running, claude]')
     expect(calls[0]!.prompt).toContain('## The person says\nAlso check Austria.')
+    // Three reply shapes do not fit a strict schema without changing the reply contract, so this call has none.
+    expect(calls[0]!.outputSchema).toBeUndefined()
   })
 
   it('opens a new workline on a known agent', async () => {
@@ -438,6 +465,22 @@ describe('Coordinator.review', () => {
     })
     expect(calls[0]!.prompt).toContain(`## Deliverable\n${deliverable}`)
     expect(calls[0]!.readDirs).toEqual(['/p/outputs/market'])
+    expect(calls[0]!.outputSchema).toEqual({
+      type: 'object',
+      properties: {
+        results: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: { item: { type: 'integer' }, pass: { type: 'boolean' }, why: { type: 'string' } },
+            required: ['item', 'pass', 'why'],
+            additionalProperties: false,
+          },
+        },
+      },
+      required: ['results'],
+      additionalProperties: false,
+    })
   })
 
   it('never borrows another item\'s verdict for a numbered item that is missing', async () => {
@@ -481,6 +524,15 @@ describe('Coordinator.suggestProjectName and recommendTemplate', () => {
     expect(await new Coordinator({ adapter: pick.factory }).recommendTemplate(GOAL, templates)).toEqual({ templateId: 'research', reason: 'It is a market decision.' })
     const none = scripted(['{"templateId":null,"reason":"No template fits."}'])
     expect(await new Coordinator({ adapter: none.factory }).recommendTemplate(GOAL, templates)).toEqual({ templateId: null, reason: 'No template fits.' })
+    expect(pick.calls[0]!.outputSchema).toEqual({
+      type: 'object',
+      properties: {
+        templateId: { anyOf: [{ type: 'string', enum: templates.map((t) => t.id) }, { type: 'null' }] },
+        reason: { type: 'string' },
+      },
+      required: ['templateId', 'reason'],
+      additionalProperties: false,
+    })
   })
 
   it('rejects a template that is not listed', async () => {

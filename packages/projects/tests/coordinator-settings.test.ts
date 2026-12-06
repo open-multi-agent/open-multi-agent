@@ -140,6 +140,13 @@ describe('coordinatorAdapterFactory', () => {
     expect((adapter as CliLLMAdapter).claudeArgs()).toContain('/p/materials')
   })
 
+  it('hands the call\'s output schema to the CLI adapter', () => {
+    const outputSchema = { type: 'object', properties: {}, required: [], additionalProperties: false }
+    const factory = coordinatorAdapterFactory({ kind: 'cli', agent: 'codex' }, { env: { CODEX_HOME: join(dir, 'none') } })
+    expect((factory({ readDirs: [], outputSchema }) as CliLLMAdapter).outputSchema).toEqual(outputSchema)
+    expect((factory({ readDirs: [] }) as CliLLMAdapter).outputSchema).toBeUndefined()
+  })
+
   it('keeps an explicit effort', () => {
     const adapter = coordinatorAdapterFactory({ kind: 'cli', agent: 'claude', effort: 'xhigh' })({ readDirs: [] }) as CliLLMAdapter
     expect(adapter.claudeArgs()).toEqual(expect.arrayContaining(['--effort', 'xhigh']))

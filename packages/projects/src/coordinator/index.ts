@@ -6,6 +6,7 @@ export { Coordinator, shouldReport } from './coordinator.js'
 export type {
   CoordinatorAdapterFactory,
   CoordinatorOptions,
+  JsonSchema,
   CoordinatorReply,
   PlanProjectInput,
   ProjectEvent,

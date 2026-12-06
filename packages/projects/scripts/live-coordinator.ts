@@ -16,6 +16,7 @@ import { parseArgs } from 'node:util'
 import { OpenMultiAgent, type AgentConfig } from '@open-multi-agent/core'
 import {
   BRIEFS_DIR,
+  CliLLMAdapter,
   coordinatorAdapterFactory,
   Coordinator,
   coordinatorEffort,
@@ -23,6 +24,7 @@ import {
   savePlanAndBriefs,
   parseTemplateSpec,
   type CliCoordinatorSettings,
+  type CoordinatorAdapterFactory,
   type TemplateSpec,
   type WorklineAgent,
 } from '../src/index.js'
@@ -106,7 +108,15 @@ const settings: CliCoordinatorSettings = {
   ...(values.executable ? { executable: values.executable } : {}),
   ...(values['worker-effort'] ? { workerEffort: values['worker-effort'] } : {}),
 }
-const factory = coordinatorAdapterFactory(settings, { cwd: join(work, 'coordinator') })
+const cliFactory = coordinatorAdapterFactory(settings, { cwd: join(work, 'coordinator') })
+// Keep every adapter, so results.json shows each CLI call, including whether
+// it carried an output schema and whether the CLI rejected it.
+const adapters: CliLLMAdapter[] = []
+const factory: CoordinatorAdapterFactory = (access) => {
+  const adapter = cliFactory(access)
+  if (adapter instanceof CliLLMAdapter) adapters.push(adapter)
+  return adapter
+}
 const coordinator = new Coordinator({ adapter: factory })
 const steps = new Set(values.steps!.split(',').map((s) => s.trim()))
 const results: Record<string, unknown> = { agent: values.agent, effort: coordinatorEffort(values.agent, values['worker-effort']), work }
@@ -223,6 +233,7 @@ await step('synthesis', async () => {
 })
 
 results.failed = failed
+results.cliCalls = adapters.flatMap((a) => a.calls)
 await writeFile(join(work, 'results.json'), `${JSON.stringify(results, null, 2)}\n`)
 console.log(`${failed === 0 ? 'ALL PASS' : `${failed} FAILED`}; results: ${join(work, 'results.json')}`)
 process.exitCode = failed === 0 ? 0 : 1
