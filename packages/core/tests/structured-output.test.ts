@@ -90,6 +90,24 @@ describe('extractJSON', () => {
     expect(extractJSON(raw)).toEqual([{ a: 1 }, { a: 2 }])
   })
 
+  it('extracts single-element object array from surrounding text', () => {
+    expect(extractJSON('Here: [{"a":1}]')).toEqual([{ a: 1 }])
+  })
+
+  it('extracts multi-element object array from surrounding text', () => {
+    expect(extractJSON('[{"a":1},{"b":2}]')).toEqual([{ a: 1 }, { b: 2 }])
+  })
+
+  it('keeps the object branch when an object opens before its nested array', () => {
+    expect(extractJSON('Result: {"items":[1,2]}')).toEqual({ items: [1, 2] })
+  })
+
+  it('keeps the object when a stray bracket precedes it in prose', () => {
+    const cited = 'Based on source [1], the answer is {"accept":true}'
+    expect(extractJSON(cited)).toEqual({ accept: true })
+    expect(extractJSON('- [ ] reviewed {"a":1}')).toEqual({ a: 1 })
+  })
+
   it('throws on non-JSON text', () => {
     expect(() => extractJSON('just plain text')).toThrow('Failed to extract JSON')
   })
