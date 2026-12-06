@@ -21,7 +21,16 @@ export { DEFAULT_PORT, startServer } from './server.js'
 export type { RunningServer, StartServerOptions, WebMiddleware } from './server.js'
 export { cleanAgentEnv } from './env.js'
 export type { CleanEnvResult } from './env.js'
-export { killGroupMembers, listProcessGroup, signalProcessGroup, startProcess, stopProcessTree, waitForExit } from './proc.js'
+export {
+  clearProcessGroup,
+  killGroupMembers,
+  listProcessGroup,
+  signalProcessGroup,
+  startProcess,
+  stopProcessTree,
+  waitForExit,
+  waitForOutput,
+} from './proc.js'
 export type { StartProcessOptions } from './proc.js'
 export { startWorkline, WORKLINE_AGENTS } from './drivers/index.js'
 export { WorklineInterjectError } from './drivers/session.js'
@@ -48,3 +57,4 @@ export {
   worklineRunnerCommand,
 } from './drivers/backend.js'
 export type { WorklineBackendOptions } from './drivers/backend.js'
+export * from './templates/index.js'

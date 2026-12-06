@@ -226,6 +226,7 @@ import {
 
 import {
   buildCoordinatorBaseConfig,
+  buildCoordinatorSynthesisSystemPrompt,
   buildCoordinatorTaskSpecsSchema,
   buildDecompositionPrompt,
   runCoordinatorSynthesis,
@@ -2180,6 +2181,7 @@ export class OpenMultiAgent {
     // ------------------------------------------------------------------
     const synthesis = await runCoordinatorSynthesis(runConfig, team, queue, goal, coordinatorBaseConfig, {
       identity,
+      systemPrompt: buildCoordinatorSynthesisSystemPrompt(runConfig, coordinatorOverrides, agentConfigs),
       modelRouting: options?.modelRouting,
       runId,
       abortSignal: options?.abortSignal,
@@ -3218,6 +3220,7 @@ export class OpenMultiAgent {
         const coordinatorBaseConfig = buildCoordinatorBaseConfig(runConfig, coordinatorForSynthesis, agentConfigs, false)
         const synthesis = await runCoordinatorSynthesis(runConfig, team, queue, goal, coordinatorBaseConfig, {
           identity: runIdentity,
+          systemPrompt: buildCoordinatorSynthesisSystemPrompt(runConfig, coordinatorForSynthesis, agentConfigs),
           modelRouting: options?.modelRouting,
           runId: ctx.runId,
           abortSignal: options?.abortSignal,
