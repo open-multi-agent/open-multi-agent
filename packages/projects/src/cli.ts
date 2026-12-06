@@ -51,15 +51,35 @@ async function main(): Promise<void> {
   console.log(`OMA Projects is running at ${service.url}`)
   console.log(`Projects folder: ${projectsRoot}`)
 
+  let stopping = false
   const stop = () => {
+    if (stopping) return
+    stopping = true
     service.close().finally(() => process.exit(0))
   }
   process.once('SIGINT', stop)
   process.once('SIGTERM', stop)
+
+  // Started by a parent over an IPC channel (the desktop app does this): tell
+  // the parent where the service is, and stop through the same path as a
+  // signal when the parent asks or goes away, so a crashed parent never
+  // leaves the service running.
+  if (process.send) {
+    process.send({ type: 'ready', url: service.url })
+    process.on('message', (message: unknown) => {
+      if ((message as { type?: unknown } | null)?.type === 'stop') stop()
+    })
+    process.once('disconnect', stop)
+  }
 }
 
 main().catch((error: unknown) => {
   const code = (error as NodeJS.ErrnoException | undefined)?.code
-  console.error(code === 'EADDRINUSE' ? 'That port is already in use. Pick another with --port.' : error instanceof Error ? error.message : error)
+  const message = code === 'EADDRINUSE' ? 'That port is already in use. Pick another with --port.' : error instanceof Error ? error.message : String(error)
+  console.error(message)
+  if (process.send && process.connected) {
+    process.send({ type: 'error', code: code ?? null, message }, () => process.exit(1))
+    return
+  }
   process.exit(1)
 })

@@ -1,0 +1,217 @@
+name: Projects desktop
+
+# Builds the OMA Projects desktop app for macOS. Electron and electron-builder
+# come from packages/projects/desktop's own lockfile and are installed only in
+# this workflow, so the CI workflow never downloads them.
+#
+# Pull requests and pushes to main build an unsigned development app. A
+# projects-v* tag, or a manual run on such a tag, also signs and notarizes when
+# the Apple secrets exist and attaches the dmg files to a draft release; a
+# person publishes that release by hand. See packages/projects/desktop/RELEASING.md.
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'packages/projects/**'
+      - 'packages/core/src/**'
+      - 'packages/core/package.json'
+      - 'package-lock.json'
+      - '.github/workflows/projects-desktop.yml'
+  push:
+    branches: [main]
+    # Path filters apply to branch pushes only; a tag push always runs.
+    paths:
+      - 'packages/projects/**'
+      - 'packages/core/src/**'
+      - 'packages/core/package.json'
+      - 'package-lock.json'
+      - '.github/workflows/projects-desktop.yml'
+    tags: ['projects-v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+jobs:
+  mac:
+    name: macOS dmg
+    runs-on: macos-15
+    timeout-minutes: 45
+    env:
+      IS_RELEASE: ${{ startsWith(github.ref, 'refs/tags/projects-v') }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            packages/projects/desktop/package-lock.json
+
+      - name: Install the workspace
+        run: npm ci --ignore-scripts
+
+      - name: Build the service and the web UI
+        run: npm run build -w @open-multi-agent/projects
+
+      - name: Install the packaging tools
+        working-directory: packages/projects/desktop
+        # electron-builder downloads the Electron build for each architecture
+        # itself, so the electron package's own download script is not needed.
+        run: npm ci --ignore-scripts
+
+      - name: Type-check and build the main process
+        working-directory: packages/projects/desktop
+        run: npm run typecheck && npm run build
+
+      - name: Stage the service and check that it starts on its own
+        working-directory: packages/projects/desktop
+        run: npm run stage
+
+      - name: Pick the version
+        id: version
+        run: |
+          set -euo pipefail
+          if [ "$IS_RELEASE" = "true" ]; then
+            version="${GITHUB_REF_NAME#projects-v}"
+            if ! printf '%s' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'; then
+              echo "::error::Tag $GITHUB_REF_NAME is not projects-v<semantic version>."
+              exit 1
+            fi
+          else
+            version="0.0.0-dev.${GITHUB_RUN_NUMBER}"
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Electron downloads
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/Library/Caches/electron
+            ~/Library/Caches/electron-builder
+          key: electron-${{ runner.os }}-${{ hashFiles('packages/projects/desktop/package-lock.json') }}
+
+      - name: Prepare the signing certificate
+        env:
+          # Release builds only. Pull request builds never receive signing secrets.
+          APPLE_SIGNING_CERTIFICATE_BASE64: ${{ env.IS_RELEASE == 'true' && secrets.APPLE_SIGNING_CERTIFICATE_BASE64 || '' }}
+          APPLE_SIGNING_CERTIFICATE_PASSWORD: ${{ env.IS_RELEASE == 'true' && secrets.APPLE_SIGNING_CERTIFICATE_PASSWORD || '' }}
+        run: |
+          set -euo pipefail
+          if [ -z "$APPLE_SIGNING_CERTIFICATE_BASE64" ]; then
+            if [ "$IS_RELEASE" = "true" ]; then
+              echo "::warning title=Unsigned release build::The APPLE_SIGNING_CERTIFICATE_BASE64 secret is not set, so this release build is signed ad hoc and not notarized. macOS will warn people who open it."
+            else
+              echo "::notice title=Unsigned build::Only projects-v* tag builds sign. This build is signed ad hoc and not notarized."
+            fi
+            exit 0
+          fi
+          cert="$RUNNER_TEMP/developer-id.p12"
+          printf '%s' "$APPLE_SIGNING_CERTIFICATE_BASE64" | base64 --decode > "$cert"
+          {
+            echo "CSC_LINK=$cert"
+            echo "CSC_KEY_PASSWORD=$APPLE_SIGNING_CERTIFICATE_PASSWORD"
+          } >> "$GITHUB_ENV"
+
+      - name: Build the dmg files
+        working-directory: packages/projects/desktop
+        env:
+          OMA_DESKTOP_VERSION: ${{ steps.version.outputs.version }}
+          APPLE_ID: ${{ env.IS_RELEASE == 'true' && secrets.APPLE_ID || '' }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ env.IS_RELEASE == 'true' && secrets.APPLE_APP_SPECIFIC_PASSWORD || '' }}
+          APPLE_TEAM_ID: ${{ env.IS_RELEASE == 'true' && secrets.APPLE_TEAM_ID || '' }}
+        # One Apple silicon runner builds both architectures: nothing in the
+        # app is native code, so the Intel build only needs Electron's x64 binary.
+        run: npx electron-builder --mac dmg --arm64 --x64 --config electron-builder.config.mjs --publish never
+
+      - name: Check the apps
+        working-directory: packages/projects/desktop/out
+        env:
+          NOTARIZED: ${{ env.IS_RELEASE == 'true' && secrets.APPLE_ID != '' && secrets.APPLE_APP_SPECIFIC_PASSWORD != '' && secrets.APPLE_TEAM_ID != '' }}
+        run: |
+          set -euo pipefail
+          ls -la
+          for app in "mac-arm64/OMA Projects.app" "mac/OMA Projects.app"; do
+            codesign --verify --deep --strict --verbose=2 "$app"
+            test -f "$app/Contents/Resources/service/dist/cli.js"
+            test -f "$app/Contents/Resources/service/dist/third_party/open-design/LICENSE"
+            if [ -n "${CSC_LINK:-}" ]; then
+              codesign --display --verbose=2 "$app" 2>&1 | grep -q 'Authority=Developer ID Application'
+            fi
+            if [ -n "${CSC_LINK:-}" ] && [ "$NOTARIZED" = "true" ]; then
+              xcrun stapler validate "$app"
+              spctl --assess --type execute --verbose=2 "$app"
+            fi
+          done
+          lipo -archs "mac-arm64/OMA Projects.app/Contents/MacOS/OMA Projects" | grep -q arm64
+          lipo -archs "mac/OMA Projects.app/Contents/MacOS/OMA Projects" | grep -q x86_64
+
+      - name: Run the packaged service
+        working-directory: packages/projects/desktop/out
+        run: |
+          set -euo pipefail
+          # The packaged Electron binary, run as Node, starts the bundled service.
+          scratch="$(mktemp -d)"
+          ELECTRON_RUN_AS_NODE=1 OMA_PROJECTS_CONFIG_DIR="$scratch/config" \
+            "mac-arm64/OMA Projects.app/Contents/MacOS/OMA Projects" \
+            "mac-arm64/OMA Projects.app/Contents/Resources/service/dist/cli.js" --port 0 --dir "$scratch/projects" > "$scratch/out.log" 2>&1 &
+          pid=$!
+          url=""
+          for _ in $(seq 1 60); do
+            url="$(grep -Eo 'http://127\.0\.0\.1:[0-9]+' "$scratch/out.log" | head -n1 || true)"
+            [ -n "$url" ] && break
+            sleep 0.5
+          done
+          if [ -z "$url" ]; then cat "$scratch/out.log"; kill "$pid"; exit 1; fi
+          curl -fsS "$url/api/health" | grep -q '"ok":true'
+          curl -fsS "$url/" | grep -q '<div id="root">'
+          curl -fsS -X POST -H 'content-type: application/json' -d '{"name":"CI"}' "$url/api/projects" | grep -q '"name":"CI"'
+          kill -TERM "$pid"
+          wait "$pid" || true
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: oma-projects-mac-${{ steps.version.outputs.version }}
+          path: packages/projects/desktop/out/*.dmg
+          if-no-files-found: error
+          retention-days: 14
+
+  draft-release:
+    name: Draft release
+    needs: mac
+    if: startsWith(github.ref, 'refs/tags/projects-v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: oma-projects-mac-*
+          path: dmg
+          merge-multiple: true
+
+      - name: Attach the dmg files to a draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          if is_draft="$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft 2>/dev/null)"; then
+            if [ "$is_draft" != "true" ]; then
+              echo "::error::Release $TAG is already published. Its files are not replaced; cut a new version."
+              exit 1
+            fi
+            gh release upload "$TAG" dmg/*.dmg --clobber --repo "$GITHUB_REPOSITORY"
+          else
+            # --latest=false keeps the repository's Latest badge on the npm packages' release.
+            gh release create "$TAG" dmg/*.dmg --repo "$GITHUB_REPOSITORY" --draft --latest=false --verify-tag \
+              --title "OMA Projects ${TAG#projects-v}" \
+              --notes "Desktop app for macOS. Download the dmg for Apple silicon (arm64) or Intel (x64)."
+          fi

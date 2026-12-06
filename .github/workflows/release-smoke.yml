@@ -25,6 +25,8 @@ permissions:
 
 jobs:
   npx-scaffold:
+    # Desktop app releases (projects-v*) publish nothing to npm.
+    if: ${{ !startsWith(github.event.release.tag_name, 'projects-v') }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -115,6 +117,7 @@ jobs:
           echo "✓ create-oma-app@latest installs core@$want and runs the disclosed no-key demo from npm"
 
   otel-consumer:
+    if: ${{ !startsWith(github.event.release.tag_name, 'projects-v') }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
