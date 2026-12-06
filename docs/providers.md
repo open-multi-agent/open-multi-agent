@@ -169,7 +169,7 @@ targets and are forwarded only where the wire format accepts them.
 |---|---|---|---|---|---|---|---|
 | `temperature` | `temperature` | yes | yes | yes | yes | yes | yes |
 | `topP` | `top_p` | yes | yes | yes | no | yes (`topP`) | yes (`topP`) |
-| `topK` | `top_k` | yes | yes | no | no | yes (`topK`) | yes, via `additionalModelRequestFields` |
+| `topK` | `top_k` | yes | yes | no | no | yes (`topK`) | Claude, Nova, and Mistral 7B / Mixtral, via `additionalModelRequestFields` |
 | `minP` | `min_p` | no | yes | no | no | no | no |
 | `frequencyPenalty` | `frequency_penalty` | no | yes | yes | no | no | no |
 | `presencePenalty` | `presence_penalty` | no | yes | yes | no | no | no |
@@ -214,7 +214,11 @@ id (`anthropic.claude-…`), a geo inference profile (`us.anthropic.claude-…`,
 resource id is one of those. The Bedrock `-vN` / `-vN:M` suffix is ignored when
 deciding. Opus 4.7, Opus 4.8, Sonnet 5, and later Claude ids drop `temperature`,
 `topP`, and `topK`; older Claude ids and non-Claude models (Llama, Nova, and
-the rest) keep them. `extraBody` is still copied into
+the rest) keep `temperature` and `topP`. `topK` has no Converse field, so it
+goes into `additionalModelRequestFields` in the model's native shape: `top_k`
+for Claude and the Mistral text-completion models (Mistral 7B, Mixtral), `inferenceConfig.topK` for Nova, and it is omitted for other
+families (Llama, Titan, Mistral Large, …), which reject an unknown `top_k`.
+`extraBody` is still copied into
 `additionalModelRequestFields`. An application inference profile ARN that does
 not contain the model id is left unchanged, because the id alone does not say
 which model it routes to.
