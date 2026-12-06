@@ -1,6 +1,8 @@
 import type { ReactNode } from 'react'
 import { matchRoute, Redirect, Route, useLocation, useRouter } from 'wouter'
+import { AgentsProvider, useAgents } from '@/agents/AgentsProvider'
 import { TooltipProvider } from '@/components/ui/tooltip'
+import { ONBOARDING_PATH } from '@/pages/onboarding/routes'
 import { AppSettings } from '@/settings/AppSettings'
 import { pageRoutes, type PageRoute } from './routes'
 import { ShellProvider } from './shell'
@@ -32,6 +34,9 @@ function BareLayout({ children }: { children: ReactNode }) {
 function Screens() {
   const [location] = useLocation()
   const { parser } = useRouter()
+  const { needsOnboarding } = useAgents()
+  // No screen opens until an agent can run work; onboarding is where that gets fixed.
+  if (needsOnboarding && location !== ONBOARDING_PATH) return <Redirect to={ONBOARDING_PATH} replace />
   const route: PageRoute | undefined = pageRoutes.find((candidate) => matchRoute(parser, candidate.path, location)[0])
   if (route === undefined) return <Redirect to="/" replace />
   const screen = <Route path={route.path} component={route.component} />
@@ -43,7 +48,9 @@ export function App() {
     <TooltipProvider delayDuration={300}>
       <ToastProvider>
         <ShellProvider>
-          <Screens />
+          <AgentsProvider>
+            <Screens />
+          </AgentsProvider>
         </ShellProvider>
       </ToastProvider>
     </TooltipProvider>

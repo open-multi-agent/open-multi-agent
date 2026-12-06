@@ -92,7 +92,7 @@ export function Sidebar() {
       </div>
 
       <div className="p-2">
-        <Row icon={<Settings className="size-4" />} label={t('nav.settings')} onClick={() => openSettings()} />
+        <Row icon={<Settings className="size-4" />} label={t('nav.settings')} onClick={() => openSettings('agents')} />
       </div>
     </aside>
   )

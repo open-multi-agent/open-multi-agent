@@ -4,7 +4,7 @@ import type { Messages } from './en'
 // missing or extra key, so this table always matches en.ts. Sections follow
 // en.ts in the same order.
 export const zhCN: Messages = {
-  // ── App shell: window, sidebar, words shared by every screen (app., language., common., nav., status.) ──
+  // ── App shell: window, sidebar, words shared by every screen (app., language., common., nav., status., agent.) ──
   'app.name': 'OMA Projects',
   'language.name': '简体中文',
   'common.close': '关闭',
@@ -16,8 +16,28 @@ export const zhCN: Messages = {
   'nav.noProjects': '还没有项目',
   'nav.settings': '设置',
   'status.waiting': '等你处理',
+  'common.permissionCost': '工作线会自动读写文件、联网、运行命令和 git push，不逐条问你。',
+  'agent.checking': '检测中',
+  'agent.ready': '可用',
+  'agent.signedOut': '未登录',
+  'agent.notInstalled': '未安装',
+  'agent.checkFailed': '检测失败',
+  'agent.experimental': '实验',
+  'agent.recheck': '重新检测',
+  'agent.signIn': '去登录',
+  'agent.signInFor': '登录 {name}',
+  'agent.signInHint': '在终端里运行这条命令登录，回到这里会自动重新检测。',
+  'agent.copy': '复制',
+  'agent.copied': '已复制',
+  'agent.install': '去安装',
+  'agent.installFor': '安装 {name}',
+  'agent.none': '无',
+  'agent.pick': '选择 Agent，当前 {name}',
 
   // ── P01 Onboarding (onboarding.) ──
+  'onboarding.title': '连接本机 Agent',
+  'onboarding.subtitle': 'OMA Projects 用你电脑上已登录的命令行 Agent 干活。',
+  'onboarding.start': '开始使用',
 
   // ── P02 Home and inbox (home.) ──
   'home.placeholder': '工作台正在搭建中。',
@@ -40,7 +60,18 @@ export const zhCN: Messages = {
 
   // ── P08 App settings (settings.) ──
   'settings.title': '设置',
+  'settings.nav.agents': 'Agent',
   'settings.nav.general': '通用',
+  'settings.agentsTitle': '本机 Agent',
+  'settings.defaultAgent': '默认 Agent',
   'settings.language': '语言',
   'settings.languageDesc': '成品用你写目标时的语言。',
+  'settings.update': '更新',
+  'settings.updateVersion': '版本 {version}',
+  'settings.updateChecking': '正在检查…',
+  'settings.updateLatest': '{version}，已是最新',
+  'settings.updateAvailable': '有新版 {latest}，当前 {version}',
+  'settings.updateFailed': '{version}，暂时查不到新版',
+  'settings.updateCheck': '检查更新',
+  'settings.updateDownload': '去下载',
 }
