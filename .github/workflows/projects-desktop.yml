@@ -123,6 +123,11 @@ jobs:
         working-directory: packages/projects/desktop
         env:
           OMA_DESKTOP_VERSION: ${{ steps.version.outputs.version }}
+          # electron-builder skips every signature on pull requests, the ad hoc
+          # one included, and an unsigned app does not start on Apple silicon.
+          # No signing secret reaches a pull request build, so this only allows
+          # the ad hoc signature.
+          CSC_FOR_PULL_REQUEST: 'true'
           APPLE_ID: ${{ env.IS_RELEASE == 'true' && secrets.APPLE_ID || '' }}
           APPLE_APP_SPECIFIC_PASSWORD: ${{ env.IS_RELEASE == 'true' && secrets.APPLE_APP_SPECIFIC_PASSWORD || '' }}
           APPLE_TEAM_ID: ${{ env.IS_RELEASE == 'true' && secrets.APPLE_TEAM_ID || '' }}
