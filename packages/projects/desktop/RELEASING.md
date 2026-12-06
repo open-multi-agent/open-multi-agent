@@ -44,7 +44,7 @@ The certificate needs a paid Apple Developer Program membership; only the Accoun
    ```
 
 3. Wait for `Projects desktop` on the tag to finish. Check the log: the `signing:` lines say signed and notarized, and `Check the apps` ran `stapler validate` and `spctl --assess`.
-4. Download both dmg files from the draft release and check them on a Mac that has never run a development build: double-click opens the app without an "unidentified developer" or "damaged" warning, and the app creates a project. With the dmg mounted, `xcrun stapler validate "/Volumes/OMA Projects/OMA Projects.app"` and `spctl --assess --type execute --verbose=2 "/Volumes/OMA Projects/OMA Projects.app"` both pass. The dmg itself is not signed; the app inside it is signed, notarized, and stapled.
+4. Download both dmg files from the draft release and check them on a Mac that has never run a development build: double-click opens the app without an "unidentified developer" or "damaged" warning, and the app creates a project. With the dmg mounted (as `/Volumes/OMA Projects <version>-<arch>`), `xcrun stapler validate` and `spctl --assess --type execute --verbose=2` both pass on the `OMA Projects.app` inside it. The dmg itself is not signed; the app inside it is signed, notarized, and stapled.
 5. Write the release notes on the draft, then publish it with `gh release edit projects-v0.1.0 --draft=false --latest=false`, or on the web page with "Set as the latest release" unticked: the Latest badge belongs to the npm packages' release. The app's update check then tells people on older versions.
 
 A broken release is never edited in place: delete the draft, or publish a new version.

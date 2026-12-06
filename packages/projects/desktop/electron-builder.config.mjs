@@ -15,8 +15,11 @@ export default {
   copyright: 'Copyright © 2026 OMA Projects authors',
   directories: { output: 'out', buildResources: 'build' },
   files: ['package.json', 'dist/**/*.js', 'dist/**/*.cjs'],
-  // The service runs from outside the asar archive, as plain files Node can load.
-  extraResources: [{ from: 'stage/service', to: 'service' }],
+  // The service runs from outside the asar archive, as plain files Node can
+  // load: stage/service becomes Resources/service. The source is stage/, not
+  // stage/service, because electron-builder always drops a node_modules folder
+  // at the top of an extraResources source.
+  extraResources: [{ from: 'stage', to: '.', filter: ['service/**/*'] }],
   asar: true,
   electronLanguages: ['en', 'zh_CN'],
   extraMetadata: version ? { version } : undefined,

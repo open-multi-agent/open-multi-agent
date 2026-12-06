@@ -5,7 +5,7 @@ import { createWriteStream, type WriteStream } from 'node:fs'
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { app, BrowserWindow, dialog, ipcMain, session, shell, type IpcMainInvokeEvent } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, net, session, shell, type IpcMainInvokeEvent } from 'electron'
 import { IPC, type DesktopAppInfo } from './bridge.js'
 import { startService, ServiceStartError, type RunningService } from './service.js'
 import { checkForUpdate, type UpdateCheck } from './update.js'
@@ -182,7 +182,9 @@ function fromServicePage(event: IpcMainInvokeEvent): boolean {
 }
 
 function startUpdateCheck(): Promise<UpdateCheck> {
-  update = checkForUpdate({ currentVersion: app.getVersion() }).then((result) => {
+  // Electron's net.fetch uses the system's proxy settings; Node's fetch does not.
+  const fetchWithSystemProxy = ((input, init) => net.fetch(input instanceof URL ? input.href : input, init)) as typeof globalThis.fetch
+  update = checkForUpdate({ currentVersion: app.getVersion(), fetch: fetchWithSystemProxy }).then((result) => {
     writeLog(`update check: ${result.status}${result.latestVersion ? ` (latest ${result.latestVersion})` : ''}${result.error ? `: ${result.error}` : ''}\n`)
     return result
   })

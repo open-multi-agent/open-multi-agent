@@ -146,6 +146,7 @@ jobs:
           for app in "mac-arm64/OMA Projects.app" "mac/OMA Projects.app"; do
             codesign --verify --deep --strict --verbose=2 "$app"
             test -f "$app/Contents/Resources/service/dist/cli.js"
+            test -f "$app/Contents/Resources/service/node_modules/@open-multi-agent/core/package.json"
             test -f "$app/Contents/Resources/service/dist/third_party/open-design/LICENSE"
             if [ "${DEVELOPER_ID_SIGNED:-}" = "true" ]; then
               signature="$(codesign --display --verbose=2 "$app" 2>&1)"
@@ -163,11 +164,14 @@ jobs:
         working-directory: packages/projects/desktop/out
         run: |
           set -euo pipefail
-          # The packaged Electron binary, run as Node, starts the bundled service.
+          # The packaged Electron binary, run as Node, starts the bundled
+          # service. The app is copied out of the checkout first, so the
+          # repository's node_modules cannot stand in for a missing package.
           scratch="$(mktemp -d)"
+          ditto "mac-arm64/OMA Projects.app" "$scratch/OMA Projects.app"
           ELECTRON_RUN_AS_NODE=1 OMA_PROJECTS_CONFIG_DIR="$scratch/config" \
-            "mac-arm64/OMA Projects.app/Contents/MacOS/OMA Projects" \
-            "mac-arm64/OMA Projects.app/Contents/Resources/service/dist/cli.js" --port 0 --dir "$scratch/projects" > "$scratch/out.log" 2>&1 &
+            "$scratch/OMA Projects.app/Contents/MacOS/OMA Projects" \
+            "$scratch/OMA Projects.app/Contents/Resources/service/dist/cli.js" --port 0 --dir "$scratch/projects" > "$scratch/out.log" 2>&1 &
           pid=$!
           url=""
           for _ in $(seq 1 60); do
