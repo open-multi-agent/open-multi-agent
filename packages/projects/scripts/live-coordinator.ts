@@ -122,8 +122,8 @@ async function step(name: string, fn: () => Promise<{ pass: boolean } & Record<s
     console.log(`${outcome.pass ? 'PASS' : 'FAIL'} ${name} ${((Date.now() - started) / 1000).toFixed(1)}s`)
   } catch (error) {
     failed++
-    const e = error as { code?: string; message?: string; details?: unknown }
-    results[name] = { pass: false, error: { code: e.code, message: e.message, details: e.details }, ms: Date.now() - started }
+    const e = error as { code?: string; message?: string; details?: unknown; reply?: string }
+    results[name] = { pass: false, error: { code: e.code, message: e.message, details: e.details, reply: e.reply }, ms: Date.now() - started }
     console.log(`FAIL ${name}: ${e.code ?? ''} ${e.message ?? String(error)}`)
   }
 }
