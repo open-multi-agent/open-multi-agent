@@ -134,8 +134,8 @@ describe('Codex driver over app-server', () => {
     expect(workspace.map((e) => (e as { path: string }).path)).toEqual(['count.txt', 'notes.md'])
     const agent = events.filter((e) => e.type === 'file_change' && e.source === 'agent')
     // The recording names its own working directory (/work), which is outside this one, so the path stays
-    // absolute (on Windows, resolved onto the current drive).
-    const outside = IS_WINDOWS ? resolve('/work/notes.md').replace(/\\/g, '/') : '/work/notes.md'
+    // absolute (on Windows, resolved onto the drive of the working directory).
+    const outside = IS_WINDOWS ? resolve(work, '/work/notes.md').replace(/\\/g, '/') : '/work/notes.md'
     expect(agent.map((e) => (e as { path: string }).path)).toEqual([outside])
   })
 
