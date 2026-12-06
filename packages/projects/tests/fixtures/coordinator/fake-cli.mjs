@@ -9,7 +9,11 @@ process.stdin.setEncoding('utf8')
 process.stdin.on('data', (chunk) => { stdin += chunk })
 process.stdin.on('end', () => {
   if (process.env.FAKE_CLI_RECORD) {
-    appendFileSync(process.env.FAKE_CLI_RECORD, `${JSON.stringify({ pid: process.pid, args: process.argv.slice(2), stdin, cwd: process.cwd(), claudecode: process.env.CLAUDECODE ?? null })}\n`)
+    const args = process.argv.slice(2)
+    // The schema file only exists while the call runs, so read it now.
+    const schemaAt = args.indexOf('--output-schema')
+    const outputSchema = schemaAt === -1 ? null : readFileSync(args[schemaAt + 1], 'utf8')
+    appendFileSync(process.env.FAKE_CLI_RECORD, `${JSON.stringify({ pid: process.pid, args, stdin, cwd: process.cwd(), claudecode: process.env.CLAUDECODE ?? null, outputSchema })}\n`)
   }
   if (process.env.FAKE_CLI_ORPHAN === '1') {
     // Leave a child that holds stdout open after this process exits.

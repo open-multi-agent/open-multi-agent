@@ -24,8 +24,16 @@ import { templateToPlan } from '../templates/plan.js'
 import { TemplatePlanError, type TemplateSpec } from '../templates/types.js'
 import { assertRunnablePlan, type WorklineAgent } from './plan.js'
 
-/** Gives the adapter for one call; `readDirs` are the folders that call may read. */
-export type CoordinatorAdapterFactory = (access: { readonly readDirs: readonly string[] }) => LLMAdapter
+/** A JSON Schema object, as the coordinator hands it to the CLI. */
+export type JsonSchema = Readonly<Record<string, unknown>>
+
+/**
+ * Gives the adapter for one call; `readDirs` are the folders that call may
+ * read. `outputSchema`, when given, is the shape the reply must have; an
+ * adapter that cannot enforce it ignores it, since the reply is parsed and
+ * checked either way.
+ */
+export type CoordinatorAdapterFactory = (access: { readonly readDirs: readonly string[]; readonly outputSchema?: JsonSchema }) => LLMAdapter
 
 export interface CoordinatorOptions {
   readonly adapter: CoordinatorAdapterFactory
@@ -195,6 +203,36 @@ function isEmptyArray(text: string): boolean {
   }
 }
 
+/**
+ * An object schema in the subset OpenAI's strict structured outputs accept:
+ * every property required and no other properties allowed, at every level.
+ */
+function strictObject(properties: Record<string, JsonSchema>): JsonSchema {
+  return { type: 'object', properties, required: Object.keys(properties), additionalProperties: false }
+}
+
+/** The briefs reply for a template: one entry per workline id, each with a brief and one of the agents. */
+function briefsSchema(worklineIds: readonly string[], agentNames: readonly string[]): JsonSchema {
+  const line = strictObject({ brief: { type: 'string' }, agent: { type: 'string', enum: [...agentNames] } })
+  return strictObject({ worklines: strictObject(Object.fromEntries(worklineIds.map((id) => [id, line]))) })
+}
+
+/** The review reply: one verdict per checklist item. */
+const REVIEW_SCHEMA: JsonSchema = strictObject({
+  results: {
+    type: 'array',
+    items: strictObject({ item: { type: 'integer' }, pass: { type: 'boolean' }, why: { type: 'string' } }),
+  },
+})
+
+/** The template recommendation: one of the listed ids, or null. */
+function recommendationSchema(templateIds: readonly string[]): JsonSchema {
+  return strictObject({
+    templateId: { anyOf: [{ type: 'string', enum: [...templateIds] }, { type: 'null' }] },
+    reason: { type: 'string' },
+  })
+}
+
 function nonEmptyString(value: unknown): value is string {
   return typeof value === 'string' && value.trim() !== ''
 }
@@ -282,10 +320,11 @@ export class Coordinator {
     readonly system: string
     readonly prompt: string
     readonly readDirs?: readonly string[]
+    readonly outputSchema?: JsonSchema
     readonly signal?: AbortSignal
   }): Promise<string> {
     return this.guarded(input.signal, async (signal) => {
-      const adapter = this.adapterFor({ readDirs: input.readDirs ?? [] })
+      const adapter = this.adapterFor({ readDirs: input.readDirs ?? [], ...(input.outputSchema ? { outputSchema: input.outputSchema } : {}) })
       const response = await adapter.chat(
         [{ role: 'user', content: [{ type: 'text', text: input.prompt }] }],
         { model: 'coordinator', systemPrompt: input.system, abortSignal: signal },
@@ -353,7 +392,13 @@ export class Coordinator {
       'For every workline write a brief for this goal: what to find out or make, what to cover, what to leave out, and how long the deliverable should be. Write 3 to 8 sentences, in the language of the goal, for an agent that knows nothing but the brief. Pick the agent that suits the workline best.',
       'Reply as {"worklines": {"<workline id>": {"brief": "<brief>", "agent": "<agent name>"}}} with every workline id.',
     ].join('\n')
-    const text = await this.ask({ system, prompt, readDirs: readDirsFor(input.materials), ...(input.signal ? { signal: input.signal } : {}) })
+    const text = await this.ask({
+      system,
+      prompt,
+      readDirs: readDirsFor(input.materials),
+      outputSchema: briefsSchema(template.worklines.map((w) => w.id), names),
+      ...(input.signal ? { signal: input.signal } : {}),
+    })
     const reply = parseObject(text, 'workline briefs')
     const lines = reply.worklines
     if (typeof lines !== 'object' || lines === null || Array.isArray(lines)) {
@@ -507,7 +552,7 @@ export class Coordinator {
       '## Checklist',
       ...input.checklist.map((item, i) => `${i + 1}. ${item}`),
     ].join('\n')
-    const text = await this.ask({ system, prompt, readDirs: [dirname(input.deliverable)], ...(input.signal ? { signal: input.signal } : {}) })
+    const text = await this.ask({ system, prompt, readDirs: [dirname(input.deliverable)], outputSchema: REVIEW_SCHEMA, ...(input.signal ? { signal: input.signal } : {}) })
     const reply = parseObject(text, 'review')
     const raw = Array.isArray(reply.results) ? (reply.results as Record<string, unknown>[]) : undefined
     if (!raw) throw unusable('The review had no "results" list.', text)
@@ -548,6 +593,7 @@ export class Coordinator {
         'Reply with one JSON object only, no prose and no code fence: {"templateId": string | null, "reason": string}. Write the reason in one sentence, in the language of the goal.',
       ].join('\n'),
       prompt: ['## Goal', goal, '', '## Templates', ...templates.map((t) => `- ${t.id} (${t.name}): ${t.description}`)].join('\n'),
+      outputSchema: recommendationSchema(templates.map((t) => t.id)),
       ...(signal ? { signal } : {}),
     })
     const reply = parseObject(text, 'template recommendation')

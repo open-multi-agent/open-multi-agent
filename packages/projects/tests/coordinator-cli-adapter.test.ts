@@ -63,6 +63,115 @@ describe('CliLLMAdapter arguments', () => {
   })
 })
 
+const SCHEMA = {
+  type: 'object',
+  properties: { answer: { type: 'string' } },
+  required: ['answer'],
+  additionalProperties: false,
+}
+
+const codexAnswer = (text: string) => [
+  '{"type":"turn.started"}',
+  JSON.stringify({ type: 'item.completed', item: { id: 'item_1', type: 'agent_message', text } }),
+  '{"type":"turn.completed","usage":{"input_tokens":5,"output_tokens":1}}',
+]
+
+const claudeResult = (fields: Record<string, unknown>) =>
+  [JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: '', usage: { input_tokens: 1, output_tokens: 1 }, ...fields })]
+
+/** A runner that answers each call in turn (the last answer repeats) and remembers what it was asked to run. */
+function sequence(outcomes: Partial<CliOutcome>[]): { runner: CliRunner; calls: CliInvocation[]; schemas: (string | null)[] } {
+  const calls: CliInvocation[] = []
+  const schemas: (string | null)[] = []
+  return {
+    calls,
+    schemas,
+    runner: async (invocation) => {
+      const at = invocation.args.indexOf('--output-schema')
+      schemas.push(at === -1 ? null : await readFile(invocation.args[at + 1]!, 'utf8'))
+      const outcome = outcomes[Math.min(calls.length, outcomes.length - 1)]!
+      calls.push(invocation)
+      return { exitCode: 0, stdoutLines: [], stderr: '', timedOut: false, aborted: false, ...outcome }
+    },
+  }
+}
+
+describe('CliLLMAdapter with an output schema', () => {
+  it('passes codex the schema file and reads the answer from the final agent message', async () => {
+    const { runner, calls, schemas } = sequence([{ stdoutLines: codexAnswer('{"answer":"yes"}') }])
+    const cwd = await mkdtemp(join(tmpdir(), 'oma-coordinator-schema-'))
+    try {
+      const adapter = new CliLLMAdapter({ agent: 'codex', runner, cwd, effort: 'low', outputSchema: SCHEMA })
+      const response = await adapter.chat(userMessage('x'), { model: 'm' })
+      expect(response.content).toEqual([{ type: 'text', text: '{"answer":"yes"}' }])
+      const file = calls[0]!.args[calls[0]!.args.indexOf('--output-schema') + 1]!
+      expect(calls[0]!.args).toEqual([
+        'exec', '--json', '--sandbox', 'read-only', '--skip-git-repo-check', '--ephemeral',
+        '-c', 'model_reasoning_effort="low"', '--output-schema', file, '-',
+      ])
+      expect(file.startsWith(cwd)).toBe(true)
+      expect(JSON.parse(schemas[0]!)).toEqual(SCHEMA)
+      expect(await readdir(cwd)).toEqual([])
+      expect(adapter.calls).toEqual([expect.objectContaining({ ok: true, outputSchema: 'used' })])
+    } finally {
+      await rm(cwd, { recursive: true, force: true })
+    }
+  })
+
+  it('passes claude the schema inline and reads structured_output instead of the result text', async () => {
+    const { runner, calls } = sequence([{ stdoutLines: claudeResult({ result: 'Done, see the answer.', structured_output: { answer: 'yes' } }) }])
+    const adapter = new CliLLMAdapter({ agent: 'claude', runner, outputSchema: SCHEMA })
+    const response = await adapter.chat(userMessage('x'), { model: 'm' })
+    expect(response.content).toEqual([{ type: 'text', text: '{"answer":"yes"}' }])
+    expect(calls[0]!.args.slice(-2)).toEqual(['--json-schema', JSON.stringify(SCHEMA)])
+  })
+
+  it('falls back to the claude result text when structured_output is missing', async () => {
+    const { runner, calls } = sequence([{ stdoutLines: claudeResult({ result: '{"answer":"from text"}' }) }])
+    const response = await new CliLLMAdapter({ agent: 'claude', runner, outputSchema: SCHEMA }).chat(userMessage('x'), { model: 'm' })
+    expect(response.content).toEqual([{ type: 'text', text: '{"answer":"from text"}' }])
+    expect(calls).toHaveLength(1)
+  })
+
+  it.each([
+    ['codex: the model service rejects the schema', 'codex', { exitCode: 1, stdoutLines: ['{"type":"turn.failed","error":{"message":"Invalid schema for response_format \'codex_output_schema\': In context=(), \'required\' is required to be supplied"}}'] }],
+    ['codex: the schema file cannot be parsed', 'codex', { exitCode: 1, stderr: 'Output schema file /tmp/s.json is not valid JSON: expected value at line 1 column 1' }],
+    ['claude: the schema is not valid', 'claude', { exitCode: 1, stderr: 'Error: --json-schema is not a valid JSON Schema' }],
+    ['claude: no answer passed the schema', 'claude', { exitCode: 1, stdoutLines: claudeResult({ subtype: 'error_max_structured_output_retries', is_error: true }) }],
+  ] as const)('runs once more without the schema when %s', async (_, agent, rejected) => {
+    const answer = agent === 'codex' ? { stdoutLines: codexAnswer('{"answer":"plain"}') } : { stdoutLines: claudeResult({ result: '{"answer":"plain"}' }) }
+    const { runner, calls } = sequence([rejected, answer])
+    const adapter = new CliLLMAdapter({ agent, runner, outputSchema: SCHEMA })
+    const response = await adapter.chat(userMessage('x'), { model: 'm' })
+    expect(response.content).toEqual([{ type: 'text', text: '{"answer":"plain"}' }])
+    expect(calls).toHaveLength(2)
+    expect(calls[0]!.args.join(' ')).toMatch(/--output-schema|--json-schema/)
+    expect(calls[1]!.args.join(' ')).not.toMatch(/--output-schema|--json-schema/)
+    expect(adapter.calls).toEqual([
+      expect.objectContaining({ ok: false, outputSchema: 'rejected' }),
+      expect.objectContaining({ ok: true }),
+    ])
+    expect(adapter.calls[1]!.outputSchema).toBeUndefined()
+  })
+
+  it('does not run again for a failure that has nothing to do with the schema', async () => {
+    const { runner, calls } = sequence([{ exitCode: 1, stdoutLines: ['{"type":"error","message":"unexpected status 429 Too Many Requests"}'] }])
+    const error = await failureOf(new CliLLMAdapter({ agent: 'codex', runner, outputSchema: SCHEMA }).chat(userMessage('x'), { model: 'm' }))
+    expect(error.code).toBe('cli_rate_limited')
+    expect(calls).toHaveLength(1)
+  })
+
+  it('reports the failure of the run without the schema when that fails too', async () => {
+    const { runner, calls } = sequence([
+      { exitCode: 1, stderr: 'Error: --json-schema is not a valid JSON Schema' },
+      { exitCode: 1, stdoutLines: await fixtureLines('claude-signed-out.jsonl') },
+    ])
+    const error = await failureOf(new CliLLMAdapter({ agent: 'claude', runner, outputSchema: SCHEMA }).chat(userMessage('x'), { model: 'm' }))
+    expect(error.code).toBe('cli_signed_out')
+    expect(calls).toHaveLength(2)
+  })
+})
+
 describe('CliLLMAdapter.chat', () => {
   it('returns the codex agent message and usage from a recorded transcript', async () => {
     const { runner, calls } = replay({ stdoutLines: await fixtureLines('codex-reply.jsonl') })
@@ -210,8 +319,27 @@ describe.skipIf(process.platform === 'win32')('CliLLMAdapter with a real process
 
   const records = async (file: string) =>
     (await readFile(file, 'utf8')).trim().split('\n').map((line) => JSON.parse(line) as {
-      pid: number; args: string[]; stdin: string; cwd: string; claudecode: string | null
+      pid: number; args: string[]; stdin: string; cwd: string; claudecode: string | null; outputSchema: string | null
     })
+
+  it('hands codex the output schema in a file that is gone after the call', async () => {
+    const record = join(dir, 'calls.jsonl')
+    const work = join(dir, 'work')
+    const adapter = new CliLLMAdapter({
+      agent: 'codex',
+      executable: fakeCli,
+      cwd: work,
+      outputSchema: SCHEMA,
+      env: { ...process.env, FAKE_CLI_RECORD: record, FAKE_CLI_OUTPUT: join(FIXTURES, 'codex-reply.jsonl') },
+    })
+    await adapter.chat(userMessage('Plan it.'), { model: 'm' })
+    const [call] = await records(record)
+    const at = call!.args.indexOf('--output-schema')
+    expect(call!.args[at + 1]).toMatch(/schema-.*\.json$/)
+    expect(call!.args.at(-1)).toBe('-')
+    expect(JSON.parse(call!.outputSchema!)).toEqual(SCHEMA)
+    expect(await readdir(work)).toEqual([])
+  })
 
   it('writes the prompt to stdin, passes the arguments, and parses stdout', async () => {
     const record = join(dir, 'calls.jsonl')
