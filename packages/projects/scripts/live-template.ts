@@ -29,6 +29,7 @@ import { OpenMultiAgent, type AgentConfig, type AgentRunResult, type PlanArtifac
 import {
   createCoordinator,
   installWorklineSkills,
+  isCoordinatorError,
   loadTemplate,
   savePlanAndBriefs,
   startWorkline,
@@ -202,7 +203,7 @@ const rosterAgents = [...new Set(Object.values(assign))].map((name) => ({
 log(`project ${projectDir}`)
 log(`coordinator (${values.coordinator}) writing briefs`)
 const planStarted = Date.now()
-const plan: PlanArtifact = await coordinator.planProject({
+const planInput = {
   goal,
   agents: rosterAgents,
   template,
@@ -211,7 +212,17 @@ const plan: PlanArtifact = await coordinator.planProject({
   projectDir,
   ...(inputs.materials && Array.isArray(inputs.materials) ? { materials: inputs.materials } : {}),
   signal: stopRun.signal,
-})
+}
+let plan: PlanArtifact
+try {
+  plan = await coordinator.planProject(planInput)
+} catch (error) {
+  // A reply that is not valid JSON (an unescaped quote in a long brief) is
+  // usually a one-off; ask once more before giving up.
+  if (!isCoordinatorError(error) || error.code !== 'reply_invalid' || stopRun.signal.aborted) throw error
+  log(`coordinator reply was not usable (${error.message}); asking once more`)
+  plan = await coordinator.planProject(planInput)
+}
 const planMs = Date.now() - planStarted
 await savePlanAndBriefs(projectDir, plan)
 log(`plan in ${seconds(planMs)}: ${plan.tasks.map((t) => `${t.id}${t.dependsOn ? `<-${t.dependsOn.join('+')}` : ''}@${t.assignee}`).join(', ')}`)

@@ -59,8 +59,8 @@ worklines:
     brief: >-
       Map the competitors the decision in the goal would face. Cover five to eight of the most relevant
       ones. Competitors the person requires: {{inputs.competitors}}. For each, give what it sells,
-      to whom, its price point or pricing model with a source, a scale signal (revenue, units, share, or
-      installer network), and its strengths and weaknesses. Compare them all in one table on the same
+      to whom, its price point or pricing model with a source (or that it publishes no prices), a scale
+      signal (revenue, units, share, or installer network), and its strengths and weaknesses. Compare them all in one table on the same
       dimensions, then say where the openings are: needs or price bands nobody serves well, and how a
       new entrant could win. Use the competitive-brief skill for the analysis (do not ask the user to
       scope it; the brief is the scope) and the research-evidence skill for the data table, citations,
@@ -129,7 +129,7 @@ acceptance:
         - run: checks/links.mjs
       rubric:
         - It covers at least five named competitors relevant to the decision in the goal, including every competitor the project inputs required.
-        - For each competitor it states the offer, the target customer, and a price point or pricing model backed by a data table id or a linked source.
+        - For each competitor it states the offer, the target customer, and a price point or pricing model backed by a data table id or a linked source, or says plainly that the competitor publishes no prices (for example quote-only local installers).
         - It contains one comparison table that covers every competitor on the same dimensions.
         - It names at least two openings (an unserved need, price band, or channel) and says how a new entrant could use them.
     regulation:
