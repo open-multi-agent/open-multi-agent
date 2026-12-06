@@ -102,9 +102,10 @@ describe('extractJSON', () => {
     expect(extractJSON('Result: {"items":[1,2]}')).toEqual({ items: [1, 2] })
   })
 
-  it('returns the fragment whose opening bracket appears first when both shapes are present', () => {
-    expect(extractJSON('use [1] then {"a":1}')).toEqual([1])
-    expect(extractJSON('use {"a":1} then [1]')).toEqual({ a: 1 })
+  it('keeps the object when a stray bracket precedes it in prose', () => {
+    const cited = 'Based on source [1], the answer is {"accept":true}'
+    expect(extractJSON(cited)).toEqual({ accept: true })
+    expect(extractJSON('- [ ] reviewed {"a":1}')).toEqual({ a: 1 })
   })
 
   it('throws on non-JSON text', () => {
