@@ -36,6 +36,7 @@ which question the page answers, so you can pick one without opening five.
 | [Model routing](model-routing.md) | How do I send planning and leaf work to different models without changing the team? |
 | [Consensus](consensus.md) | How do judge agents verify an answer, and what does a quorum cost against the budget? |
 | [Plan preview and replay](plan-replay.md) | How do I freeze a coordinator plan as reviewable data and replay it without planning again? |
+| [Project templates](project-templates.md) | How do I write an OMA Projects template, and how does it become a workline plan? |
 | [Adaptive recovery](adaptive-recovery.md) | When may a run revise the not-yet-executed part of its own graph? |
 | [Durable approval gates](durable-approvals.md) | How does a run suspend at an approval boundary and resume from the same reviewed content after a restart? |
 | [Hooks and callbacks](hooks-and-callbacks.md) | Which function-typed field fires when, in which run mode, and what can its return value change? |
