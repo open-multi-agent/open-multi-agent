@@ -174,7 +174,7 @@ describe('BedrockAdapter', () => {
 
       await adapter.chat(
         [textMsg('user', 'Hi')],
-        chatOpts({ topK: 40 }),
+        chatOpts({ model: 'anthropic.claude-3-5-haiku-20241022-v1:0', topK: 40 }),
       )
 
       const cmd = mockSend.mock.calls[0][0]
@@ -378,8 +378,9 @@ describe('BedrockAdapter', () => {
       'us.anthropic.claude-sonnet-4-6-20250514-v1:0',
       'anthropic.claude-sonnet-4-20250514-v1:0',
       'us.anthropic.claude-haiku-4-5-20251001-v1:0',
-      'amazon.nova-pro-v1:0',
-      'meta.llama4-maverick-17b-instruct-v1:0',
+      'arn:aws:bedrock:us-east-1:123456789012:application-inference-profile/abc123',
+      'mistral.mistral-7b-instruct-v0:2',
+      'mistral.mixtral-8x7b-instruct-v0:1',
     ])('keeps sampling parameters for %s', async (model) => {
       const input = await send({ model })
       expect(input.inferenceConfig).toMatchObject({
@@ -387,7 +388,27 @@ describe('BedrockAdapter', () => {
         temperature: 0.7,
         topP: 0.9,
       })
-      expect(input.additionalModelRequestFields).toMatchObject({ top_k: 40 })
+      expect(input.additionalModelRequestFields).toEqual({ top_k: 40 })
+    })
+
+    it.each([
+      'amazon.nova-pro-v1:0',
+      'us.amazon.nova-lite-v1:0',
+    ])('sends topK in the Nova inferenceConfig field for %s', async (model) => {
+      const input = await send({ model })
+      expect(input.inferenceConfig).toMatchObject({ temperature: 0.7, topP: 0.9 })
+      expect(input.additionalModelRequestFields).toEqual({ inferenceConfig: { topK: 40 } })
+    })
+
+    it.each([
+      'meta.llama4-maverick-17b-instruct-v1:0',
+      'us.meta.llama3-3-70b-instruct-v1:0',
+      'amazon.titan-text-premier-v1:0',
+      'mistral.mistral-large-2407-v1:0',
+    ])('omits top_k for %s, which rejects it', async (model) => {
+      const input = await send({ model })
+      expect(input.inferenceConfig).toMatchObject({ temperature: 0.7, topP: 0.9 })
+      expect(input.additionalModelRequestFields).toBeUndefined()
     })
 
     it('still forwards extraBody when sampling parameters are omitted', async () => {
