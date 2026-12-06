@@ -28,7 +28,7 @@ import { INSTRUCTIONS_FILE, OUTPUTS_DIR, PLAN_FILE, type ProjectSnapshot, type P
 import { defaultTemplateDirs, listTemplates } from '../templates/loader.js'
 import { installWorklineSkills } from '../templates/install.js'
 import type { ProjectTemplate } from '../templates/types.js'
-import { classifyFailure, DEFAULT_RETRY_DELAYS_MS } from './failure.js'
+import { decideOnFailure, DEFAULT_RETRY_DELAYS_MS } from './failure.js'
 import { ProjectMemory } from './memory.js'
 import { answerText, worklinePrompt, type DependencyResult } from './prompt.js'
 import {
@@ -956,7 +956,7 @@ export class ProjectRun {
   }
 
   private onFailure(task: Task, rec: WorklineRecord, live: LiveRun, result: WorklineResult): void {
-    const decision = classifyFailure(live.events, result.error, rec.retries, this.manager.retryDelaysMs)
+    const decision = decideOnFailure(live.events, result.error, rec.retries, this.manager.retryDelaysMs)
     if (decision.action === 'retry') {
       rec.retries += 1
       rec.retryAt = new Date(Date.now() + decision.delayMs).toISOString()
