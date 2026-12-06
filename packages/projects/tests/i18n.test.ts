@@ -55,7 +55,7 @@ describe('detectLocale', () => {
  * string literals in attributes a reader sees or hears.
  */
 describe('components', () => {
-  const visibleAttributes = new Set(['title', 'alt', 'placeholder', 'label', 'aria-label', 'aria-description', 'aria-placeholder'])
+  const visibleAttributes = new Set(['title', 'alt', 'placeholder', 'label', 'desc', 'aria-label', 'aria-description', 'aria-placeholder'])
   const hasLetters = (text: string) => /\p{L}/u.test(text)
 
   function tsxFiles(dir: string): string[] {
@@ -73,20 +73,33 @@ describe('components', () => {
       const { line } = source.getLineAndCharacterOfPosition(node.getStart())
       found.push(`${relative(webSrc, file)}:${line + 1} ${JSON.stringify(text.trim())}`)
     }
+    // The text parts of an expression that renders as written: a string, either
+    // branch of a ternary, either side of ?? || &&, and a template's fixed parts.
+    const literalTexts = (expr: ts.Expression): string[] => {
+      if (ts.isStringLiteralLike(expr)) return [expr.text]
+      if (ts.isTemplateExpression(expr)) return [expr.head.text, ...expr.templateSpans.map((span) => span.literal.text)]
+      if (ts.isParenthesizedExpression(expr)) return literalTexts(expr.expression)
+      if (ts.isConditionalExpression(expr)) return [...literalTexts(expr.whenTrue), ...literalTexts(expr.whenFalse)]
+      if (
+        ts.isBinaryExpression(expr) &&
+        [ts.SyntaxKind.QuestionQuestionToken, ts.SyntaxKind.BarBarToken, ts.SyntaxKind.AmpersandAmpersandToken].includes(expr.operatorToken.kind)
+      ) {
+        return [...literalTexts(expr.left), ...literalTexts(expr.right)]
+      }
+      return []
+    }
+    const reportLiterals = (node: ts.Node, expr: ts.Expression) => {
+      const text = literalTexts(expr).join(' ')
+      if (hasLetters(text)) report(node, text)
+    }
     const visit = (node: ts.Node) => {
       if (ts.isJsxText(node) && hasLetters(node.text)) report(node, node.text)
-      if (
-        ts.isJsxExpression(node) &&
-        node.expression !== undefined &&
-        (ts.isJsxElement(node.parent) || ts.isJsxFragment(node.parent)) &&
-        ts.isStringLiteralLike(node.expression) &&
-        hasLetters(node.expression.text)
-      ) {
-        report(node, node.expression.text)
+      if (ts.isJsxExpression(node) && node.expression !== undefined && (ts.isJsxElement(node.parent) || ts.isJsxFragment(node.parent))) {
+        reportLiterals(node, node.expression)
       }
       if (ts.isJsxAttribute(node) && visibleAttributes.has(node.name.getText(source)) && node.initializer !== undefined) {
         const value = ts.isJsxExpression(node.initializer) ? node.initializer.expression : node.initializer
-        if (value !== undefined && ts.isStringLiteralLike(value) && hasLetters(value.text)) report(node, value.text)
+        if (value !== undefined) reportLiterals(node, value)
       }
       ts.forEachChild(node, visit)
     }
@@ -111,6 +124,10 @@ describe('components', () => {
       '    <button aria-label="Close" type="button" />',
       '    <input placeholder={"Search"} />',
       '    <span>{t("fine")} · 42</span>',
+      '    <span>{ok ? "Done" : t("failed")}</span>',
+      '    <span>{`${count} projects`}</span>',
+      '    <Row desc={name ?? "Untitled"} label={t("row")} />',
+      '    <span>{ok && `${count}`}</span>',
       '  </div>',
       ')',
     ].join('\n')
@@ -119,6 +136,9 @@ describe('components', () => {
       expect.stringContaining('"你好"'),
       expect.stringContaining('"Close"'),
       expect.stringContaining('"Search"'),
+      expect.stringContaining('"Done"'),
+      expect.stringContaining('"projects"'),
+      expect.stringContaining('"Untitled"'),
     ])
   })
 })

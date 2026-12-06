@@ -32,6 +32,7 @@ src/third_party/open-design/ code ported from Open Design, under Apache-2.0
 web/                         web UI (React, Tailwind CSS 4, Radix); Vite builds it into dist/web
 web/src/app/                 app shell: router, sidebar, layouts, toasts, shared state
 web/src/pages/<screen>/      one folder per screen, with a routes.ts
+web/src/settings/            the app settings window
 web/src/components/ui/       base components (button, dialog, select, ...)
 web/src/i18n/                UI string tables: en.ts and zh-CN.ts
 tests/                       unit tests
@@ -104,13 +105,13 @@ import { Templates } from './Templates'
 export const routes: readonly PageRoute[] = [{ path: '/templates', component: Templates }]
 ```
 
-The app finds every `pages/*/routes.ts` on its own, so adding a screen edits no shared file. Paths are [wouter](https://github.com/molefrog/wouter) patterns: read parameters with `useParams()` and move with `useLocation()` or `<Link>`. A screen sits beside the sidebar unless its route sets `layout: 'bare'`, which gives it the whole window. A path two screens claim is an error, and an unknown path goes to `/`.
+The app finds every `pages/*/routes.ts` on its own, so adding a screen edits no shared file. Paths are [wouter](https://github.com/molefrog/wouter) patterns: read parameters with `useParams()` and move with `useLocation()` or `<Link>`. A screen sits beside the sidebar unless its route sets `layout: 'bare'`, which gives it the whole window. Two screens claiming the same path, even with different parameter names, is an error; a fixed path such as `/projects/new` wins over `/projects/:id`; an unknown path goes to `/`. A sidebar entry stays disabled until a screen claims its path.
 
 ## UI text
 
 The UI is in Chinese and English. Every string it shows comes from the tables in `web/src/i18n/`; components look strings up with `t('key')` and never write text inline. Add each new key to `en.ts` and `zh-CN.ts` together: the compiler rejects a table that is missing a key, and `tests/i18n.test.ts` fails on text written inline in a component.
 
-Both tables have one section per screen, in the same order. Name a key `<section>.<name>`, such as `home.composerPlaceholder` or `templates.useTemplate`, and add it only inside its screen's section, so work on different screens never edits the same lines. Words every screen shares go in the app shell section (`common.`, `nav.`, `status.`).
+Both tables have one section per screen, in the same order. Name a key `<section>.<name>`, such as `home.composerPlaceholder` or `templates.useTemplate`, and add it only inside its screen's section, so work on different screens never edits the same lines. Words every screen shares go in the app shell section (`app.`, `language.`, `common.`, `nav.`, `status.`).
 
 ## Code from Open Design
 

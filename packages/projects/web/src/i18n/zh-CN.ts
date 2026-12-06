@@ -16,6 +16,9 @@ export const zhCN: Messages = {
   'nav.noProjects': '还没有项目',
   'nav.settings': '设置',
   'status.waiting': '等你处理',
+  'status.running': '进行中',
+  'status.done': '完成',
+  'status.failed': '失败',
 
   // ── P01 Onboarding (onboarding.) ──
 

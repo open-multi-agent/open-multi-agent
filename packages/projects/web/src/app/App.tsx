@@ -13,7 +13,6 @@ function AppLayout({ children }: { children: ReactNode }) {
     <div className="relative flex h-full min-w-[1180px] overflow-hidden">
       <Sidebar />
       <main className="flex min-h-0 min-w-0 flex-1 flex-col">{children}</main>
-      <AppSettings />
     </div>
   )
 }
@@ -44,6 +43,8 @@ export function App() {
       <ToastProvider>
         <ShellProvider>
           <Screens />
+          {/* Outside the layouts, so any screen can open it. */}
+          <AppSettings />
         </ShellProvider>
       </ToastProvider>
     </TooltipProvider>

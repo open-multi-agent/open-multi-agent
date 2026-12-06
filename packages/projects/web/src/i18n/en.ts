@@ -19,6 +19,9 @@ export const en = {
   'nav.noProjects': 'No projects yet',
   'nav.settings': 'Settings',
   'status.waiting': 'Waiting on you',
+  'status.running': 'In progress',
+  'status.done': 'Done',
+  'status.failed': 'Failed',
 
   // ── P01 Onboarding (onboarding.) ──
 

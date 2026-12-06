@@ -11,7 +11,11 @@ export class ApiError extends Error {
 }
 
 async function parse<T>(response: Response, what: string): Promise<T> {
-  if (response.ok) return (await response.json()) as T
+  if (response.ok) {
+    // A 204, or any success without a body, has nothing to parse.
+    const text = await response.text()
+    return (text === '' ? undefined : JSON.parse(text)) as T
+  }
   let code = 'http_error'
   let message = `${what} returned ${response.status}`
   try {
