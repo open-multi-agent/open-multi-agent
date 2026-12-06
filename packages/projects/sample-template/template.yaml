@@ -1,0 +1,74 @@
+# The smallest complete OMA Projects template. Copy this folder to start a new
+# one; docs/project-templates.md explains every field.
+formatVersion: 1
+id: sample-explainer
+name: Sourced explainer
+description: Collects sources on a topic, then writes a short explainer that cites them.
+version: 0.1.0
+author: OMA Projects
+license: MIT
+category: research-consulting
+
+# Deliverables follow the language the user writes the goal in.
+language: auto
+goalExample: Explain how passkeys replace passwords, for a team that runs its own login service.
+
+# Applies to every workline unless a workline sets its own.
+limits:
+  maxWords: 800
+  maxMinutes: 15
+
+inputs:
+  - id: audience
+    label: Who will read the explainer
+    required: false
+    example: Backend engineers new to the topic
+
+worklines:
+  - id: sources
+    name: Sources
+    brief: >-
+      Find five to eight reliable sources on the topic of the goal: {{goal}}.
+      For each, give the full https URL, who published it, and one sentence on what it covers.
+    outputs: [sources.md]
+    limits:
+      maxWords: 400
+
+  - id: explainer
+    name: Explainer
+    dependsOn: [sources]
+    brief: >-
+      Write a short explainer of the topic. Audience: {{inputs.audience}}.
+      Use only the sources listed upstream and cite each claim with its URL.
+    skills: [plain-language]
+    outputs: [explainer.md]
+
+deliverables:
+  - workline: sources
+    path: sources.md
+    title: Source list
+    required: false
+  - workline: explainer
+    path: explainer.md
+    title: Explainer
+
+acceptance:
+  worklines:
+    sources:
+      script:
+        minLinks: 5
+    explainer:
+      script:
+        - minWords: 300
+          minHeadings: 2
+        - run: checks/cites-sources.mjs
+      rubric:
+        - Opens with a one-paragraph answer a newcomer can follow.
+        - Every factual claim cites a source from sources.md.
+  project:
+    requireAllDeliverables: true
+    manual:
+      - Skim the explainer once before sharing it.
+
+coordinator:
+  notes: Lead the final report with the explainer's one-paragraph answer.

@@ -1,9 +1,10 @@
 import type { ReactNode } from 'react'
 import { Inbox, LayoutTemplate, Plus, Search, Settings } from 'lucide-react'
-import { useLocation } from 'wouter'
+import { matchRoute, useLocation, useRouter } from 'wouter'
 import { Logo } from '@/components/common'
 import { useI18n } from '@/i18n/I18nProvider'
 import { cn } from '@/lib/utils'
+import { pageRoutes } from './routes'
 import { useShell } from './shell'
 
 function Row({
@@ -43,6 +44,9 @@ export function Sidebar() {
   const { t } = useI18n()
   const [location, navigate] = useLocation()
   const { projects, openSettings, requestNewProject } = useShell()
+  const { parser } = useRouter()
+  // A row whose screen is not built yet stays disabled instead of bouncing back to the inbox.
+  const opens = (path: string) => pageRoutes.some((route) => matchRoute(parser, route.path, path)[0])
 
   return (
     <aside className="flex w-[220px] shrink-0 flex-col border-r bg-sidebar">
@@ -64,12 +68,12 @@ export function Sidebar() {
           }}
         />
         <Row icon={<Inbox className="size-4" />} label={t('nav.inbox')} active={location === '/'} onClick={() => navigate('/')} />
-        {/* Search has no screen yet. */}
-        <Row icon={<Search className="size-4" />} label={t('nav.search')} disabled />
+        <Row icon={<Search className="size-4" />} label={t('nav.search')} disabled={!opens('/search')} onClick={() => navigate('/search')} />
         <Row
           icon={<LayoutTemplate className="size-4" />}
           label={t('nav.templates')}
           active={location === '/templates' || location.startsWith('/templates/')}
+          disabled={!opens('/templates')}
           onClick={() => navigate('/templates')}
         />
       </nav>
@@ -85,6 +89,7 @@ export function Sidebar() {
                 key={project.id}
                 label={project.name}
                 active={location === path || location.startsWith(`${path}/`)}
+                disabled={!opens(path)}
                 onClick={() => navigate(path)}
               />
             )

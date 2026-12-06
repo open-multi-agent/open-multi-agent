@@ -83,9 +83,9 @@ Two prompt-override modes, and they do not compose. `systemPrompt` **replaces** 
 
 Three things are not configurable per coordinator. `egressPolicy` is inherited from the effective orchestrator policy. `outputSchema` is owned by the framework for the decomposition pass. And the fields absent from `CoordinatorConfig` (`maxTokenBudget`, `contextStrategy`, `thinking`, `customTools`, `credentials`, `beforeRun`, `afterRun`) are not forwarded at all; the run-level budget still applies to coordinator usage through the orchestrator's own accounting.
 
-The same base config is reused for synthesis, with one difference: `modelRouting` is matched again with `phase: 'synthesis'` instead of `phase: 'coordinator'`, so the two passes can run on different models. See [model routing](model-routing.md#match-dimensions).
+The same base config is reused for synthesis, with two differences. Its system prompt leaves out the output-format and dependency-guidance sections, so the model does not open the final answer by restating the JSON task array; the preamble or `systemPrompt` override, `instructions`, the roster, and the synthesis guidance stay. And `modelRouting` is matched again with `phase: 'synthesis'` instead of `phase: 'coordinator'`, so the two passes can run on different models. See [model routing](model-routing.md#match-dimensions).
 
-Coordinator usage lands in `TeamRunResult.agentResults` under two keys: `coordinator:decompose` and `coordinator`. Neither counts toward the run's completed-task count.
+Coordinator usage lands in `TeamRunResult.agentResults` under two keys: `coordinator:decompose` holds the decomposition call and `coordinator` holds only the synthesized answer. When synthesis does not run (`planOnly`, a rejected plan, or an exhausted budget), the decomposition call is reported under `coordinator` instead. Neither key counts toward the run's completed-task count.
 
 ## `revealCoordinator`: what workers know about the plan
 

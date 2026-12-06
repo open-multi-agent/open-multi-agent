@@ -39,22 +39,37 @@ export type LineStatus = 'proposed' | 'queued' | 'running' | 'checking' | 'waiti
 export function StatusIcon({ status, progress, failed, className }: { status: LineStatus; progress?: number; failed?: boolean; className?: string }) {
   const { t } = useI18n()
   const box = cn('inline-flex size-4 shrink-0 items-center justify-center', className)
-  if (failed) return <FailedIcon className={className} />
+  if (failed) {
+    return (
+      <span role="img" aria-label={t('status.failed')} className={box}>
+        <FailedIcon />
+      </span>
+    )
+  }
   switch (status) {
     case 'running':
     case 'checking':
-      return <ProgressRing progress={progress} className={className} />
+      return (
+        <span role="img" aria-label={t('status.running')} className={box}>
+          <ProgressRing progress={progress} />
+        </span>
+      )
     case 'waiting':
       return (
-        <span className={box} aria-label={t('status.waiting')}>
+        <span role="img" aria-label={t('status.waiting')} className={box}>
           <span className="size-2 rounded-full bg-warn" />
         </span>
       )
     case 'done':
-      return <CircleCheck className={cn('size-4 shrink-0 text-brand', className)} />
-    default:
       return (
-        <span className={box}>
+        <span role="img" aria-label={t('status.done')} className={box}>
+          <CircleCheck className="size-4 shrink-0 text-brand" />
+        </span>
+      )
+    default:
+      // The quiet states are named by the text beside the icon.
+      return (
+        <span className={box} aria-hidden>
           <span className="size-3 rounded-full border-[1.5px] border-subtle" />
         </span>
       )

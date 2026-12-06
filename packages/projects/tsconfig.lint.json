@@ -5,6 +5,6 @@
     "noEmit": true,
     "paths": { "@/*": ["./web/src/*"] }
   },
-  "include": ["src/**/*", "tests/**/*"],
+  "include": ["src/**/*", "tests/**/*", "scripts/**/*.ts"],
   "exclude": ["node_modules", "dist", "web"]
 }

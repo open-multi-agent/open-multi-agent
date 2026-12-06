@@ -374,20 +374,39 @@ export function buildCoordinatorRosterManifest(
   })
 }
 
+/**
+ * Which coordinator pass a system prompt is for. The synthesis pass leaves out
+ * the decomposition output format: with it, models tend to open the final
+ * answer by restating the JSON task array.
+ */
+export type CoordinatorPromptPhase = 'decomposition' | 'synthesis'
+
+/** Roster, output format (decomposition only), and synthesis guidance. */
+function coordinatorPromptSections(
+  agents: AgentConfig[],
+  hasVerifyJudges: boolean | undefined,
+  rosterContext: CoordinatorRosterContext,
+  phase: CoordinatorPromptPhase,
+): string[] {
+  return [
+    buildCoordinatorRosterSection(agents, rosterContext),
+    '',
+    ...(phase === 'decomposition' ? [buildCoordinatorOutputFormatSection(hasVerifyJudges), ''] : []),
+    buildCoordinatorSynthesisSection(),
+  ]
+}
+
 export function buildCoordinatorSystemPrompt(
   agents: AgentConfig[],
   hasVerifyJudges?: boolean,
   rosterContext: CoordinatorRosterContext = {},
+  phase: CoordinatorPromptPhase = 'decomposition',
 ): string {
   return [
     'You are a task coordinator responsible for decomposing high-level goals',
     'into concrete, actionable tasks and assigning them to the right team members.',
     '',
-    buildCoordinatorRosterSection(agents, rosterContext),
-    '',
-    buildCoordinatorOutputFormatSection(hasVerifyJudges),
-    '',
-    buildCoordinatorSynthesisSection(),
+    ...coordinatorPromptSections(agents, hasVerifyJudges, rosterContext, phase),
   ].join('\n')
 }
 
@@ -397,20 +416,17 @@ export function buildCoordinatorPrompt(
   config?: CoordinatorConfig,
   hasVerifyJudges?: boolean,
   rosterContext: CoordinatorRosterContext = {},
+  phase: CoordinatorPromptPhase = 'decomposition',
 ): string {
   if (config?.systemPrompt) {
     return [
       config.systemPrompt,
       '',
-      buildCoordinatorRosterSection(agents, rosterContext),
-      '',
-      buildCoordinatorOutputFormatSection(hasVerifyJudges),
-      '',
-      buildCoordinatorSynthesisSection(),
+      ...coordinatorPromptSections(agents, hasVerifyJudges, rosterContext, phase),
     ].join('\n')
   }
 
-  const base = buildCoordinatorSystemPrompt(agents, hasVerifyJudges, rosterContext)
+  const base = buildCoordinatorSystemPrompt(agents, hasVerifyJudges, rosterContext, phase)
   if (!config?.instructions) {
     return base
   }
@@ -518,10 +534,7 @@ export function buildCoordinatorBaseConfig(
       agentConfigs,
       coordinatorOverrides,
       hasVerifyJudges,
-      {
-        defaultModel: config.defaultModel,
-        defaultToolPreset: config.defaultToolPreset,
-      },
+      coordinatorRosterContext(config),
     ),
     maxTurns: coordinatorOverrides?.maxTurns ?? 3,
     maxTokens: coordinatorOverrides?.maxTokens,
@@ -548,6 +561,32 @@ export function buildCoordinatorBaseConfig(
   }
 }
 
+function coordinatorRosterContext(config: OrchestratorConfig): CoordinatorRosterContext {
+  return {
+    defaultModel: config.defaultModel,
+    defaultToolPreset: config.defaultToolPreset,
+  }
+}
+
+/**
+ * System prompt for the synthesis pass: the same preamble, overrides, roster,
+ * and synthesis guidance as {@link buildCoordinatorBaseConfig}, without the
+ * decomposition output format.
+ */
+export function buildCoordinatorSynthesisSystemPrompt(
+  config: OrchestratorConfig,
+  coordinatorOverrides: CoordinatorConfig | undefined,
+  agentConfigs: AgentConfig[],
+): string {
+  return buildCoordinatorPrompt(
+    agentConfigs,
+    coordinatorOverrides,
+    false,
+    coordinatorRosterContext(config),
+    'synthesis',
+  )
+}
+
 /**
  * Run the coordinator synthesis pass over completed task results. Returns the
  * synthesis result plus updated cumulative usage, or `null` when synthesis is
@@ -564,6 +603,8 @@ export async function runCoordinatorSynthesis(
   coordinatorBaseConfig: AgentConfig,
   opts: {
     readonly identity: RunIdentity
+    /** From {@link buildCoordinatorSynthesisSystemPrompt}; replaces the base config's decomposition prompt. */
+    readonly systemPrompt: string
     readonly modelRouting?: ModelRoutingPolicy
     readonly runId?: string
     readonly abortSignal?: AbortSignal
@@ -594,7 +635,7 @@ export async function runCoordinatorSynthesis(
 
   const synthesisPrompt = await buildSynthesisPrompt(goal, queue.list(), team)
   const synthesisConfig = withModelRoute(
-    coordinatorBaseConfig,
+    { ...coordinatorBaseConfig, systemPrompt: opts.systemPrompt },
     routeMatches(opts.modelRouting, { phase: 'synthesis', agent: 'coordinator' }),
   )
   const synthesisAgent = buildAgent(synthesisConfig)

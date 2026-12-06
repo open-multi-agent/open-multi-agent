@@ -19,4 +19,8 @@ Anything that distributes OMA Projects (an installer, an archive) ships this fol
 
 | File | Upstream path | Upstream commit | What changed |
 |---|---|---|---|
-| (none yet) | | | |
+| `toolchain.ts` | `packages/platform/src/toolchain.ts` | `de4359c6ee6b4f36f9585b7d6c146e26ccb7f2bf` | Platform and file system are injectable, so Windows paths are tested on any OS |
+| `command.ts` | `packages/platform/src/command.ts` | `de4359c6ee6b4f36f9585b7d6c146e26ccb7f2bf` | Kept `createCommandInvocation` and its quoting only; injectable platform |
+| `detection.ts` | `apps/daemon/src/runtimes/detection.ts` | `de4359c6ee6b4f36f9585b7d6c146e26ccb7f2bf` | Kept `classifyVersionProbeFailure` and its launcher patterns; takes a plain probe result |
+| `auth.ts` | `apps/daemon/src/runtimes/auth.ts` | `de4359c6ee6b4f36f9585b7d6c146e26ccb7f2bf` | Kept the API-key check and the Claude Code status parser; added DeepSeek Harness's key |
+| `connection-test.ts` | `apps/daemon/src/connectionTest.ts` | `de4359c6ee6b4f36f9585b7d6c146e26ccb7f2bf` | Kept the smoke prompt, reply check, sample truncation, secret redaction, and Claude result parsing |

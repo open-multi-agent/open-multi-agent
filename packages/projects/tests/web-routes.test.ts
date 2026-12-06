@@ -21,7 +21,23 @@ describe('collectRoutes', () => {
       '../pages/a/routes.ts': { routes: [{ path: '/same', component: Screen }] },
       '../pages/b/routes.ts': { routes: [{ path: '/same', component: Screen }] },
     }
-    expect(() => collectRoutes(modules)).toThrow('../pages/b/routes.ts: route path "/same" is already used by ../pages/a/routes.ts.')
+    expect(() => collectRoutes(modules)).toThrow('../pages/b/routes.ts: route path "/same" is already used by ../pages/a/routes.ts as "/same".')
+  })
+
+  it('treats paths that differ only in parameter names as the same path', () => {
+    const modules: Record<string, RouteModule> = {
+      '../pages/a/routes.ts': { routes: [{ path: '/projects/:id', component: Screen }] },
+      '../pages/b/routes.ts': { routes: [{ path: '/projects/:projectId', component: Screen }] },
+    }
+    expect(() => collectRoutes(modules)).toThrow('already used by ../pages/a/routes.ts as "/projects/:id"')
+  })
+
+  it('puts fixed paths before paths with parameters, so /projects/new is not read as a project id', () => {
+    const modules: Record<string, RouteModule> = {
+      '../pages/a/routes.ts': { routes: [{ path: '/projects/:id', component: Screen }, { path: '/projects/:id/lines/:line', component: Screen }] },
+      '../pages/b/routes.ts': { routes: [{ path: '/projects/new', component: Screen }] },
+    }
+    expect(collectRoutes(modules).map((route) => route.path)).toEqual(['/projects/new', '/projects/:id', '/projects/:id/lines/:line'])
   })
 
   it('rejects a path that does not start with a slash', () => {
