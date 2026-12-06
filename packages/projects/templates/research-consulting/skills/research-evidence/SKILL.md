@@ -43,7 +43,7 @@ Put the row id in square brackets right after the figure, and write the figure e
 > 住宅热泵销量 2025 年达到 260 万台 [M1]。
 
 - The number right before the id must equal `value`. If the table says `2.64`, write `2.64`, not `2.6`; if you want to write `2.6`, put `2.6` in the table.
-- Write numbers the way a report reads, not the way a spreadsheet stores them. Choose the unit so the value is short: `2.6` with unit `million units`, `1.5` with unit `EUR million`, `2000` with unit `万元`, never `20000000` with unit `CNY`. Round in the table to the precision you would write (`6.7`, not `6666666.67`). Thousands separators in the text are fine (`12,000 EUR` matches a value of `12000`). A cited figure with six or more digits in a row fails the check.
+- Write numbers the way a report reads, not the way a spreadsheet stores them. Choose the unit so the value is short: `2.6` with unit `million units`, `1.5` with unit `EUR million`, `2000` with unit `万元`, never `20000000` with unit `CNY`. Round in the table to the precision you would write (`6.7`, not `6666666.67`). Thousands separators in the text are fine (`12,000 EUR` matches a value of `12000`). A cited figure with six or more digits in a row fails the check. Write numbers with a decimal point and comma thousands separators (`2.6`, `12,000`) in every language.
 - Several rows can back one figure: `2.6 million units [M1][M4]`; each must hold that value.
 - Ids are only for figures. For a qualitative claim, link the source in the text instead: `([European Commission](https://...))`.
 - A figure the decision-maker gave you (budget, revenue, payback target) is a row too, with kind `internal` and `source` naming where it came from, such as "Project inputs".

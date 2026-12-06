@@ -36,9 +36,35 @@ export function countWords(text) {
   return latin + Math.ceil(cjk / 2)
 }
 
-/** Distinct http(s) links in a text. */
+/** Trim what a link picked up from the prose around it: end punctuation and unbalanced closing brackets. */
+function trimLink(url) {
+  let out = url.replace(/[.,;:!?*_]+$/, '')
+  while (/[)\]]$/.test(out)) {
+    const close = out.at(-1)
+    const open = close === ')' ? '(' : '['
+    if (out.split(open).length >= out.split(close).length) break
+    out = out.slice(0, -1).replace(/[.,;:!?*_]+$/, '')
+  }
+  return out
+}
+
+/** Distinct http(s) links in Markdown or plain text. */
 export function linksIn(text) {
-  return [...new Set((text.match(/https?:\/\/[^\s)\]>"'|]+/g) ?? []).map((url) => url.replace(/[.,;:]+$/, '')))]
+  const found = text.match(/https?:\/\/[^\s<>"'`|，。；：、！？（）「」『』【】]+/g) ?? []
+  return [...new Set(found.map(trimLink))]
+}
+
+/** Distinct http(s) links in a data table's `url` column. */
+export function linksInTable(text) {
+  const rows = parseCsv(text)
+  const at = (rows[0] ?? []).map((h) => h.trim()).indexOf('url')
+  if (at === -1) return []
+  return [...new Set(rows.slice(1).map((r) => (r[at] ?? '').trim()).filter((u) => /^https?:\/\/\S+$/.test(u)))]
+}
+
+/** Links in a project file: the `url` column of a CSV data table, any link in other text. */
+export function linksInFile(name, text) {
+  return name.endsWith('.csv') ? linksInTable(text) : linksIn(text)
 }
 
 /** Parse CSV text (RFC 4180: quoted fields, doubled quotes, CRLF or LF). Returns rows of strings. */
@@ -57,7 +83,10 @@ export function parseCsv(text) {
           i++
         } else quoted = false
       } else field += ch
-    } else if (ch === '"' && field === '') quoted = true
+    } else if (ch === '"' && field.trim() === '') {
+      quoted = true
+      field = ''
+    }
     else if (ch === ',') {
       row.push(field)
       field = ''
@@ -75,6 +104,10 @@ export function parseCsv(text) {
   }
   return rows.filter((r) => !(r.length === 1 && r[0].trim() === ''))
 }
+
+const ROW_LETTERS = Object.values(PREFIXES).join('')
+/** Row ids in a formula; other letter-number tokens such as Q3 or H1 are not ids. */
+const formulaRefs = (note) => note.match(new RegExp(`\\b[${ROW_LETTERS}][1-9]\\d{0,2}\\b`, 'g')) ?? []
 
 /**
  * Read a data table. Returns `{ rows, problems }`; each row is an object keyed
@@ -109,7 +142,7 @@ export function readTable(text, { file = 'data table', prefixes } = {}) {
     if (!KINDS.includes(row.kind)) problems.push(`${where}: kind "${row.kind}" must be one of ${KINDS.join(', ')}`)
     if (!row.source) problems.push(`${where}: source is empty`)
     if (row.kind === 'derived') {
-      const refs = row.note.match(/\b[A-Z][1-9]\d{0,2}\b/g) ?? []
+      const refs = formulaRefs(row.note)
       if (refs.length === 0) problems.push(`${where}: a derived row needs its formula over other row ids in note, such as "M2 / M1"`)
     } else if (row.kind !== 'internal' && !/^https?:\/\/\S+$/.test(row.url)) {
       problems.push(`${where}: url must be the http(s) address of the page that shows the figure`)
@@ -117,7 +150,7 @@ export function readTable(text, { file = 'data table', prefixes } = {}) {
     rows.push(row)
   })
   for (const row of rows.filter((r) => r.kind === 'derived')) {
-    for (const ref of row.note.match(/\b[A-Z][1-9]\d{0,2}\b/g) ?? []) {
+    for (const ref of formulaRefs(row.note)) {
       if (!seen.has(ref)) problems.push(`${file} row ${row.id}: formula refers to ${ref}, which is not in the table`)
     }
   }
@@ -133,9 +166,10 @@ const sameNumber = (a, b) => Math.abs(Math.abs(a) - Math.abs(b)) <= 1e-9 * Math.
  * may follow one figure: "[M1][M4]".
  *
  * Returns `{ ids, problems }`: every id cited, and a problem for each id not in
- * `rowsById` and for each citation whose clause has no number equal to the
- * row's value. The clause is the text back to the previous sentence end,
- * table cell border, or citation. A cited figure of six or more digits in a
+ * `rowsById` and for each citation whose figure, the last number in its clause
+ * (years after it skipped), is not the row's value. Signs are ignored, so
+ * "fell 3.2%" matches -3.2. The clause is the text back to the previous
+ * sentence end, table cell border, or citation. A cited figure of six or more digits in a
  * row, such as 20000000, is a problem too: readers need a unit or separators.
  */
 export function checkCitations(markdown, rowsById, { file = 'file' } = {}) {
@@ -150,7 +184,9 @@ export function checkCitations(markdown, rowsById, { file = 'file' } = {}) {
     while (j + 1 < matches.length && /^[\s,;，、]*$/.test(markdown.slice(end(matches[j]), matches[j + 1].index))) j++
     const groupStart = matches[i].index
     let clause = markdown.slice(Math.max(lastGroupEnd, groupStart - 200), groupStart)
-    const boundary = Math.max(...[/[.!?](?=\s)/g, /[。！？；;|\n]/g].map((re) => {
+    // A sentence ends at ". " before a capital, a CJK character, or a digit
+    // (so "p.a." and "U.S." do not end it), or at a CJK stop, a table border, or a line end.
+    const boundary = Math.max(...[/[.!?](?=\s+[\p{Lu}\p{Script=Han}\d])/gu, /[。！？；;|\n]/g].map((re) => {
       let last = -1
       for (const m of clause.matchAll(re)) last = m.index + m[0].length
       return last
@@ -158,6 +194,14 @@ export function checkCitations(markdown, rowsById, { file = 'file' } = {}) {
     if (boundary > 0) clause = clause.slice(boundary)
     const written = clause.match(/\d[\d,]*(\.\d+)?/g) ?? []
     const numbers = written.map(numberValue)
+    // The figure is the last number before the id; a year after it ("2.6 million in 2025 [M1]") is skipped.
+    const figureFor = (value) => {
+      for (let k = numbers.length - 1; k >= 0; k--) {
+        if (sameNumber(numbers[k], value)) return k
+        if (!/^(19|20)\d\d$/.test(written[k])) return -1
+      }
+      return -1
+    }
     for (const match of matches.slice(i, j + 1)) {
       const id = match[1]
       ids.push(id)
@@ -166,10 +210,10 @@ export function checkCitations(markdown, rowsById, { file = 'file' } = {}) {
         problems.push(`${file}: [${id}] is not a row of the data table`)
         continue
       }
-      const at = numbers.findIndex((n) => sameNumber(n, Number(row.value)))
+      const at = figureFor(Number(row.value))
       if (at === -1) {
         const context = clause.trim().slice(-80)
-        problems.push(`${file}: [${id}] follows "${context}", which does not contain the row's value ${row.value} (${row.unit}); write the figure exactly as in the table, right before its id`)
+        problems.push(`${file}: [${id}] follows "${context}", whose last figure is not the row's value ${row.value} (${row.unit}); write the figure exactly as in the table, right before its id`)
       } else if (/\d{6}/.test(written[at])) {
         problems.push(`${file}: [${id}] quotes ${written[at]}; write a figure this long with a larger unit (such as million or 万) or with thousands separators`)
       }
@@ -192,7 +236,8 @@ export function domainOf(url) {
 /**
  * Open each link once. A link is dead when its host does not exist or the page
  * answers 404 or 410; timeouts, other errors, and pages that refuse robots
- * count as unknown, not dead. Returns `{ dead, unknown, ok }`.
+ * count as unknown, not dead. When no link answers at all and every host
+ * lookup fails, the machine is taken to be offline and nothing counts as dead. Returns `{ dead, unknown, ok }`.
  */
 export async function checkLinks(urls, { timeoutMs = 20_000, concurrency = 6 } = {}) {
   const dead = []
@@ -220,5 +265,9 @@ export async function checkLinks(urls, { timeoutMs = 20_000, concurrency = 6 } =
     while (queue.length > 0) await one(queue.shift())
   })
   await Promise.all(workers)
+  // No page answered and no host resolved: the machine is offline, not every link dead.
+  if (ok === 0 && dead.length > 0 && dead.every((d) => d.reason === 'host not found')) {
+    return { dead: [], unknown: [...unknown, ...dead.map((d) => ({ ...d, reason: 'offline?' }))], ok }
+  }
   return { dead, unknown, ok }
 }

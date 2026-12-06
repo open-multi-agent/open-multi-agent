@@ -8,7 +8,7 @@
 // Prints each problem; exits 1 when there is any.
 import { readdirSync, readFileSync } from 'node:fs'
 import { basename } from 'node:path'
-import { checkLinks, linksIn } from './evidence.mjs'
+import { checkLinks, linksInFile } from './evidence.mjs'
 import { checkReport, checkResearchLine, RESEARCH_LINES } from './rules.mjs'
 
 const args = process.argv.slice(2)
@@ -20,7 +20,7 @@ if (line !== 'report' && !RESEARCH_LINES[line]) {
 const problems = line === 'report' ? checkReport('.') : checkResearchLine('.', line)
 if (args.includes('--links')) {
   const files = readdirSync('.').filter((f) => /\.(md|csv)$/.test(f))
-  const { dead } = await checkLinks(files.flatMap((f) => linksIn(readFileSync(f, 'utf8'))))
+  const { dead } = await checkLinks(files.flatMap((f) => linksInFile(f, readFileSync(f, 'utf8'))))
   for (const { url, reason } of dead) problems.push(`dead link (${reason}): ${url}`)
 }
 if (problems.length > 0) {

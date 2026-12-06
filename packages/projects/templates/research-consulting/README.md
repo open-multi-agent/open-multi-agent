@@ -20,11 +20,11 @@ Deliverables are written in the language of your goal. See [`examples/en/`](exam
 
 ## How it runs
 
-Three worklines research in parallel: **market** size and growth, **competitors**, and **regulation and policy**. When all three are accepted, **report** merges their data tables and writes the recommendation. Each workline is capped at 15 minutes and 1,500 words per file (2,500 for the report). A full run on Codex took RUNTIME_PLACEHOLDER.
+Three worklines research in parallel: **market** size and growth, **competitors**, and **regulation and policy**. When all three are done, **report** merges their data tables and writes the recommendation. Each workline is asked to finish within 15 minutes and keep each file under 1,500 words (2,500 for the report). A full run on Codex took RUNTIME_PLACEHOLDER.
 
 ## How it is accepted
 
-Every workline is checked as soon as it finishes, and redone once with the reasons if it fails:
+The rules below apply to each workline when it finishes; a workline that fails them is redone once with the reasons.
 
 - **Scripts** (`checks/`): each data table has the required columns, plain numeric values, a period, and a source link for every row; every `[id]` in the text exists in the table and the number written before it equals the table's value; each line draws on enough independent websites; no link is dead (host not found, 404, 410); the report's table copies upstream rows unchanged and marks its own calculations as derived with a formula; word limits hold.
 - **Reviewer checklist** (`rubric` in `template.yaml`): for example, the market is defined before it is sized, every incentive names its programme and status, and the recommendation follows from the cited figures.

@@ -112,10 +112,15 @@ function runScript(script: string, cwd: string): Promise<CheckResult> {
     let out = ''
     child.stdout.on('data', (d: Buffer) => (out += d.toString()))
     child.stderr.on('data', (d: Buffer) => (out += d.toString()))
-    const timer = setTimeout(() => child.kill('SIGKILL'), 180_000)
+    let timedOut = false
+    const timer = setTimeout(() => {
+      timedOut = true
+      child.kill('SIGKILL')
+    }, 180_000)
     child.on('close', (code) => {
       clearTimeout(timer)
-      done({ check: script, pass: code === 0, ...(code === 0 ? {} : { reason: out.trim() || `exit code ${code}` }) })
+      const reason = timedOut ? 'the check did not finish within 180 s' : out.trim() || `exit code ${code}`
+      done({ check: script, pass: code === 0 && !timedOut, ...(code === 0 && !timedOut ? {} : { reason }) })
     })
   })
 }
@@ -153,7 +158,12 @@ async function accept(workline: TemplateWorkline, brief: string): Promise<{ pass
   for (const check of rules?.script ?? []) results.push(check.run ? await runScript(check.run, cwd) : fileRules(check, workline, cwd))
   if (results.every((r) => r.pass) && rules && rules.rubric.length > 0) {
     try {
-      const verdict = await coordinator.review({ deliverable: join(cwd, workline.outputs[0]!), checklist: rules.rubric, brief })
+      const files = workline.outputs.map((file) => join(cwd, file))
+      const verdict = await coordinator.review({
+        deliverable: files[0]!,
+        checklist: rules.rubric,
+        brief: `${brief}\n\nThis workline's files, all in the same folder; open each one the checklist mentions:\n${files.map((f) => `- ${f}`).join('\n')}`,
+      })
       for (const item of verdict.results) results.push({ check: `rubric: ${item.criterion}`, pass: item.pass, reason: item.why })
     } catch (error) {
       results.push({ check: 'rubric', pass: false, reason: `review failed: ${(error as Error).message}` })
@@ -216,11 +226,15 @@ async function redo(workline: TemplateWorkline, prompt: string, eventsFile: stri
     onEvent: (event) => appendFileSync(eventsFile, `${JSON.stringify({ attempt: n, ...event })}\n`),
   })
   const timer = setTimeout(() => void run.stop(), limit)
-  for await (const _ of run.events) {
-    // drained; onEvent already wrote each one
+  let result
+  try {
+    for await (const _ of run.events) {
+      // drained; onEvent already wrote each one
+    }
+    result = await run.done
+  } finally {
+    clearTimeout(timer)
   }
-  const result = await run.done
-  clearTimeout(timer)
   return { n, startedAt, endedAt: Date.now(), ok: result.ok, ...(result.ok ? {} : { error: result.error ?? result.reason }) }
 }
 

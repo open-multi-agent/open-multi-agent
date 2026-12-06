@@ -177,4 +177,4 @@ OMA Projects is released under the [MIT License](LICENSE).
 
 By contributing to the OMA Projects workbench code, meaning anything in this package outside project templates and outside `src/third_party/`, you agree that Shenzhen YuanASI Technology Co., Ltd., which maintains OMA, may in the future distribute the workbench, including your contribution, under license terms other than MIT. Versions already released under MIT stay available under MIT.
 
-This does not cover project templates, wherever they live in this repository: contributions to a template stay under MIT only. Code under `src/third_party/` keeps its upstream license.
+This does not cover project templates, wherever they live in this repository: contributions to a template stay under MIT only. A skill a template copies unchanged from elsewhere keeps its own license, with the license file in the skill's folder. Code under `src/third_party/` keeps its upstream license.

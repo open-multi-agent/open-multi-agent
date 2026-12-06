@@ -160,7 +160,7 @@ describe('evidence rules', () => {
       'M1,Sales,"2,640",,EU,,EHPA,https://ehpa.org,guess,',
       'M1,Share,12.5,%,EU,2025,Calc,,derived,',
       'C2,Price,10,EUR,EU,2025,Site,www.example.org/p,reported,',
-      'M3,Value,5,EUR billion,EU,2025,Calc,,derived,M1 * M9',
+      'M3,Value,5,EUR billion,EU,2025,Calc,,derived,M1 * M9 for Q3',
       'M4,Plan,3,units,EU,2025,client-plan.xlsx,,internal,',
     ].join('\n')
     const { rows, problems } = evidence.readTable(csv, { file: 't.csv', prefixes: ['M'] })
@@ -201,7 +201,7 @@ describe('evidence rules', () => {
 
     const bad = evidence.checkCitations('Sales reached 2.6 million units [M1]. Growth was strong [M3]. New [M9] row.', rows, { file: 'm.md' })
     expect(bad.problems).toHaveLength(3)
-    expect(bad.problems[0]).toContain("[M1] follows \"Sales reached 2.6 million units\", which does not contain the row's value 2.64")
+    expect(bad.problems[0]).toContain("[M1] follows \"Sales reached 2.6 million units\", whose last figure is not the row's value 2.64")
     expect(bad.problems[1]).toContain('[M3] follows "Growth was strong"')
     expect(bad.problems[2]).toBe('m.md: [M9] is not a row of the data table')
   })
@@ -212,6 +212,15 @@ describe('evidence rules', () => {
     expect(evidence.checkCitations('Budget 20000000 CNY [D1].', rows, { file: 'r.md' }).problems).toEqual([
       'r.md: [D1] quotes 20000000; write a figure this long with a larger unit (such as million or 万) or with thousands separators',
     ])
+  })
+
+  it('takes the last number before the id as the figure, skipping a year after it', () => {
+    const rows = new Map([['M1', { value: '2.6', unit: 'million units' }], ['M2', { value: '3', unit: '%' }], ['M3', { value: '7', unit: '%' }]] as [string, Record<string, string>][])
+    const problems = (text: string): number => evidence.checkCitations(text, rows).problems.length
+    expect(problems('Sales grew 3% to 2.6 million units [M2].')).toBe(1)
+    expect(problems('Sales reached 2.6 million units in 2025 [M1].')).toBe(0)
+    expect(problems('销量 2.6 百万台（2025 年）[M1]。')).toBe(0)
+    expect(problems('It grows 7% p.a. [M3] and 7 percent in the U.S. [M3]')).toBe(0)
   })
 
   it('does not let one citation borrow the number of the citation before it', () => {
@@ -239,8 +248,27 @@ describe('evidence rules', () => {
       expect(result.unknown).toEqual([{ url: `${base}/blocked`, reason: 'HTTP 403' }])
     })
 
-    it('finds links in Markdown and CSV text without trailing punctuation', () => {
+    it('finds links in Markdown without the punctuation around them', () => {
       expect(evidence.linksIn('See https://a.org/x. And (https://b.org/y), | https://a.org/x |')).toEqual(['https://a.org/x', 'https://b.org/y'])
+      expect(evidence.linksIn('来源：https://www.gov.cn/a.html，另见https://b.cn/x。 **https://c.org/d** [w](https://e.org/Heat_pump_(device))')).toEqual([
+        'https://www.gov.cn/a.html',
+        'https://b.cn/x',
+        'https://c.org/d',
+        'https://e.org/Heat_pump_(device)',
+      ])
+    })
+
+    it('reads only the url column of a data table', () => {
+      const csv = `${HEADER}\nM1,Sales,1,u,EU,2025,EHPA,https://ehpa.org/report,reported,a note without spaces\nD1,Ratio,1,x,EU,2025,Calc,,derived,M1 / M1\n`
+      expect(evidence.linksIn(csv)).not.toEqual(['https://ehpa.org/report'])
+      expect((evidence as EvidenceModule & { linksInFile(name: string, text: string): string[] }).linksInFile('m-data.csv', csv)).toEqual(['https://ehpa.org/report'])
+    })
+
+    it('treats every host failing to resolve as offline, not as dead links', async () => {
+      const result = await evidence.checkLinks(['http://no-such-host-for-oma-tests.invalid/a', 'http://no-such-host-for-oma-tests.invalid/b'], { timeoutMs: 5000 })
+      expect(result.dead).toEqual([])
+      expect(result.ok).toBe(0)
+      expect(result.unknown).toHaveLength(2)
     })
   })
 })
