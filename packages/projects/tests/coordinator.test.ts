@@ -521,7 +521,9 @@ describe('Coordinator.restart', () => {
 
       coordinator.restart()
       expect((await failureOf(pending)).code).toBe('restarted')
-      await new Promise((resolve) => setTimeout(resolve, 200))
+      // restart() rejects at once and stops the CLI in the background: a process-table read, SIGTERM,
+      // then SIGKILL after a 1 s grace period. Wait for the exit, with a bound well past that.
+      for (let i = 0; i < 100 && alive(coordinatorPid!); i++) await new Promise((resolve) => setTimeout(resolve, 50))
       expect(alive(coordinatorPid!)).toBe(false)
       expect(worklines).toEqual(before)
       for (const line of worklines) expect(alive(line.pid)).toBe(true)

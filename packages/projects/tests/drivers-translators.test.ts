@@ -82,7 +82,7 @@ describe('CodexTranslator on a signed-out run', () => {
     const retries = ofType(events, 'error').filter((e) => e.retrying)
     // The recording holds nine retries (2/5 to 5/5, then 1/5 to 5/5) over about 30 seconds.
     expect(retries).toHaveLength(9)
-    expect(retries[0]).toMatchObject({ message: 'Reconnecting... 2/5', code: 'responseStreamDisconnected' })
+    expect(retries[0]).toMatchObject({ message: 'Reconnecting... 2/5', code: 'responseStreamDisconnected', category: 'signed_out', next: 'sign_in' })
     for (const retry of retries) {
       const next = events[events.indexOf(retry) + 1]
       expect(next).toEqual({ type: 'status', status: 'connecting', detail: retry.message })
@@ -93,9 +93,47 @@ describe('CodexTranslator on a signed-out run', () => {
     const final = ofType(events, 'error').filter((e) => !e.retrying)
     expect(final).toHaveLength(1)
     expect(final[0].message).toMatch(/401 Unauthorized/)
+    expect(final[0]).toMatchObject({ category: 'signed_out', next: 'sign_in', code: 'httpConnectionFailed' })
     expect(translator.lastError).toBe(final[0].message)
     expect(translator.turn?.status).toBe('failed')
     expect(ofType(events, 'tool_start')).toHaveLength(0)
+  })
+})
+
+describe('CodexTranslator on a model the account cannot use (recorded)', () => {
+  const { events, translator } = replayCodex('codex-model-not-found.jsonl')
+
+  it('fails once, as a setting to change rather than something to retry', () => {
+    const errors = ofType(events, 'error')
+    expect(errors).toHaveLength(1)
+    expect(errors[0]).toMatchObject({ retrying: false, category: 'bad_config', next: 'change_settings', code: 'other' })
+    expect(errors[0].message).toContain('model_not_found')
+    expect(translator.turn?.status).toBe('failed')
+  })
+})
+
+describe('CodexTranslator error classes', () => {
+  const errorOf = (error: Record<string, unknown>, willRetry = false) =>
+    ofType(new CodexTranslator('/work').notification('error', { error, willRetry }), 'error')[0]
+
+  it('uses codexErrorInfo for usage limits, rate limits, overload, and server errors', () => {
+    expect(errorOf({ message: "You've hit your usage limit.", codexErrorInfo: 'usageLimitExceeded' })).toMatchObject({ category: 'quota_exhausted', next: 'switch_agent' })
+    expect(errorOf({ message: 'rate limit exceeded', codexErrorInfo: 'rateLimitExceeded' }, true)).toMatchObject({ category: 'rate_limited', next: 'auto_retry', retrying: true })
+    expect(errorOf({ message: 'Selected model is at capacity. Please try a different model.', codexErrorInfo: 'serverOverloaded' })).toMatchObject({ category: 'rate_limited' })
+    expect(errorOf({ message: 'internal server error', codexErrorInfo: 'internalServerError' })).toMatchObject({ category: 'upstream', next: 'retry' })
+  })
+
+  it('reads the HTTP status out of a disconnect, and the details text', () => {
+    expect(errorOf({ message: 'Reconnecting... 1/5', codexErrorInfo: { responseStreamDisconnected: { httpStatusCode: 502 } } }, true)).toMatchObject({ category: 'upstream' })
+    expect(errorOf({ message: 'Reconnecting... 1/5', codexErrorInfo: { responseStreamDisconnected: { httpStatusCode: null } }, additionalDetails: 'unexpected status 401 Unauthorized' }, true)).toMatchObject({ category: 'signed_out' })
+  })
+
+  it('keeps the error info of a retry that recovered out of a later failure', () => {
+    const t = new CodexTranslator('/work')
+    t.notification('error', { error: { message: 'Reconnecting... 1/5', codexErrorInfo: { responseStreamDisconnected: { httpStatusCode: 429 } } }, willRetry: true })
+    expect(t.lastErrorInfo).toBeUndefined()
+    t.notification('turn/completed', { turn: { status: 'failed', error: { message: 'boom', codexErrorInfo: 'internalServerError' } } })
+    expect(t.lastErrorInfo).toBe('internalServerError')
   })
 })
 
@@ -237,16 +275,37 @@ describe('ClaudeCodeTranslator on the stream-json format', () => {
 
   it('reports a signed-out CLI as an error from the result line', () => {
     const signedOut = replayClaude('claude-code-signed-out.jsonl')
-    expect(ofType(signedOut.events, 'error')).toEqual([{ type: 'error', message: 'Not logged in · Please run /login', retrying: false }])
+    expect(ofType(signedOut.events, 'error')).toEqual([{
+      type: 'error', message: 'Not logged in · Please run /login', retrying: false, category: 'signed_out', next: 'sign_in',
+    }])
+    // `authentication_failed` decided the category, then was cleared for any later turn.
+    expect(signedOut.translator.apiError).toBeUndefined()
     expect(signedOut.translator.result?.is_error).toBe(true)
   })
 
   it('turns an API retry into a connecting status', () => {
     const t = new ClaudeCodeTranslator('/work')
     expect(t.line({ type: 'system', subtype: 'api_retry', attempt: 1, error_status: 529, error: 'Overloaded' })).toEqual([
-      { type: 'error', message: 'Overloaded', retrying: true, code: '529' },
+      { type: 'error', message: 'Overloaded', retrying: true, category: 'rate_limited', next: 'auto_retry', code: '529' },
       { type: 'status', status: 'connecting', detail: 'Overloaded' },
     ])
+  })
+
+  it('classifies a failed result by its API error and status', () => {
+    const quota = new ClaudeCodeTranslator('/work')
+    quota.line({ type: 'assistant', message: { content: [{ type: 'text', text: "You've hit your session limit" }] }, error: 'rate_limit', parent_tool_use_id: null })
+    expect(ofType(quota.line({ type: 'result', is_error: true, result: "You've hit your session limit", api_error_status: 429 }), 'error')[0])
+      .toMatchObject({ category: 'quota_exhausted', next: 'switch_agent', code: '429' })
+    const outage = new ClaudeCodeTranslator('/work')
+    expect(ofType(outage.line({ type: 'result', is_error: true, result: 'API Error: 500 Internal server error', api_error_status: 500 }), 'error')[0])
+      .toMatchObject({ category: 'upstream', next: 'retry' })
+  })
+
+  it('does not carry one result\'s API error into a later failed result', () => {
+    const t = new ClaudeCodeTranslator('/work')
+    t.line({ type: 'assistant', message: { content: [] }, error: 'authentication_failed', parent_tool_use_id: null })
+    expect(ofType(t.line({ type: 'result', is_error: true, result: 'Not logged in' }), 'error')[0].category).toBe('signed_out')
+    expect(ofType(t.line({ type: 'result', is_error: true, result: 'Tool loop aborted' }), 'error')[0].category).toBe('unknown')
   })
 
   it('ignores text from subagents but keeps their tool calls', () => {
@@ -278,7 +337,7 @@ describe('WorklineSession status', () => {
     session.emit({ type: 'status', status: 'connecting' })
     session.emit({ type: 'session', sessionId: 's' })
     session.emit({ type: 'message', text: 'hello' })
-    session.emit({ type: 'error', message: 'Reconnecting... 1/5', retrying: true })
+    session.emit({ type: 'error', message: 'Reconnecting... 1/5', retrying: true, category: 'upstream', next: 'retry' })
     session.emit({ type: 'status', status: 'connecting', detail: 'Reconnecting... 1/5' })
     session.emit({ type: 'tool_start', id: 't1', tool: 'shell', kind: 'shell', title: 'ls' })
     await session.finish({ ok: false, reason: 'stopped', output: '' })

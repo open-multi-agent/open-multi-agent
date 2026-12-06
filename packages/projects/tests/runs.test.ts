@@ -381,12 +381,12 @@ describe('errors', () => {
   })
 
   it('treats an error without a known category as unknown and ignores errors the agent retries itself', async () => {
-    const { classifyFailure } = await import('../src/index.js')
+    const { decideOnFailure } = await import('../src/index.js')
     const ev = (e: object) => ({ seq: 0, at: 0, ...e }) as never
-    expect(classifyFailure([ev({ type: 'error', message: 'slow down', retrying: true, category: 'rate_limited' }), ev({ type: 'error', message: 'expired', retrying: false, category: 'signed_out' })], undefined, 0)).toEqual({ action: 'needs_you', code: 'signed_out', message: 'expired' })
-    expect(classifyFailure([ev({ type: 'error', message: 'odd', retrying: false, category: 'made_up' })], undefined, 0)).toEqual({ action: 'needs_you', code: 'unknown', message: 'odd' })
-    expect(classifyFailure([], 'exit 1', 0)).toEqual({ action: 'needs_you', code: 'unknown', message: 'exit 1' })
-    expect(classifyFailure([ev({ type: 'error', message: 'limit', retrying: false, category: 'rate_limited' })], undefined, 2, [1, 1])).toEqual({ action: 'needs_you', code: 'rate_limited', message: 'limit' })
+    expect(decideOnFailure([ev({ type: 'error', message: 'slow down', retrying: true, category: 'rate_limited' }), ev({ type: 'error', message: 'expired', retrying: false, category: 'signed_out' })], undefined, 0)).toEqual({ action: 'needs_you', code: 'signed_out', message: 'expired' })
+    expect(decideOnFailure([ev({ type: 'error', message: 'odd', retrying: false, category: 'made_up' })], undefined, 0)).toEqual({ action: 'needs_you', code: 'unknown', message: 'odd' })
+    expect(decideOnFailure([], 'exit 1', 0)).toEqual({ action: 'needs_you', code: 'unknown', message: 'exit 1' })
+    expect(decideOnFailure([ev({ type: 'error', message: 'limit', retrying: false, category: 'rate_limited' })], undefined, 2, [1, 1])).toEqual({ action: 'needs_you', code: 'rate_limited', message: 'limit' })
   })
 
   it('refuses agents that have no workline driver yet', async () => {

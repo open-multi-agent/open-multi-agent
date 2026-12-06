@@ -33,7 +33,8 @@ src/settings.ts              app settings file
 src/coordinator/             the coordinator and reviewer on local CLI agents
 src/drivers/                 workline drivers: run Claude Code and Codex headless, translate their output into events
 src/runs/                    run management: queueing, working folders and worktrees, workline state, inbox, project memory
-src/proc.ts, src/env.ts      starting and stopping agent processes; the environment they start with
+src/proc.ts, src/env.ts      starting and stopping agent processes (Windows `.cmd` shims, process trees); the environment they start with
+src/failure.ts               why an agent failed: failure categories and the next step for each
 src/templates/               project template format: loader, validation, plan, skill install
 src/third_party/open-design/ code ported from Open Design, under Apache-2.0
 templates/                   project templates that ship with OMA Projects
@@ -134,7 +135,7 @@ The coordinator plans worklines, answers the person, writes the final summary, a
 - **Effort.** Each call runs one level below the worklines on the CLI's own ladder (`coordinatorEffort`), set per call, never in the user's CLI configuration.
 - **Restart.** The coordinator keeps no state between calls. `Coordinator.restart()` stops the calls in flight, which reject with `restarted`; worklines are separate processes and keep running.
 - **Fallback.** With `{ "kind": "api", "provider", "model", "apiKeyEnv" }` as the `coordinator` settings, the coordinator uses OMA's built-in provider instead of a CLI. An API model cannot open local files.
-- **Errors.** Every failure is a `CoordinatorError` with a `code`: `cli_not_installed`, `cli_signed_out`, `cli_timeout`, `cli_upstream`, `cli_failed`, `api_failed`, `cancelled`, `restarted`, `plan_empty`, `plan_invalid`, `reply_invalid`, `settings_invalid`.
+- **Errors.** Every failure is a `CoordinatorError` with a `code`: `cli_not_installed`, `cli_signed_out`, `cli_rate_limited`, `cli_quota_exhausted`, `cli_upstream`, `cli_bad_config`, `cli_timeout`, `cli_failed`, `api_failed`, `cancelled`, `restarted`, `plan_empty`, `plan_invalid`, `reply_invalid`, `settings_invalid`. A failed CLI call also has `category`, the same failure category a workline `error` event carries (see "Failures" below); its code is `cli_` plus that category, or `cli_failed` for `unknown`.
 
 `npx tsx scripts/live-coordinator.ts --agent codex` (or `--agent claude`) checks every coordinator call against the real CLI in a temporary folder. It is not part of `npm test`.
 
@@ -163,14 +164,35 @@ Every driver emits the same `WorklineEvent`s (`src/drivers/events.ts`), numbered
 | `message` | A complete message from the agent |
 | `user_message` | An interjection reached the agent |
 | `usage` | Running token totals, plus cost when the agent reports it |
-| `error` | An error the agent reported; `retrying: true` means it keeps going |
+| `error` | An error the agent reported, or a failure to start or run it. `retrying: true` means the agent is retrying on its own and the run keeps going; act on `retrying: false`, which `done` with `reason: 'failed'` follows. `category` and `next` say why and what to do (see "Failures" below); `code` is the agent's own error code, for diagnostics |
+| `stalled` | No output (stdout or stderr) for `silentMs`, set by `stallAfterMs` (default 10 minutes; `0` turns it off). Sent once per silence; the run keeps going until someone stops it, and the next output sends `status: running`. A reconnect after a retrying error gets one extra window before silence counts, so an agent that never comes back still stalls |
 | `done` | Always last: `ok`, `reason` (`completed`, `failed`, `stopped`), `output`, `error`, `durationMs`, `filesChanged`, `usage` |
 
-Stopping sends the agent's own stop first, then signals the agent's process group: `codex app-server` leaves `git` children running after it exits, so both drivers also clear the group after a normal finish.
+Stopping sends the agent's own stop first, then stops its whole process tree: on POSIX, SIGTERM to the agent's process group, then SIGKILL after a grace period; on Windows, `taskkill /T /F`. `codex app-server` leaves `git` children running after it exits, so both drivers also clear what the agent left behind after a normal finish. Codex runs each shell command in a process group of its own, and on Windows a process whose parent has exited is no longer in its tree, so `src/proc.ts` notes every running agent's descendants shortly after it starts and every few seconds, and clears those too, checking creation times so a reused PID is never signalled.
+
+`src/proc.ts` tracks every process `startProcess` starts. `stopAllProcesses()` stops them all with their grace period, and `installProcessCleanup()` kills whatever is left when the host process exits; `src/cli.ts` uses both, on `SIGINT`, `SIGTERM`, and `SIGHUP`. A host that embeds `startServer` does the same. The workline runner stops its agent if the process that started it disappears.
+
+Every agent command, including the coordinator's and the agent checks', starts through `startProcess`, which resolves a bare command name through `PATH` and `PATHEXT` on Windows and runs `.cmd` and `.bat` shims (how npm installs CLIs there) through `cmd.exe` with each argument quoted so that spaces and `%VAR%` reach the agent unchanged (`commandInvocation`).
+
+### Failures
+
+`classifyFailure` in `src/failure.ts` turns what a failed agent left behind (spawn error, exit code, Codex `codexErrorInfo`, Claude Code's API error field and HTTP status, the error text) into a category with one fixed next step:
+
+| `category` | Meaning | `next` |
+|---|---|---|
+| `signed_out` | Not signed in, or the sign-in or key was rejected or expired | `sign_in` |
+| `rate_limited` | Too many requests, or the service is busy or overloaded | `auto_retry`: wait and retry without asking |
+| `quota_exhausted` | The plan's usage limit, credits, or spend cap is used up | `switch_agent`: do not retry; run the workline on another agent, or wait for the reset |
+| `upstream` | Provider outage, server error, or network failure | `retry` |
+| `not_installed` | The executable is missing or cannot start | `install` |
+| `bad_config` | The agent rejected a setting, such as a model it does not have | `change_settings` |
+| `unknown` | None of the above | `view_details` |
+
+Quota wording wins over a 429 status, because providers report an exhausted plan with the same status as a short-term rate limit. The UI text for each category and next step is under `failure.*` in `web/src/i18n/`. Add a case to `tests/fixtures/failures/messages.json`, with its source, whenever an agent's wording turns up that the classifier gets wrong.
 
 To run a workline as a task in an OMA task graph, give the agent `backend: worklineBackend({ agent, cwd, eventsFile, inboxFile? })`, with absolute paths. It is an OMA `process` backend whose command is `src/drivers/runner.ts`: the task prompt arrives on stdin, every event is appended to `eventsFile` as JSON Lines (`readWorklineEvents` parses it), and the final answer becomes the task output; a failed or stopped run fails the task, and OMA skips its dependents. `interjectWorkline(inboxFile, text)` adds a message to the running task; a `user_message` event confirms delivery. The agent runs in the runner's process group, which OMA kills when it stops the run, so stopping the OMA run stops the agent and everything it started.
 
-Unit tests replay recorded output through the translators and run the drivers against stand-ins in `tests/fixtures/drivers/` (POSIX only); their README says where each fixture comes from. `npm run live:workline -w @open-multi-agent/projects -- --agent codex` checks the drivers against the real agent and can record a new fixture with `--record`.
+Unit tests replay recorded output through the translators and run the drivers against stand-ins in `tests/fixtures/drivers/`, started through a shell script on POSIX and a `.cmd` shim on Windows (CI runs them on `windows-latest`); their README says where each fixture comes from. `npm run live:workline -w @open-multi-agent/projects -- --agent codex` checks the drivers against the real agent and can record a new fixture with `--record`.
 
 ## Runs
 
