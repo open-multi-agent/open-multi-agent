@@ -1,0 +1,4 @@
+{"type":"thread.started","thread_id":"01a24b6a-0000-7931-9328-ac5a6db7c894"}
+{"type":"turn.started"}
+{"type":"error","message":"unexpected status 401 Unauthorized: Missing bearer or basic authentication in header"}
+{"type":"turn.failed","error":{"message":"unexpected status 401 Unauthorized: Missing bearer or basic authentication in header"}}

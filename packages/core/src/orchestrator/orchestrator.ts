@@ -323,6 +323,9 @@ interface SemanticProfileRun {
   readonly reasons: readonly string[]
 }
 
+/** `agentResults` key for the coordinator's decomposition call. */
+const COORDINATOR_DECOMPOSE_KEY = 'coordinator:decompose'
+
 function normalizeApprovalDecision(
   value: ApprovalGateDecision,
   callbackName: string,
@@ -1757,7 +1760,7 @@ export class OpenMultiAgent {
         }
     const decompositionResult = await coordinatorAgent.run(decompositionPrompt, decompTraceOptions)
     const agentResults = new Map<string, AgentRunResult>()
-    agentResults.set('coordinator:decompose', decompositionResult)
+    agentResults.set(COORDINATOR_DECOMPOSE_KEY, decompositionResult)
     const { maxTokenBudget, maxCostBudget } = budgets
     const decompositionBudget = applyBudgetAccounting({
       currentUsage: routingUsage,
@@ -3691,9 +3694,14 @@ export class OpenMultiAgent {
       if (exact !== undefined) taskResults.set(task.id, exact)
     }
 
+    const hasSynthesis = agentResults.has('coordinator')
     for (const [key, result] of agentResults) {
-      // Strip the `:taskId` suffix to get the agent name
-      const agentName = key.includes(':') ? key.split(':')[0]! : key
+      // Strip the `:taskId` suffix to get the agent name. When synthesis ran,
+      // the decomposition keeps its own key so `coordinator` holds only the
+      // synthesized answer; otherwise it stays under `coordinator`.
+      const agentName = key.includes(':') && !(key === COORDINATOR_DECOMPOSE_KEY && hasSynthesis)
+        ? key.split(':')[0]!
+        : key
 
       totalUsage = addUsage(totalUsage, result.tokenUsage)
       const taskId = key.includes(':') ? key.slice(key.indexOf(':') + 1) : undefined

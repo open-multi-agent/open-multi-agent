@@ -22,6 +22,7 @@ export type { RunningServer, StartServerOptions, WebMiddleware } from './server.
 export * from './agents/index.js'
 export { defaultConfigDir, SETTINGS_FILE, SETTINGS_SCHEMA_VERSION, SettingsStore } from './settings.js'
 export type { AppSettings } from './settings.js'
+export * from './coordinator/index.js'
 export { cleanAgentEnv } from './env.js'
 export type { CleanEnvResult } from './env.js'
 export {
