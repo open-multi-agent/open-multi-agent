@@ -37,7 +37,7 @@ const exchangeRateTool = defineTool({
   }),
   execute: async ({ from, to }) => {
     try {
-      const url = `https://api.exchangerate.host/convert?from=${from}&to=${to}&amount=1`
+      const url = `https://allratestoday.com/api/compat/exchangerate-host/convert?from=${from}&to=${to}&amount=1`
       const resp = await fetch(url, { signal: AbortSignal.timeout(5000) })
 
       if (!resp.ok) throw new Error(`HTTP ${resp.status}`)
