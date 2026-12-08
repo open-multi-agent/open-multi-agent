@@ -256,6 +256,7 @@ export class ProjectRun {
   private settings: RunSettings = { maxParallel: 3, workspace: { kind: 'folder' }, materials: [] }
   private state: RunStateFile | undefined
   private readonly live = new Map<string, LiveRun>()
+  private readonly finalizations = new Set<Promise<void>>()
   private readonly retryTimers = new Map<string, NodeJS.Timeout>()
   /** Commits in progress, so a next attempt in the same worktree waits for them. */
   private readonly commits = new Map<string, Promise<unknown>>()
@@ -657,11 +658,12 @@ export class ProjectRun {
     this.closed = true
     for (const timer of this.retryTimers.values()) clearTimeout(timer)
     const lives = [...this.live.values()]
+    const finalizations = [...this.finalizations]
     for (const live of lives) {
       live.intent ??= 'shutdown'
       void live.run?.stop()
     }
-    await Promise.all(lives.map((l) => l.done))
+    await Promise.all(finalizations)
     if (this.state && lives.length > 0) this.state.paused = true
     if (this.state) await this.save()
   }
@@ -697,10 +699,20 @@ export class ProjectRun {
     let finish!: () => void
     const live: LiveRun = { attempt: rec.attempts.length + 1, events: [], done: new Promise((r) => (finish = r)) }
     this.live.set(task.id, live)
+    this.trackFinalization(live.done)
     this.emitWorkline(task)
     void this.runAttempt(task, rec, live, reason)
       .catch((error: unknown) => this.endWithError(task, rec, live, 'unknown', (error as Error).message ?? String(error)))
       .finally(finish)
+  }
+
+  /** Track an attempt until review, commit, and its final state save finish. */
+  private trackFinalization(done: Promise<void>): void {
+    this.finalizations.add(done)
+    void done.then(
+      () => this.finalizations.delete(done),
+      () => this.finalizations.delete(done),
+    )
   }
 
   private async runAttempt(task: Task, rec: WorklineRecord, live: LiveRun, reason: AttemptReason): Promise<void> {
