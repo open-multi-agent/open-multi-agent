@@ -528,7 +528,10 @@ export class ProjectRun {
     rec.carryOver.push(text.trim())
     // A message gets a stopped, failed, or finished workline going again. One that waits for answers keeps waiting.
     const handled = rec.state === 'needs_you' && rec.attention?.kind === 'question' && rec.questions.length > 0
-    if (!this.live.has(worklineId) && !handled && ['needs_you', 'stopped', 'completed'].includes(rec.state)) this.queue(rec, 'continue')
+    if (!this.live.has(worklineId) && !handled && ['needs_you', 'stopped', 'completed'].includes(rec.state)) {
+      if (rec.state === 'completed') this.reopenProject()
+      this.queue(rec, 'continue')
+    }
     await this.save()
     this.pump()
     this.emitWorkline(task)
@@ -1089,6 +1092,13 @@ export class ProjectRun {
     this.setState(rec, 'queued')
   }
 
+  /** Reopen a project whose settled work has been queued again. */
+  private reopenProject(): void {
+    if (!this.state) return
+    delete this.state.doneAt
+    delete this.state.doneSeenAt
+  }
+
   private resetForRerun(worklineId: string, rec: WorklineRecord): void {
     this.clearRetry(worklineId, rec)
     rec.questions = []
@@ -1096,10 +1106,7 @@ export class ProjectRun {
     rec.retries = 0
     delete rec.review
     delete rec.conclusion
-    if (this.state?.doneAt) {
-      delete this.state.doneAt
-      delete this.state.doneSeenAt
-    }
+    this.reopenProject()
   }
 
   private clearRetry(worklineId: string, rec: WorklineRecord): void {
