@@ -470,6 +470,29 @@ describe('restart', () => {
     const saved = await readRunState(h.projectDir)
     expect(saved).toMatchObject({ paused: true, worklines: { a: { state: 'paused' } } })
   })
+
+  it('waits for review finalization when the service closes', async () => {
+    let release!: (outcome: null) => void
+    h = await harness([task('a')], { review: () => new Promise((r) => (release = r)) })
+    const run = await h.manager.project(h.projectId)
+    await run.start()
+    await waitFor(() => h.fake.runs.length === 1, 'running')
+    h.fake.last('a').finish()
+    await waitFor(async () => (await stateOf('a')) === 'reviewing', 'reviewing')
+
+    let closed = false
+    const closing = h.manager.close().then(() => (closed = true))
+    try {
+      await sleep(30)
+      expect(closed).toBe(false)
+    } finally {
+      release(null)
+      await closing
+    }
+
+    const saved = await readRunState(h.projectDir)
+    expect(saved).toMatchObject({ worklines: { a: { state: 'completed' } } })
+  })
 })
 
 describe('records', () => {

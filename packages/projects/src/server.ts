@@ -11,7 +11,7 @@ import { createCoordinator, DEFAULT_COORDINATOR_SETTINGS, loadCoordinatorSetting
 import type { Coordinator } from './coordinator/coordinator.js'
 import { RunManager, type ReviewHook } from './runs/manager.js'
 import { RunInputError } from './runs/store.js'
-import type { RunUpdate } from './runs/types.js'
+import type { AnswerSource, RunUpdate } from './runs/types.js'
 
 /** Port the service listens on when the caller does not pick one. */
 export const DEFAULT_PORT = 7420
@@ -288,10 +288,8 @@ async function routeProject(runs: RunManager, method: string, projectId: string,
     switch (action) {
       case 'interject':
         return ok(await run.interject(worklineId, body.text))
-      case 'answer': {
-        const via = body.via === 'inbox' ? 'inbox' : 'board'
-        return ok(await run.answer(worklineId, body.questionId, body.answer, via))
-      }
+      case 'answer':
+        return ok(await run.answer(worklineId, body.questionId, body.answer, parseAnswerSource(body.via)))
       case 'stop':
         return ok(await run.stop(worklineId))
       case 'rerun':
@@ -301,6 +299,12 @@ async function routeProject(runs: RunManager, method: string, projectId: string,
     }
   }
   throw new HttpError(404, 'not_found', `No API route for /api/projects/${projectId}/${rest}.`)
+}
+
+function parseAnswerSource(value: unknown): AnswerSource | undefined {
+  if (value === undefined) return undefined
+  if (value === 'inbox' || value === 'board') return value
+  throw new RunInputError('"via" must be "inbox" or "board".')
 }
 
 function intParam(url: URL, name: string): number | undefined {
