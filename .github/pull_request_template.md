@@ -46,3 +46,4 @@ https://github.com/open-multi-agent/open-multi-agent/blob/main/.github/CONTRIBUT
 - [ ] Compatibility, breaking changes, and migration requirements are documented, or this is not applicable
 - [ ] Dependency changes are justified and preserve the [package ownership boundaries](https://github.com/open-multi-agent/open-multi-agent/blob/main/.github/CONTRIBUTING.md#code-style)
 - [ ] A relevant issue is linked when one exists
+- [ ] If this PR changes OMA Projects workbench code (anything in `packages/projects` outside project templates and `src/third_party/`), I agree to the [License of contributions](https://github.com/open-multi-agent/open-multi-agent/blob/main/packages/projects/CONTRIBUTING.md#license-of-contributions) section of its contributing guide

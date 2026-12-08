@@ -5,11 +5,11 @@
  * copying or syncing projects does not carry one machine's agent choice to
  * another.
  */
-import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
-import { randomUUID } from 'node:crypto'
+import { readFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import path from 'node:path'
 import { isAgentId, type AgentId } from './agents/catalog.js'
+import { writeAtomic } from './runs/store.js'
 
 export const SETTINGS_SCHEMA_VERSION = 1
 export const SETTINGS_FILE = 'settings.json'
@@ -55,11 +55,7 @@ export class SettingsStore {
   async update(patch: Partial<Omit<AppSettings, 'schemaVersion'>>): Promise<AppSettings> {
     const raw = await this.readRaw()
     const next = { ...raw, ...patch, schemaVersion: SETTINGS_SCHEMA_VERSION }
-    await mkdir(path.dirname(this.file), { recursive: true })
-    // Write then rename, so a crash never leaves half a file.
-    const temporary = `${this.file}.${process.pid}.${randomUUID()}.tmp`
-    await writeFile(temporary, `${JSON.stringify(next, null, 2)}\n`, 'utf8')
-    await rename(temporary, this.file)
+    await writeAtomic(this.file, `${JSON.stringify(next, null, 2)}\n`)
     return this.read()
   }
 

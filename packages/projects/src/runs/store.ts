@@ -10,7 +10,7 @@
  * Reading back after a restart needs nothing else.
  */
 import { appendFileSync, mkdirSync } from 'node:fs'
-import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { dirname, isAbsolute, join } from 'node:path'
 import { STATE_DIR } from '../projects.js'
 import type { ActivityEntry, ActivityRecord, RunSettings, RunStateFile, WorkspaceSettings } from './types.js'
@@ -130,7 +130,9 @@ export async function readRunState(projectDir: string): Promise<RunStateFile | u
 
 /**
  * Writes the run state, one write at a time and always the latest: a call
- * made while a write is in flight is folded into one more write after it.
+ * made while a write is in flight is folded into one more write after it,
+ * which still happens when the write in flight fails. The returned promise
+ * rejects only when the last write fails.
  */
 export class StateWriter {
   private writing: Promise<void> | undefined
@@ -148,10 +150,17 @@ export class StateWriter {
     }
     this.writing = (async () => {
       try {
+        let failure: { error: unknown } | undefined
         do {
           this.pending = false
-          await writeAtomic(join(runsDir(this.projectDir), RUN_STATE_FILE), `${JSON.stringify(this.snapshot(), null, 2)}\n`)
+          try {
+            await writeAtomic(join(runsDir(this.projectDir), RUN_STATE_FILE), `${JSON.stringify(this.snapshot(), null, 2)}\n`)
+            failure = undefined
+          } catch (error) {
+            failure = { error }
+          }
         } while (this.pending)
+        if (failure) throw failure.error
       } finally {
         this.writing = undefined
       }
@@ -189,11 +198,34 @@ export function activityFile(projectDir: string): string {
   return join(projectDir, STATE_DIR, ACTIVITY_FILE)
 }
 
+/**
+ * Windows refuses to replace a file that another handle has open (a reader,
+ * an antivirus scan, the search indexer, a sync client) with one of these
+ * codes. Such holds are brief, so the rename is tried again until this many
+ * milliseconds have passed. Elsewhere these codes do not occur once the
+ * temporary file was written in the same folder, so retrying costs nothing.
+ */
+const LOCKED_RENAME_CODES = new Set(['EPERM', 'EACCES', 'EBUSY'])
+export const LOCKED_RENAME_RETRY_MS = 5_000
+
+/** Write `text` to a temporary file next to `path`, then rename it over `path`, so a crash never leaves half a file. */
 export async function writeAtomic(path: string, text: string): Promise<void> {
   await mkdir(dirname(path), { recursive: true })
   const temp = `${path}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2)}.tmp`
   await writeFile(temp, text)
-  await rename(temp, path)
+  const deadline = Date.now() + LOCKED_RENAME_RETRY_MS
+  for (let attempt = 1; ; attempt++) {
+    try {
+      await rename(temp, path)
+      return
+    } catch (error) {
+      if (!LOCKED_RENAME_CODES.has((error as NodeJS.ErrnoException).code ?? '') || Date.now() >= deadline) {
+        await rm(temp, { force: true }).catch(() => {})
+        throw error
+      }
+      await new Promise((resolve) => setTimeout(resolve, Math.min(10 * attempt, 100)))
+    }
+  }
 }
 
 export async function readOptional(path: string): Promise<string | undefined> {

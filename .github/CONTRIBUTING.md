@@ -92,7 +92,7 @@ See the [README](../packages/core/README.md#architecture) for an architecture di
 - **Evaluation**: `packages/core/src/eval/`. EvalSets, scorers, gates, reports, and stores (see [docs/evaluation.md](../docs/evaluation.md)).
 - **OpenTelemetry adapter**: `packages/otel/src/`. Optional OTel mapping and export integration kept outside core.
 - **App scaffolder**: `packages/create-oma-app/src/` and `packages/create-oma-app/templates/`. CLI and starter templates.
-- **OMA Projects**: `packages/projects/`. Pre-release local workbench (service and web UI). It has its own [contributing guide](../packages/projects/CONTRIBUTING.md), including the license terms that apply to contributions there.
+- **OMA Projects**: `packages/projects/`. Pre-release local workbench (service and web UI). It has its own [contributing guide](../packages/projects/CONTRIBUTING.md), including the license terms that apply to contributions there. Behavior changes, new features, and UI changes to it need an issue and a maintainer reply before code; see [what it accepts](../packages/projects/CONTRIBUTING.md#what-we-accept).
 
 ## Where to Contribute
 

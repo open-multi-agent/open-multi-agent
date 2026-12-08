@@ -2,6 +2,14 @@
 
 OMA Projects lives in the `@open-multi-agent/projects` workspace. It is pre-release and private: nothing here is published to npm, and the release process in [`.github/RELEASING.md`](../../.github/RELEASING.md) does not touch it. The repository-wide guide, [`.github/CONTRIBUTING.md`](../../.github/CONTRIBUTING.md), still applies.
 
+## What we accept
+
+While OMA Projects is pre-release, its workbench code changes quickly. For pull requests here:
+
+- Bug fixes are welcome. Include a test that fails on `main` and passes with your fix.
+- Behavior changes, new features, and UI changes need an issue first. Wait for a maintainer to reply there before you write code, so your work does not collide with changes already under way.
+- Project templates are welcome. [Project templates](#project-templates) explains the format.
+
 ## Run it
 
 From the repository root, after `npm ci`:
@@ -84,7 +92,7 @@ The service runs agents that act on this computer, so it is reachable only from 
 | `GET` | `/api/projects/:id/worklines/:wid` | `WorklineDetail`: the workline view plus `brief` (the full text the coordinator wrote) and `attemptLog` |
 | `GET` | `/api/projects/:id/worklines/:wid/events?attempt=<n>&after=<seq>` | `{ attempt, events }`: the driver's `WorklineEvent`s of one attempt, the latest by default |
 | `POST` | `/api/projects/:id/worklines/:wid/interject` | Body `{ text }`. To the running agent, or to the next attempt (which a stopped, failed, or finished workline then starts) |
-| `POST` | `/api/projects/:id/worklines/:wid/answer` | Body `{ questionId, answer, via: "inbox" \| "board" }`. `409` when the question was already answered |
+| `POST` | `/api/projects/:id/worklines/:wid/answer` | Body `{ questionId, answer, via?: "inbox" \| "board" }`; missing `via` defaults to `board`, and any other value gets `400`. `409` when the question was already answered |
 | `POST` | `/api/projects/:id/worklines/:wid/stop`, `/rerun`, `/close` | Body `{}`. Each answers the `WorklineView` |
 | `GET`, `POST` | `/api/projects/:id/memory` | `GET`: `{ index, entries }`. `POST` body `{ name?, text }` adds an entry and answers it with `201` |
 | `DELETE` | `/api/projects/:id/memory/:name` | Removes one memory entry |
