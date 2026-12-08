@@ -49,6 +49,26 @@ describe('resolveRuntime', () => {
     expect(fetchMock).toHaveBeenCalledWith('http://localhost:11434/api/tags', expect.any(Object))
   })
 
+  it('normalizes OLLAMA_HOST values without a URL scheme', async () => {
+    process.env.OMA_RUNTIME = 'ollama'
+    process.env.OLLAMA_HOST = '127.0.0.1:11434'
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async () =>
+      new Response(JSON.stringify({ models: [{ name: 'llama3.1' }] }), { status: 200 }),
+    )
+    await expect(resolveRuntime()).resolves.toMatchObject({
+      runtime: 'ollama',
+      model: 'llama3.1',
+      baseURL: 'http://127.0.0.1:11434/v1',
+    })
+    expect(fetchMock).toHaveBeenCalledWith('http://127.0.0.1:11434/api/tags', expect.any(Object))
+
+    process.env.OLLAMA_HOST = 'https://ollama.example.com/'
+    await expect(resolveRuntime()).resolves.toMatchObject({
+      baseURL: 'https://ollama.example.com/v1',
+    })
+    expect(fetchMock).toHaveBeenCalledWith('https://ollama.example.com/api/tags', expect.any(Object))
+  })
+
   it('reports unavailable Ollama and empty model lists', async () => {
     process.env.OMA_RUNTIME = 'ollama'
     const fetchMock = vi.spyOn(globalThis, 'fetch').mockRejectedValueOnce(new Error('offline'))
