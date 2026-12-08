@@ -2,10 +2,11 @@
  * Workline plans: validation, and saving the plan and each workline's brief
  * into the project folder.
  */
-import { mkdir, rename, writeFile } from 'node:fs/promises'
+import { mkdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { PlanArtifact, PlanTaskArtifact } from '@open-multi-agent/core'
 import { PLAN_FILE } from '../projects.js'
+import { writeAtomic } from '../runs/store.js'
 import { CoordinatorError } from './errors.js'
 
 /** Folder in a project that holds the brief the coordinator wrote for each workline. */
@@ -92,12 +93,6 @@ export function assertRunnablePlan(plan: PlanArtifact, assignees?: readonly stri
     throw new CoordinatorError('plan_invalid', `The coordinator returned a plan that cannot run: ${problems[0]}.`, problems)
   }
   return plan
-}
-
-async function writeAtomic(path: string, text: string): Promise<void> {
-  const temp = `${path}.${process.pid}.${Date.now()}.tmp`
-  await writeFile(temp, text)
-  await rename(temp, path)
 }
 
 /**

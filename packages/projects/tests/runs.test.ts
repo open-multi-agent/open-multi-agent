@@ -30,7 +30,7 @@ describe('queueing and parallel runs', () => {
 
     h.fake.last('a').finish({ output: 'Found 12 sources. Details below.' })
     h.fake.last('b').finish()
-    await waitFor(async () => (await stateOf('b')) === 'completed', 'b completed')
+    await waitFor(async () => (await stateOf('a')) === 'completed' && (await stateOf('b')) === 'completed', 'a and b completed')
     d = run.view().worklines.find((w) => w.id === 'd')!
     expect(d).toMatchObject({ state: 'queued', waitingOn: ['c'] })
     expect(h.fake.of('d')).toHaveLength(0)
