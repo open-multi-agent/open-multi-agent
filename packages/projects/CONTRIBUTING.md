@@ -2,6 +2,14 @@
 
 OMA Projects lives in the `@open-multi-agent/projects` workspace. It is pre-release and private: nothing here is published to npm, and the release process in [`.github/RELEASING.md`](../../.github/RELEASING.md) does not touch it. The repository-wide guide, [`.github/CONTRIBUTING.md`](../../.github/CONTRIBUTING.md), still applies.
 
+## What we accept
+
+While OMA Projects is pre-release, its workbench code changes quickly. For pull requests here:
+
+- Bug fixes are welcome. Include a test that fails on `main` and passes with your fix.
+- Behavior changes, new features, and UI changes need an issue first. Wait for a maintainer to reply there before you write code, so your work does not collide with changes already under way.
+- Project templates are welcome. [Project templates](#project-templates) explains the format.
+
 ## Run it
 
 From the repository root, after `npm ci`:
