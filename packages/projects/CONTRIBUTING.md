@@ -84,7 +84,7 @@ The service runs agents that act on this computer, so it is reachable only from 
 | `GET` | `/api/projects/:id/worklines/:wid` | `WorklineDetail`: the workline view plus `brief` (the full text the coordinator wrote) and `attemptLog` |
 | `GET` | `/api/projects/:id/worklines/:wid/events?attempt=<n>&after=<seq>` | `{ attempt, events }`: the driver's `WorklineEvent`s of one attempt, the latest by default |
 | `POST` | `/api/projects/:id/worklines/:wid/interject` | Body `{ text }`. To the running agent, or to the next attempt (which a stopped, failed, or finished workline then starts) |
-| `POST` | `/api/projects/:id/worklines/:wid/answer` | Body `{ questionId, answer, via: "inbox" \| "board" }`. `409` when the question was already answered |
+| `POST` | `/api/projects/:id/worklines/:wid/answer` | Body `{ questionId, answer, via?: "inbox" \| "board" }`; missing `via` defaults to `board`, and any other value gets `400`. `409` when the question was already answered |
 | `POST` | `/api/projects/:id/worklines/:wid/stop`, `/rerun`, `/close` | Body `{}`. Each answers the `WorklineView` |
 | `GET`, `POST` | `/api/projects/:id/memory` | `GET`: `{ index, entries }`. `POST` body `{ name?, text }` adds an entry and answers it with `201` |
 | `DELETE` | `/api/projects/:id/memory/:name` | Removes one memory entry |
