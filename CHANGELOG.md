@@ -17,6 +17,12 @@
   `StructuredOutputRejectedError`, so custom adapters can honor a response
   format and fall back the same way.
 
+### Fixed
+
+- `AISdkAdapter.stream()` ends in `error` instead of `done` when the AI SDK
+  stream stops without a `finish` part, as an aborted call does. An aborted
+  stream's error carries the caller's abort reason.
+
 ## 1.27.0 - 2026-12-04
 
 ### Breaking changes

@@ -179,11 +179,26 @@ describe('stop, rerun, pause, continue', () => {
     expect(h.fake.last('a').interjections).toEqual(['Use metric units.'])
     h.fake.last('a').finish()
     await waitFor(async () => (await stateOf('a')) === 'completed', 'completed')
+    const firstDoneAt = run.view().doneAt
+    expect(firstDoneAt).toBeDefined()
+    const firstInbox = await h.manager.inbox()
+    expect(firstInbox.items.map((i) => i.kind)).toEqual(['deliverables_ready'])
+    await h.manager.dismiss(firstInbox.items[0].id)
+    expect(await readRunState(h.projectDir)).toMatchObject({ doneAt: firstDoneAt, doneSeenAt: expect.any(String) })
 
     await run.interject('a', 'Add a summary table.')
     await waitFor(() => h.fake.of('a').length === 2, 'continuation')
+    expect(run.view()).toMatchObject({ done: false })
+    expect(run.view().doneAt).toBeUndefined()
+    expect(await readRunState(h.projectDir)).not.toHaveProperty('doneAt')
+    expect(await readRunState(h.projectDir)).not.toHaveProperty('doneSeenAt')
     expect(h.fake.last('a').options.prompt).toContain('- Add a summary table.')
     expect(h.fake.last('a').options.prompt).toContain('## Continue')
+    h.fake.last('a').finish()
+    await waitFor(() => run.view().done, 'completed again')
+    await waitFor(async () => (await readRunState(h.projectDir))?.doneAt !== undefined, 'completion saved')
+    expect((await run.activity()).filter((e) => e.type === 'project_done')).toHaveLength(2)
+    expect((await h.manager.inbox()).items.map((i) => i.kind)).toEqual(['deliverables_ready'])
   })
 })
 
@@ -454,6 +469,29 @@ describe('restart', () => {
     expect(h.fake.runs[0].finished).toBe(true)
     const saved = await readRunState(h.projectDir)
     expect(saved).toMatchObject({ paused: true, worklines: { a: { state: 'paused' } } })
+  })
+
+  it('waits for review finalization when the service closes', async () => {
+    let release!: (outcome: null) => void
+    h = await harness([task('a')], { review: () => new Promise((r) => (release = r)) })
+    const run = await h.manager.project(h.projectId)
+    await run.start()
+    await waitFor(() => h.fake.runs.length === 1, 'running')
+    h.fake.last('a').finish()
+    await waitFor(async () => (await stateOf('a')) === 'reviewing', 'reviewing')
+
+    let closed = false
+    const closing = h.manager.close().then(() => (closed = true))
+    try {
+      await sleep(30)
+      expect(closed).toBe(false)
+    } finally {
+      release(null)
+      await closing
+    }
+
+    const saved = await readRunState(h.projectDir)
+    expect(saved).toMatchObject({ worklines: { a: { state: 'completed' } } })
   })
 })
 

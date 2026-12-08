@@ -374,4 +374,52 @@ describe('AISdkAdapter', () => {
       output_tokens: 2,
     })
   })
+
+  it('reports an error instead of done when the stream ends without a finish part', async () => {
+    streamTextMock.mockReturnValue({
+      fullStream: (async function* () {
+        yield { type: 'text-delta', id: 't1', text: 'partial' }
+      })(),
+      response: Promise.resolve({ id: 's1', modelId: 'stream-model' }),
+      totalUsage: Promise.resolve({ inputTokens: 1, outputTokens: 2, totalTokens: 3 }),
+    })
+
+    const adapter = new AISdkAdapter(dummyModel)
+    const events: Array<{ type: string; data?: unknown }> = []
+    for await (const ev of adapter.stream([{ role: 'user', content: [{ type: 'text', text: 'Go' }] }], {
+      model: 'stream-model',
+    })) {
+      events.push(ev)
+    }
+
+    expect(events.map(e => e.type)).toEqual(['text', 'error'])
+    expect((events[1]!.data as Error).message).toMatch(/without a finish part/)
+  })
+
+  it('surfaces the caller abort reason when an abort part ends the stream', async () => {
+    const controller = new AbortController()
+    const reason = new Error('timed out')
+    reason.name = 'TimeoutError'
+    controller.abort(reason)
+    streamTextMock.mockReturnValue({
+      fullStream: (async function* () {
+        yield { type: 'text-delta', id: 't1', text: 'partial' }
+        yield { type: 'abort' }
+      })(),
+      response: Promise.resolve({ id: 's1', modelId: 'stream-model' }),
+      totalUsage: Promise.resolve({ inputTokens: 1, outputTokens: 2, totalTokens: 3 }),
+    })
+
+    const adapter = new AISdkAdapter(dummyModel)
+    const events: Array<{ type: string; data?: unknown }> = []
+    for await (const ev of adapter.stream([{ role: 'user', content: [{ type: 'text', text: 'Go' }] }], {
+      model: 'stream-model',
+      abortSignal: controller.signal,
+    })) {
+      events.push(ev)
+    }
+
+    expect(events.map(e => e.type)).toEqual(['text', 'error'])
+    expect(events[1]!.data).toBe(reason)
+  })
 })

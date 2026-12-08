@@ -24,10 +24,17 @@ interface OllamaTagsResponse {
   readonly models?: ReadonlyArray<{ readonly name?: string; readonly model?: string }>
 }
 
+function normalizeOllamaHost(raw?: string): string {
+  const trimmed = raw?.trim()
+  if (!trimmed) return 'http://localhost:11434'
+  const withScheme = /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(trimmed) ? trimmed : `http://${trimmed}`
+  return withScheme.replace(/\/+$/, '')
+}
+
 export async function resolveRuntime(): Promise<RuntimeConfig> {
   loadEnv()
   if (process.env.OMA_RUNTIME === 'ollama') {
-    const host = (process.env.OLLAMA_HOST ?? 'http://localhost:11434').replace(/\/$/, '')
+    const host = normalizeOllamaHost(process.env.OLLAMA_HOST)
     let payload: OllamaTagsResponse
     try {
       const response = await fetch(`${host}/api/tags`, { signal: AbortSignal.timeout(5_000) })
