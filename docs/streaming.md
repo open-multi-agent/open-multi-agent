@@ -186,9 +186,9 @@ Every implementation ends with exactly one `done` carrying a complete
 tool arguments arrive in fragments, `tool_use` is always emitted after that
 call's arguments are complete, never as a partial block.
 
-The OpenAI, OpenAI-compatible, Azure OpenAI, Copilot, Gemini, and Bedrock
+The OpenAI, OpenAI-compatible, Azure OpenAI, Copilot, Gemini, Bedrock, and AI SDK
 adapters end in `error` rather than `done` when the stream stops before the
-provider's terminal signal (`finish_reason`, `finishReason`, or `messageStop`),
+provider's terminal signal (`finish_reason`, `finishReason`, `messageStop`, or the AI SDK `finish` part),
 so a dropped connection is never reported as a complete answer and a
 half-received tool call is never emitted. If the caller's `abortSignal` fired,
 the `error` carries that signal's reason; otherwise it is an error whose

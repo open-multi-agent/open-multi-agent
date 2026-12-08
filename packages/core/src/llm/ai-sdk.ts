@@ -22,7 +22,7 @@ import type {
   ToolUseBlock,
 } from '../types.js'
 import { normalizeFinishReason } from './openai-common.js'
-import { UnsupportedContentBlockError } from '../errors.js'
+import { incompleteStreamError, UnsupportedContentBlockError } from '../errors.js'
 import { assertValidMessages } from './validate.js'
 import {
   reasoningBlockToInlineText,
@@ -348,6 +348,7 @@ export class AISdkAdapter implements LLMAdapter {
     let fullReasoning = ''
     const toolBlocks: ToolUseBlock[] = []
     let finishReason = 'stop'
+    let sawFinish = false
     let usage: TokenUsage = { input_tokens: 0, output_tokens: 0 }
     let responseId = ''
     let responseModel = ''
@@ -398,7 +399,17 @@ export class AISdkAdapter implements LLMAdapter {
         } else if (part.type === 'finish') {
           finishReason = part.finishReason
           usage = usageToOma(part.totalUsage)
+          sawFinish = true
         }
+      }
+
+      // An aborted call ends the AI SDK stream with an 'abort' part and no
+      // 'finish', the same quiet end a dropped connection has.
+      if (!sawFinish) {
+        throw incompleteStreamError(
+          'AI SDK stream ended without a finish part; the response is incomplete.',
+          options.abortSignal,
+        )
       }
 
       const meta = await result.response

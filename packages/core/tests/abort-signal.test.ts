@@ -1,13 +1,14 @@
 import { describe, it, expect, vi } from 'vitest'
+import { z } from 'zod'
 import { getEventListeners } from 'node:events'
 import { OpenMultiAgent } from '../src/orchestrator/orchestrator.js'
 import { Team } from '../src/team/team.js'
 import { Agent } from '../src/agent/agent.js'
 import { AgentRunner } from '../src/agent/runner.js'
-import { ToolRegistry } from '../src/tool/framework.js'
+import { defineTool, ToolRegistry } from '../src/tool/framework.js'
 import { ToolExecutor } from '../src/tool/executor.js'
 import { mergeAbortSignals } from '../src/utils/abort.js'
-import type { LLMAdapter, LLMMessage, LLMResponse } from '../src/types.js'
+import type { AgentRunResult, LLMAdapter, LLMMessage, LLMResponse } from '../src/types.js'
 
 describe('mergeAbortSignals', () => {
   it.each([
@@ -213,5 +214,66 @@ describe('mergeAbortSignals listener hygiene', () => {
 
     expect(result.success).toBe(true)
     expect(getEventListeners(caller.signal, 'abort')).toHaveLength(0)
+  })
+})
+
+describe('Agent.stream() outcome of an aborted run', () => {
+  /** An agent whose first turn calls a tool, so the abort lands between turns. */
+  function toolAgent(onTool: () => Promise<void> | void, timeoutMs?: number): Agent {
+    const registry = new ToolRegistry()
+    registry.register(defineTool({
+      name: 'wait',
+      description: 'wait',
+      inputSchema: z.object({}),
+      execute: async () => {
+        await onTool()
+        return { data: 'ok' }
+      },
+    }))
+    const adapter: LLMAdapter = {
+      ...textAdapter(),
+      chat: async () => ({
+        id: '1',
+        content: [{ type: 'tool_use', id: 't1', name: 'wait', input: {} }],
+        model: 'mock',
+        stop_reason: 'tool_use',
+        usage: { input_tokens: 0, output_tokens: 0 },
+      }),
+    }
+    return new Agent(
+      { name: 'a', model: 'mock', adapter, tools: ['wait'], ...(timeoutMs ? { timeoutMs } : {}) },
+      registry,
+      new ToolExecutor(registry),
+    )
+  }
+
+  async function streamResult(agent: Agent, abortSignal?: AbortSignal): Promise<AgentRunResult> {
+    for await (const event of agent.stream('hi', { abortSignal })) {
+      if (event.type === 'done') return event.data as AgentRunResult
+    }
+    throw new Error('stream ended without a done event')
+  }
+
+  it('reports a whole-run timeout as a failure, like run()', async () => {
+    const agent = toolAgent(() => new Promise(resolve => setTimeout(resolve, 60)), 20)
+
+    const result = await streamResult(agent)
+
+    expect(result.success).toBe(false)
+    expect(result.status?.code).toBe('timeout')
+    expect(result.errorInfo?.kind).toBe('timeout')
+    expect(result.error?.name).toBe('TimeoutError')
+  })
+
+  it('reports a caller cancellation as a failure, like run()', async () => {
+    const caller = new AbortController()
+    const agent = toolAgent(() => caller.abort())
+
+    const result = await streamResult(agent, caller.signal)
+
+    expect(result.success).toBe(false)
+    expect(result.status?.code).toBe('cancelled')
+    expect(result.errorInfo?.kind).toBe('cancellation')
+    expect(result.error?.name).toBe('AbortError')
   })
 })
