@@ -593,26 +593,9 @@ export class Agent {
 
       let agentResult: AgentRunResult
       if (timeoutSignal?.aborted) {
-        const timeoutError = new Error(
-          `Agent "${this.name}" exceeded whole-run timeout of ${this.config.timeoutMs}ms`,
-        )
-        timeoutError.name = 'TimeoutError'
-        const classified = classifyRunFailure(timeoutError, {
-          kind: 'timeout',
-          statusCode: 'timeout',
-        })
-        agentResult = this.toAgentRunResult(
-          result, false, undefined, identity, classified.status, classified.errorInfo,
-        )
-        agentResult = { ...agentResult, error: timeoutError }
+        agentResult = this.toAbortedResult(result, identity, 'timeout')
       } else if (callerAbort?.aborted && result.aborted) {
-        const abortError = new Error('Run cancelled by caller.')
-        abortError.name = 'AbortError'
-        const classified = classifyRunFailure(abortError)
-        agentResult = this.toAgentRunResult(
-          result, false, undefined, identity, classified.status, classified.errorInfo,
-        )
-        agentResult = { ...agentResult, error: abortError }
+        agentResult = this.toAbortedResult(result, identity, 'cancellation')
       } else if (this.config.outputSchema) {
         agentResult = await this.validateStructuredOutput(
           messages,
@@ -945,18 +928,23 @@ export class Agent {
           const result = event.data as RunResult
           this.state.tokenUsage = addUsage(this.state.tokenUsage, result.tokenUsage)
 
-          const status = result.budgetExceeded
-            ? statusOnly('budget_exhausted')
-            : result.suspended
-              ? statusOnly('suspended', 'Durable approval required before execution can continue.')
-            : timeoutSignal?.aborted
-              ? statusOnly('timeout')
-              : callerAbort?.aborted && result.aborted
-                ? statusOnly('cancelled')
-                : statusOnly('ok')
-          let agentResult = this.toAgentRunResult(
-            result, !result.budgetExceeded && !result.suspended, undefined, identity, status,
-          )
+          let agentResult: AgentRunResult
+          if (result.budgetExceeded) {
+            agentResult = this.toAgentRunResult(
+              result, false, undefined, identity, statusOnly('budget_exhausted'),
+            )
+          } else if (result.suspended) {
+            agentResult = this.toAgentRunResult(
+              result, false, undefined, identity,
+              statusOnly('suspended', 'Durable approval required before execution can continue.'),
+            )
+          } else if (timeoutSignal?.aborted) {
+            agentResult = this.toAbortedResult(result, identity, 'timeout')
+          } else if (callerAbort?.aborted && result.aborted) {
+            agentResult = this.toAbortedResult(result, identity, 'cancellation')
+          } else {
+            agentResult = this.toAgentRunResult(result, true, undefined, identity, statusOnly('ok'))
+          }
           if (this.config.afterRun && !result.suspended) {
             failureKind = 'callback'
             agentResult = await this.config.afterRun(agentResult)
@@ -1160,6 +1148,29 @@ export class Agent {
       ...(result.loopDetected ? { loopDetected: true } : {}),
       ...(result.budgetExceeded ? { budgetExceeded: true } : {}),
       ...(result.pendingApprovals ? { pendingApprovals: result.pendingApprovals } : {}),
+    }
+  }
+
+  /** Failed outcome for a run that the whole-run timeout or the caller cut short. */
+  private toAbortedResult(
+    result: RunResult,
+    identity: RunIdentity,
+    reason: 'timeout' | 'cancellation',
+  ): AgentRunResult {
+    const error = new Error(
+      reason === 'timeout'
+        ? `Agent "${this.name}" exceeded whole-run timeout of ${this.config.timeoutMs}ms`
+        : 'Run cancelled by caller.',
+    )
+    error.name = reason === 'timeout' ? 'TimeoutError' : 'AbortError'
+    const classified = reason === 'timeout'
+      ? classifyRunFailure(error, { kind: 'timeout', statusCode: 'timeout' })
+      : classifyRunFailure(error)
+    return {
+      ...this.toAgentRunResult(
+        result, false, undefined, identity, classified.status, classified.errorInfo,
+      ),
+      error,
     }
   }
 
