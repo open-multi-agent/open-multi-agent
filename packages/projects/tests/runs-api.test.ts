@@ -82,6 +82,39 @@ describe('run routes', () => {
     expect(activity.entries.map((e: { type: string }) => e.type)).toEqual(['workline_needs_you', 'answered'])
   })
 
+  it('rejects invalid answer sources without side effects and defaults a missing source to board', async () => {
+    const base = await setup([task('a')])
+    await post(`${base}/run/start`)
+    await waitFor(() => h.fake.runs.length === 1, 'a running')
+    h.fake.last('a').emit({ type: 'question', id: 'q1', text: 'Which market?' })
+    await waitFor(async () => (await json(await fetch(`${service.url}/api/inbox`))).total === 1, 'question in inbox')
+    const inbox = await json(await fetch(`${service.url}/api/inbox`))
+    const questionId = inbox.items[0].question.id
+
+    for (const via of ['email', null, 1, { source: 'board' }]) {
+      const rejected = await post(`${base}/worklines/a/answer`, { questionId, answer: 'EU', via })
+      expect(rejected.status).toBe(400)
+      expect(await json(rejected)).toEqual({ error: { code: 'invalid_input', message: '"via" must be "inbox" or "board".' } })
+    }
+
+    expect((await json(await fetch(`${service.url}/api/inbox`))).total).toBe(1)
+    expect((await json(await fetch(`${service.url}${base}/run`))).worklines[0].questions).toEqual([expect.objectContaining({ id: questionId })])
+    expect(h.fake.last('a').interjections).toEqual([])
+    expect((await json(await fetch(`${service.url}${base}/activity?after=0`))).entries.map((e: { type: string }) => e.type)).toEqual(['workline_needs_you'])
+
+    const defaulted = await post(`${base}/worklines/a/answer`, { questionId, answer: 'EU' })
+    expect(defaulted.status).toBe(200)
+    expect(h.fake.last('a').interjections).toEqual(['Answer to your question "Which market?": EU'])
+
+    h.fake.last('a').emit({ type: 'question', id: 'q2', text: 'Which format?' })
+    await waitFor(async () => (await json(await fetch(`${service.url}/api/inbox`))).total === 1, 'second question in inbox')
+    const secondInbox = await json(await fetch(`${service.url}/api/inbox`))
+    const boarded = await post(`${base}/worklines/a/answer`, { questionId: secondInbox.items[0].question.id, answer: 'PDF', via: 'board' })
+    expect(boarded.status).toBe(200)
+    const activity = await json(await fetch(`${service.url}${base}/activity?after=0`))
+    expect(activity.entries.filter((e: { type: string }) => e.type === 'answered').map((e: { via: string }) => e.via)).toEqual(['board', 'board'])
+  })
+
   it('reads a workline in full and its events, and runs the workline actions', async () => {
     const base = await setup([task('a')])
     await post(`${base}/run/start`)
