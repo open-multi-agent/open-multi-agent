@@ -515,6 +515,17 @@
       "level": "advanced"
     },
     {
+      "id": "mcp-floo",
+      "path": "integrations/mcp-floo.ts",
+      "title": "MCP Floo",
+      "description": "Connect Floo's remote MCP server through the mcp-remote stdio bridge and expose its app hosting, Postgres, auth, scheduled jobs, and storage tools through the OMA tool registry.",
+      "section": "goal",
+      "goal": "connect-your-stack",
+      "capabilities": ["mcp", "custom-tools"],
+      "format": "script",
+      "level": "intermediate"
+    },
+    {
       "id": "with-engram",
       "path": "integrations/with-engram",
       "title": "Engram Memory",

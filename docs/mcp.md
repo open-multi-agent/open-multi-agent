@@ -239,3 +239,8 @@ offline.
   MCP tools looked up by their prefixed names and wrapped in a custom tool, so
   deterministic TypeScript drives an asynchronous job while `runTasks()` fans
   several of them out in parallel.
+- [`integrations/mcp-floo`](../packages/core/examples/integrations/mcp-floo.ts):
+  a remote-only server (Floo, Streamable HTTP) reached through the
+  `mcp-remote` stdio bridge, with the API key passed as a Bearer header. The
+  same bridge pattern works for any remote MCP server while
+  `connectMCPTools()` remains stdio-only.
