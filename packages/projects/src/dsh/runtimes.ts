@@ -37,7 +37,7 @@ export const DEFAULT_IDLE_CLOSE_MS = 120_000
  * packaged app: under 1 s, and 2 to 3 s the first time after an install, when
  * nothing is cached and the profile is created in the DSH home. The only
  * healthy start seen near the limit is the Intel build under Rosetta (see
- * {@link runsTranslated}): 34 to 53 s.
+ * {@link runsTranslated}): 32 to 42 s.
  */
 export const INITIALIZE_TIMEOUT_MS = 60_000
 
