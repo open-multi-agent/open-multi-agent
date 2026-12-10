@@ -46,7 +46,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
-import { FormatIcon, Pin, ProgressRing, RunsOn, StatusIcon } from '@/components/common'
+import { FormatIcon, Pin, ProgressRing, StatusIcon } from '@/components/common'
 import { AnswerForm, QuestionAnswer } from '@/components/Question'
 
 export function SourceIcon({ kind, className }: { kind: 'folder' | 'file' | 'repo'; className?: string }) {
@@ -146,10 +146,9 @@ function Composer({ compact = false }: { compact?: boolean }) {
     </>
   )
 
-  // First release: no agent to pick next to the start button (12-10); the review option shows the model here.
+  // First release: no agent to pick next to the start button (12-10).
   const agentAndStart = (
     <>
-      <RunsOn className="self-center px-1.5" />
       <Button onClick={start} disabled={!canStart} title="⌘↩" className="shrink-0 disabled:bg-bubble disabled:text-subtle disabled:opacity-100">
         {COPY.homeCta}
       </Button>
@@ -409,7 +408,7 @@ function Reading({ item }: { item: InboxItem }) {
     return (
       <>
         <div className={meta}>
-          {PROJECT.name} › {l.name} · <RunsOn prefix="" className="after:content-['_·_']" />第 {sn.step}/{l.steps.length} 步
+          {PROJECT.name} › {l.name} · 第 {sn.step}/{l.steps.length} 步
         </div>
         <h2 className={cn(title, 'flex items-start gap-2')}>
           <span>{QUESTIONS[q].text}</span>
@@ -448,7 +447,6 @@ function Reading({ item }: { item: InboxItem }) {
                   <div className="font-medium">{l.name}</div>
                   <div className="text-xs text-muted-foreground">{deps.length ? `等前 ${deps.length} 条做完` : l.reason}</div>
                 </div>
-                <RunsOn className="leading-5" />
               </li>
             )
           })}
@@ -491,7 +489,7 @@ function Reading({ item }: { item: InboxItem }) {
   return (
     <>
       <div className={meta}>
-        {OTHER_QUESTION.project} › {OTHER_QUESTION.line} · <RunsOn className="after:content-['_·_']" />{OTHER_QUESTION.step}
+        {OTHER_QUESTION.project} › {OTHER_QUESTION.line} · {OTHER_QUESTION.step}
       </div>
       <h2 className={title}>{OTHER_QUESTION.text}</h2>
       <Block title="它为什么问">{OTHER_QUESTION.why}</Block>

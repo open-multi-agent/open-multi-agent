@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { FileText, Minus, Plus, X } from 'lucide-react'
-import { DSH, DSH_NAMES, MEMORY_FILES, PROJECT, PROVIDER_BY_ID } from '@/data'
+import { DSH, MEMORY_FILES, PROJECT, PROVIDER_BY_ID } from '@/data'
 import { COPY } from '@/copy'
 import { useStore } from '@/store'
 import { cn } from '@/lib/utils'
@@ -261,7 +261,6 @@ export function AppSettings({ container }: { container: HTMLElement | null }) {
   }
   const m = s.model
   const via = m?.via === 'account' ? `${COPY.accountLabel} ${m.who}` : m ? `${PROVIDER_BY_ID[m.provider].name} API key 尾号 ${m.who}` : ''
-  const name = DSH_NAMES[s.dshName].zh
   return (
     <Shell
       title="设置"
@@ -271,7 +270,7 @@ export function AppSettings({ container }: { container: HTMLElement | null }) {
       active={tab}
       onNav={(k) => set({ appSettingsTab: k as typeof tab })}
       nav={[
-        { key: 'model', label: COPY.settingsNav(s.settingsName) },
+        { key: 'model', label: COPY.settingsNav },
         { key: 'general', label: '通用' },
       ]}
     >
@@ -283,7 +282,7 @@ export function AppSettings({ container }: { container: HTMLElement | null }) {
               className="min-h-[52px]"
               label={
                 <span className="flex items-center gap-1.5 font-medium">
-                  {name || COPY.settingsModel}
+                  {COPY.settingsModel}
                   <Pin id={14} />
                 </span>
               }

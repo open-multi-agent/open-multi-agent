@@ -18,22 +18,6 @@ export function Logo({ className }: { className?: string }) {
   )
 }
 
-/**
- * The slot where a line used to say which agent runs it. In the first release every line
- * runs on the same model, so by default it shows nothing; the review option shows the
- * model name instead (see 要你定的).
- */
-export function RunsOn({ className, prefix }: { className?: string; prefix?: string }) {
-  const { s } = useStore()
-  if (s.runsOn !== 'model' || !s.model) return null
-  return (
-    <span className={cn('font-mono text-xs whitespace-nowrap text-muted-foreground', className)}>
-      {prefix}
-      {s.model.model}
-    </span>
-  )
-}
-
 export const STATUS_LABEL: Record<LineStatus, string> = {
   proposed: '未开始',
   queued: '排队',
@@ -123,7 +107,7 @@ export function Pin({ id, className }: { id: number; className?: string }) {
         <div className="mb-2 flex items-center gap-2">
           <span className="inline-flex size-5 items-center justify-center rounded-full bg-pin text-[11px] font-semibold text-black">{id}</span>
           <span className="font-semibold">{d.title}</span>
-          <span className="ml-auto text-xs text-muted-foreground">{d.page} · {d.pending ? '待定' : '已定'}</span>
+          <span className="ml-auto text-xs text-muted-foreground">{d.page} · {d.pending ? '待定' : d.settled ? `Jack ${d.settled} 定` : '已定'}</span>
         </div>
         <dl className="space-y-2">
           <div>

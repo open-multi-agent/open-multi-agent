@@ -1,7 +1,7 @@
 import { Check, ChevronDown, FastForward, RotateCcw } from 'lucide-react'
-import { DSH_NAMES, FINAL_PHASE, LINE_BY_ID, type DshName } from '@/data'
+import { FINAL_PHASE, LINE_BY_ID } from '@/data'
 import { DECISIONS } from '@/copy'
-import { allDone, asking, modelPreset, questionLine, useStore, type BaseLine, type ModelPreset, type RunsOnSlot, type State } from '@/store'
+import { allDone, asking, modelPreset, questionLine, useStore, type ModelPreset, type State } from '@/store'
 import { cn } from '@/lib/utils'
 import { Switch } from '@/components/ui/switch'
 import {
@@ -30,7 +30,7 @@ function hint(s: State) {
   if (s.modal === 'appSettings')
     return s.modelEditing
       ? '换模型：点「登录」几秒后当作登录成功；或点「填 key」，key 少于 20 个字符会报错。控制条「状态」可以切登录失败和超时。'
-      : 'P08 应用设置：点「换模型」。控制条「状态」可以切登录中、登录失败、超时、填错 key，和这页的名字。'
+      : 'P08 应用设置：点「换模型」。控制条「状态」可以切登录中、登录失败、超时、填错 key。'
   if (s.modal === 'export') return '整包导出：点「导出」。原型不会真的生成文件。'
   if (s.screen === 'onboarding') {
     if (s.modelStep === 'signingIn')
@@ -39,7 +39,7 @@ function hint(s: State) {
       return '登录没成功的样子。点「重新登录」再试（原型里会成功），或改用下面的「填 key」。'
     if (s.modelStep === 'key' || s.modelStep === 'checking')
       return s.keyError ? '填错 key 的样子。改一下 key（20 个字符以上）再点「验证并使用」。' : '填 key 后点「验证并使用」。原型里少于 20 个字符的 key 会报错。'
-    if (!s.model) return '先接一个模型才能开始：点「登录」或「填 key」。控制条「状态」可以切登录失败、超时、填错 key，和称呼、底座那行的几种放法。'
+    if (!s.model) return '先接一个模型才能开始：点「登录」或「填 key」。控制条「状态」可以切登录失败、超时、填错 key。'
     return '有模型了，点「开始使用」。'
   }
   if (s.screen === 'templates') return 'P06 模板：点一个模板看详情。'
@@ -72,21 +72,11 @@ const MODEL_PRESETS: [ModelPreset, string][] = [
   ['account', '已有模型 · DeepSeek 账号'],
   ['apiKey', '已有模型 · API key'],
 ]
-const BASE_LINES: [BaseLine, string][] = [
-  ['footer', '页面底部（建议）'],
-  ['sub', '副标题下面'],
-  ['none', '不放'],
-]
-const RUNS_ON: [RunsOnSlot, string][] = [
-  ['none', '去掉（建议）'],
-  ['model', '换成模型名'],
-]
 
-/** Review states: model setup and naming on P01 and P08, and what replaces the agent names on the other pages. */
+/** Review states for the model setup on P01 and P08. */
 function StateMenu() {
   const { s, set } = useStore()
   const settings = s.modal === 'appSettings'
-  const setup = settings || s.screen === 'onboarding'
   const item = (on: boolean, label: string, run: () => void, key: string) => (
     <DropdownMenuItem key={key} onSelect={run}>
       <span className="w-4">{on && <Check className="size-3.5" />}</span>
@@ -109,34 +99,9 @@ function StateMenu() {
         </button>
       </DropdownMenuTrigger>
       <DropdownMenuContent data-proto align="end" className="thin-scroll pointer-events-auto max-h-[calc(100vh-80px)] w-60 overflow-y-auto">
-        {setup ? (
-          <>
-            <DropdownMenuLabel>模型</DropdownMenuLabel>
-            {MODEL_PRESETS.filter(([p]) => !(settings && p === 'none')).map(([p, label]) =>
-              item(presetOn(p), label, () => set(modelPreset(p, settings ? s.model : null)), p),
-            )}
-            <DropdownMenuSeparator />
-            <DropdownMenuLabel>待定 · 底座怎么称呼</DropdownMenuLabel>
-            {(Object.keys(DSH_NAMES) as DshName[]).map((k) =>
-              item(s.dshName === k, `${DSH_NAMES[k].label}${k === 'a' ? '（建议）' : ''}`, () => set({ dshName: k }), `name-${k}`),
-            )}
-            <DropdownMenuSeparator />
-            <DropdownMenuLabel>待定 · 「基于 DeepSeek Harness」</DropdownMenuLabel>
-            {BASE_LINES.map(([k, label]) => item(s.baseLine === k, label, () => set({ baseLine: k }), `base-${k}`))}
-            {settings && (
-              <>
-                <DropdownMenuSeparator />
-                <DropdownMenuLabel>待定 · 这页叫什么</DropdownMenuLabel>
-                {item(s.settingsName === 'model', '模型（建议）', () => set({ settingsName: 'model' }), 'page-model')}
-                {item(s.settingsName === 'agent', 'Agent（PRD）', () => set({ settingsName: 'agent' }), 'page-agent')}
-              </>
-            )}
-          </>
-        ) : (
-          <>
-            <DropdownMenuLabel>待定 · 原来写 Agent 名的地方</DropdownMenuLabel>
-            {RUNS_ON.map(([k, label]) => item(s.runsOn === k, label, () => set({ runsOn: k }), `slot-${k}`))}
-          </>
+        <DropdownMenuLabel>模型</DropdownMenuLabel>
+        {MODEL_PRESETS.filter(([p]) => !(settings && p === 'none')).map(([p, label]) =>
+          item(presetOn(p), label, () => set(modelPreset(p, settings ? s.model : null)), p),
         )}
       </DropdownMenuContent>
     </DropdownMenu>
@@ -222,7 +187,7 @@ export function ProtoBar() {
             <FastForward className="size-3.5" /> 快进
           </button>
         )}
-        {s.screen !== 'templates' && s.screen !== 'template' && <StateMenu />}
+        {(s.screen === 'onboarding' || s.modal === 'appSettings') && <StateMenu />}
         <label className="flex h-7 items-center gap-2 rounded-md px-2 text-xs text-white/85">
           <Switch checked={s.pins} onCheckedChange={(v) => set({ pins: v })} className="data-[state=checked]:bg-pin data-[state=unchecked]:bg-white/25" />
           评审标记 {DECISIONS.length} 处

@@ -1,4 +1,3 @@
-import { DSH_NAMES } from '@/data'
 import { COPY } from '@/copy'
 import { useStore } from '@/store'
 import { Button } from '@/components/ui/button'
@@ -24,15 +23,9 @@ export function Onboarding() {
             <Pin id={10} />
           </h1>
           <p className="mt-2 flex items-center gap-1.5 text-center text-muted-foreground">
-            {COPY.onboardingSub(DSH_NAMES[s.dshName].zh)}
+            {COPY.onboardingSub}
             <Pin id={11} />
           </p>
-          {s.baseLine === 'sub' && (
-            <p className="mt-1 flex items-center gap-1.5 text-xs text-subtle">
-              {COPY.builtOn}
-              <Pin id={12} />
-            </p>
-          )}
 
           <div className="mt-8 w-full divide-y rounded-[10px] border bg-card">
             {showPicker ? (
@@ -54,12 +47,8 @@ export function Onboarding() {
       </div>
       {/* Same height as the window's top strip, so the content stays centred. */}
       <div className="flex h-[52px] shrink-0 items-center justify-center gap-1.5 text-xs text-subtle">
-        {s.baseLine === 'footer' && (
-          <>
-            {COPY.builtOn}
-            <Pin id={12} />
-          </>
-        )}
+        {COPY.builtOn}
+        <Pin id={12} />
       </div>
     </div>
   )

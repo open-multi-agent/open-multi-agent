@@ -20,7 +20,7 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
-import { FormatIcon, Pin, RunsOn } from '@/components/common'
+import { FormatIcon, Pin } from '@/components/common'
 import { waitingOn } from './LineDetail'
 
 // What passed acceptance, in the reader's words. data.ts keeps the checker's wording
@@ -161,7 +161,6 @@ export function Outputs() {
                   >
                     {LINE_BY_ID[cur.from].name}
                   </button>
-                  <RunsOn className="mt-0.5 block" />
                 </aside>
               </div>
             ) : (

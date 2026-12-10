@@ -10,8 +10,6 @@ import {
   QUESTIONS,
   SCHEDULE,
   DEEPSEEK_ACCOUNT,
-  DSH_NAMES,
-  type DshName,
   type ModelSetting,
   type ProviderId,
   type DeliverableId,
@@ -44,10 +42,6 @@ export interface Toast {
  * 10 minutes expires.
  */
 export type ModelStep = 'choose' | 'signingIn' | 'signInFailed' | 'signInNoResponse' | 'signInExpired' | 'key' | 'checking'
-/** What sits where a line used to show which agent runs it; under review. */
-export type RunsOnSlot = 'none' | 'model'
-/** Where the "基于 DeepSeek Harness" line sits on the onboarding page; under review. */
-export type BaseLine = 'footer' | 'sub' | 'none'
 
 export interface KeyDraft {
   provider: ProviderId
@@ -68,12 +62,6 @@ export interface State {
   signInAuto: boolean
   keyDraft: KeyDraft
   keyError: boolean
-  /** Review options for the open naming and placement questions. */
-  dshName: DshName
-  baseLine: BaseLine
-  runsOn: RunsOnSlot
-  /** P08's page name: 模型 (proposal) or the PRD's Agent. */
-  settingsName: 'model' | 'agent'
   composerText: string
   composerTemplate: TemplateId | null
   composerSources: string[]
@@ -128,10 +116,6 @@ export const initialState: State = {
   signInAuto: false,
   keyDraft: { provider: 'deepseek', key: '', model: 'deepseek-v4-pro', url: '' },
   keyError: false,
-  dshName: 'a',
-  baseLine: 'footer',
-  runsOn: 'none',
-  settingsName: 'model',
   composerText: '',
   composerTemplate: null,
   composerSources: [],
@@ -203,7 +187,7 @@ function pageFromHash(page: string | null): Partial<State> {
 }
 
 /**
- * Deep links for review screenshots, e.g. `#p01&model=signInExpired` or `#page=p03a&slot=model`.
+ * Deep links for review screenshots, e.g. `#p01&model=signInExpired` or `#page=p03a`.
  * Unknown keys are ignored; with no hash the clickable flow starts from the beginning.
  */
 function stateFromHash(): Partial<State> {
@@ -223,12 +207,6 @@ function stateFromHash(): Partial<State> {
   if (settings) Object.assign(out, { screen: 'home', modal: 'appSettings', appSettingsTab: 'model', model: ACCOUNT_MODEL })
   const m = params.get('model') as ModelPreset | null
   if (m) Object.assign(out, modelPreset(m, settings ? ACCOUNT_MODEL : null))
-  const name = params.get('name') as DshName | null
-  if (name && name in DSH_NAMES) out.dshName = name
-  const base = params.get('base') as BaseLine | null
-  if (base) out.baseLine = base
-  if (params.get('slot') === 'model') out.runsOn = 'model'
-  if (params.get('page8') === 'agent') out.settingsName = 'agent'
   return out
 }
 

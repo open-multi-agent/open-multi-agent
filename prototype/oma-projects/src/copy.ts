@@ -3,23 +3,16 @@
 
 const permission = '工作线会自动读写文件、联网、运行命令和 git push，不逐条问你。'
 
-/** Put a space between a name and the Chinese around it when the name starts or ends with Latin text. */
-export function spaced(name: string) {
-  const head = /^[A-Za-z0-9]/.test(name) ? ' ' : ''
-  const tail = /[A-Za-z0-9]$/.test(name) ? ' ' : ''
-  return `${head}${name}${tail}`
-}
 
 export const COPY = {
   /** The permission-cost sentence (PRD 3.4). Same words on onboarding and on the home composer. */
   permission,
   // ---- P01 first run: give the built-in harness a model (12-10, first release on DSH only). ----
   onboardingTitle: '接一个模型就能开始',
-  /** `name` is the harness name under review; empty (the proposal) names nothing and talks about the model. */
-  onboardingSub: (name: string) =>
-    name ? `项目由${spaced(name)}来跑，它随 OMA Projects 一起装好了。` : 'OMA Projects 用它拆目标、跑工作线、验收成品，之后可以在设置里换。',
+  /** The interface talks about the model and never names the harness (Jack, 12-10). */
+  onboardingSub: 'OMA Projects 用它拆目标、跑工作线、验收成品，之后可以在设置里换。',
   onboardingCta: '开始使用',
-  /** Built-on line (positioning one-pager, 12-10). Where it sits on onboarding is under review. */
+  /** Built-on line (positioning one-pager, 12-10); on onboarding it sits in the footer (Jack, 12-10). */
   builtOn: '基于 DeepSeek Harness',
   accountLabel: 'DeepSeek 账号',
   accountDesc: '在浏览器里登录，用量从账号余额里扣',
@@ -51,7 +44,7 @@ export const COPY = {
   modelLine: (model: string) => `模型 ${model}`,
   changeModel: '换一个',
   // ---- P08 app settings: the model page. ----
-  settingsNav: (name: 'model' | 'agent') => (name === 'agent' ? 'Agent' : '模型'),
+  settingsNav: '模型',
   settingsModel: '模型',
   settingsChangeModel: '换模型',
   builtOnVersion: (v: string) => `基于 DeepSeek Harness ${v}`,
@@ -83,8 +76,7 @@ export const COPY = {
 export const COPY_EN = {
   permission: 'Work lines read and write files, go online, run commands, and git push on their own, without asking each time.',
   onboardingTitle: 'Add a model to get started',
-  onboardingSub: (name: string) =>
-    name ? `Projects run on ${name}, which comes installed with OMA Projects.` : 'OMA Projects uses it to plan, run the work lines, and check the results. You can change it later in Settings.',
+  onboardingSub: 'OMA Projects uses it to plan, run the work lines, and check the results. You can change it later in Settings.',
   onboardingCta: 'Get started',
   builtOn: 'Built on DeepSeek Harness',
   accountLabel: 'DeepSeek account',
@@ -115,7 +107,7 @@ export const COPY_EN = {
   haveKey: (provider: string, who: string) => `${provider} · API key ending ${who}`,
   modelLine: (model: string) => `Model ${model}`,
   changeModel: 'Change',
-  settingsNav: (name: 'model' | 'agent') => (name === 'agent' ? 'Agent' : 'Model'),
+  settingsNav: 'Model',
   settingsModel: 'Model',
   settingsChangeModel: 'Change model',
   builtOnVersion: (v: string) => `Built on DeepSeek Harness ${v}`,
@@ -134,11 +126,14 @@ export interface Decision {
   alt: string
   /** Still open: shown as 待定 instead of 已定. */
   pending?: boolean
+  /** When Jack settled it, shown in place of 已定, e.g. "Jack 12-10 定". */
+  settled?: string
 }
 
 // Review markers (prototype only, off by default). Each is pinned where it applies.
 // Jack settled 1 to 9 on 2026-12-06 and the PRD was updated to match. 10 to 17
-// come from the 12-10 decision to ship the first release on DSH only and are still open.
+// come from the 12-10 decision to ship the first release on DSH only; Jack settled all
+// eight as proposed on 2026-12-10, and the PRD was updated to match.
 export const DECISIONS: Decision[] = [
   {
     id: 1,
@@ -219,16 +214,16 @@ export const DECISIONS: Decision[] = [
     chose: '标题「接一个模型就能开始」，下面一组两行：DeepSeek 账号（登录）在前，API key（填 key）在后；再下面是权限那句和「开始使用」。有模型才能点「开始使用」。不检测、不展示任何其他 Agent。',
     why: '首发只用 DSH，用户唯一要做的是给它一个模型。去掉命令行 Agent 那组后，这页只剩一个决定，一眼看完。',
     alt: '账号登录做成大按钮、key 收成一行小字链接：账号路径更显眼，但不用 DeepSeek 的人第一眼像是被要求注册 DeepSeek。',
-    pending: true,
+    settled: '12-10',
   },
   {
     id: 11,
     page: '全局',
     title: '底座在界面上怎么称呼',
-    chose: '不点名，只说「模型」。引导页副标题写「OMA Projects 用它拆目标、跑工作线、验收成品，之后可以在设置里换。」，应用设置那页叫「模型」，底座只在「基于 DeepSeek Harness」那一行出现。控制条「状态」可以切到「DSH」「内置 DSH」看效果。',
+    chose: '不点名，只说「模型」。引导页副标题写「OMA Projects 用它拆目标、跑工作线、验收成品，之后可以在设置里换。」，应用设置那页叫「模型」，底座只在「基于 DeepSeek Harness」那一行出现。',
     why: '「内置」是相对本机命令行 Agent 说的，只剩一家就没有对照了；用户能选的只有模型。要直呼它的地方只剩引导页副标题和应用设置那一行，两处都可以改说「模型」。',
     alt: '叫「DSH」或「内置 DSH」：第一屏多一个用户不认识的缩写，要读到页面最底下那行才知道是什么。',
-    pending: true,
+    settled: '12-10',
   },
   {
     id: 12,
@@ -237,7 +232,7 @@ export const DECISIONS: Decision[] = [
     chose: '引导页放在最底下一行小字，和窗口顶部留白对称；应用设置模型页放在那一组下面，带版本号。',
     why: '交代底座出处，又不和标题、按钮抢注意力。称呼不点名的话，这是界面上唯一提到底座的地方。',
     alt: '放在副标题下面：第一屏多一行要读的字；不放：对外定位要求写「基于 DeepSeek Harness」，界面上就没有出处了。',
-    pending: true,
+    settled: '12-10',
   },
   {
     id: 13,
@@ -246,16 +241,16 @@ export const DECISIONS: Decision[] = [
     chose: '点「填 key」在原地展开：提供方、API key、模型；选「其他（兼容 OpenAI 接口）」时多一项地址。提供方先列 DeepSeek，再列几家常用的。点「验证并使用」先发一次请求，通过才算有模型；没通过在 key 下面写一句原因。',
     why: 'DSH 存 key 时只看有没有填，不看对不对，错 key 要到第一个项目跑起来才报错，所以在这里验一次。DSH 能接四十来家提供方，下拉里只列常用的，其余走最后一项。',
     alt: '不验证直接用：表单少一步，但错 key 要到第一个项目里才出错。下拉里列全四十来家：常用的反而难找。',
-    pending: true,
+    settled: '12-10',
   },
   {
     id: 14,
     page: 'P08',
     title: '应用设置：页名和内容',
-    chose: '左边一项叫「模型」，页里只有一行：当前模型和接法，右边「换模型」，点了在原地展开和引导页一样的两种接法；下面一行小字写底座版本。没有命令行 Agent 那组、「重新检测」和「默认 Agent」。控制条「状态」可以把页名切成「Agent」。',
+    chose: '左边一项叫「模型」，页里只有一行：当前模型和接法，右边「换模型」，点了在原地展开和引导页一样的两种接法；下面一行小字写底座版本。没有命令行 Agent 那组、「重新检测」和「默认 Agent」。',
     why: '只剩一家，没有要检测、要选的东西。用户来这页只为看和换模型，页名就叫它要找的东西。',
     alt: '照 PRD 叫「Agent」：点进去只有模型，名不副实。首发后命令行 Agent 回来时，再改回「Agent」并加一组。',
-    pending: true,
+    settled: '12-10',
   },
   {
     id: 15,
@@ -264,16 +259,16 @@ export const DECISIONS: Decision[] = [
     chose: '左边一项照 PRD 的建议叫「模型与并行上限」。里面两行：「模型」只显示当前模型，右边「去应用设置换」，点了打开应用设置的模型页；「同时运行」照旧加减。',
     why: '模型是整个应用共用的一个设置，在项目里改，用户会以为只改了这个项目；但打开项目设置的人想知道这个项目用什么跑，所以显示出来，再给一个去处。',
     alt: '每个项目单独选模型：多一个概念，等有人要再加。不放模型这一行：页名里的「模型」就落空了。页名仍叫「运行」：和其他三项一样短，但看不出里面有模型。',
-    pending: true,
+    settled: '12-10',
   },
   {
     id: 16,
     page: 'P02 / P03 / P04 / P05',
     title: '原来写 Agent 名的地方',
-    chose: '直接去掉，不换成别的：计划卡片上选哪家 Agent 的下拉、看板卡片和工作线详情里的 Agent 名、首页输入框旁的协调者选择、收件箱里的 Agent 名、成品旁「出自」下面的 Agent 名。「可以换 Agent」这类提示语一起改掉。控制条「状态」可以切到「换成模型名」看效果。',
+    chose: '直接去掉，不换成别的：计划卡片上选哪家 Agent 的下拉、看板卡片和工作线详情里的 Agent 名、首页输入框旁的协调者选择、收件箱里的 Agent 名、成品旁「出自」下面的 Agent 名。「可以换 Agent」这类提示语一起改掉。',
     why: '每条线都用同一个模型，每张卡上重复同一个名字不给信息。去掉后卡片只剩名字、理由和交付，这些页的其他版式不动。',
     alt: '换成模型名：四张卡写同一个 deepseek-v4-pro，看着像每条线可以选不同的模型，其实不能。',
-    pending: true,
+    settled: '12-10',
   },
   {
     id: 17,
@@ -282,6 +277,6 @@ export const DECISIONS: Decision[] = [
     chose: '都在「DeepSeek 账号」那一行就地显示，右边按钮换成「重新登录」。没收到结果写「没有收到登录结果，可能是网络问题，检查网络后重试。」；其他失败写「登录没有完成，请重试。」；10 分钟没登完写「登录已超时，请重新登录。」。等待时给「复制登录链接」和「取消」。',
     why: '状态和文案的分法照 DSH 自己的账号登录：只有没收到响应才提网络，其他失败一律请重试；10 分钟是 DSH 的默认超时。就地显示、不另开弹窗，下面的「填 key」一直在，登不上可以直接换。',
     alt: '照 DSH 桌面版另弹一个登录对话框：多一层，而引导页本身就是在做这件事。',
-    pending: true,
+    settled: '12-10',
   },
 ]

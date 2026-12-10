@@ -8,28 +8,21 @@
 /** The harness that ships inside the app, pinned to one version. */
 export const DSH = { version: '0.2.3-alpha.4' }
 
-/**
- * How the interface names the built-in harness, still under review. 'a' (the proposal)
- * names nothing: the user picks a model, and the harness is credited once as "基于 DeepSeek Harness".
- */
-export type DshName = 'a' | 'b' | 'c'
-export const DSH_NAMES: Record<DshName, { zh: string; en: string; label: string }> = {
-  a: { zh: '', en: '', label: '不点名，只说「模型」' },
-  b: { zh: 'DSH', en: 'DSH', label: 'DSH' },
-  c: { zh: '内置 DSH', en: 'Built-in DSH', label: '内置 DSH' },
-}
+// The interface never names the harness (Jack, 12-10): the user picks a model, and the
+// harness is credited once as "基于 DeepSeek Harness".
 
 // ---------- Models (P01, P08) ----------
 // DSH takes a model in two ways (checked against dsh-v0.2.3-alpha.4): sign in with a
 // DeepSeek account in the browser, billed to that account's balance, or an API key.
 // Keys go through DSH's DeepSeek route or its multi-provider route, whose catalog lists
-// about forty providers. DeepSeek's model names come from DSH's own catalog; the other
-// providers' model names are sample data.
+// about forty providers. DeepSeek's model names come from DSH's own catalog; the others come
+// from the catalog of the multi-provider library DSH pins (pi-ai 1.8.0), picking two per provider.
+// That catalog also lists a sign-in channel for ChatGPT accounts, which is not offered here.
 
 /** The signed-in DeepSeek account, masked the way the platform masks it. */
 export const DEEPSEEK_ACCOUNT = { masked: '138****6021', models: ['deepseek-v4-pro', 'deepseek-flash'] }
 
-export type ProviderId = 'deepseek' | 'openai' | 'google' | 'moonshot' | 'zhipu' | 'openrouter' | 'custom'
+export type ProviderId = 'deepseek' | 'openai' | 'anthropic' | 'google' | 'moonshot' | 'zhipu' | 'openrouter' | 'custom'
 export interface Provider {
   id: ProviderId
   name: string
@@ -41,10 +34,11 @@ export interface Provider {
 /** A short list picked from DSH's catalog, DeepSeek first; anything else goes through the last entry. */
 export const PROVIDERS: Provider[] = [
   { id: 'deepseek', name: 'DeepSeek', models: ['deepseek-v4-pro', 'deepseek-flash'] },
-  { id: 'openai', name: 'OpenAI', models: ['gpt-5.5', 'gpt-5.5-mini'] },
-  { id: 'google', name: 'Google Gemini', models: ['gemini-3-pro', 'gemini-3-flash'] },
-  { id: 'moonshot', name: '月之暗面 Kimi', models: ['kimi-k2.5'] },
-  { id: 'zhipu', name: '智谱 GLM', models: ['glm-5'] },
+  { id: 'openai', name: 'OpenAI', models: ['gpt-5.5', 'gpt-5.4-mini'] },
+  { id: 'anthropic', name: 'Anthropic', models: ['claude-sonnet-5-5', 'claude-opus-5-5'] },
+  { id: 'google', name: 'Google Gemini', models: ['gemini-3.1-pro-preview', 'gemini-3.5-flash'] },
+  { id: 'moonshot', name: '月之暗面 Kimi', models: ['kimi-k3', 'kimi-k3.1-pro'] },
+  { id: 'zhipu', name: '智谱 GLM', models: ['glm-5.4', 'glm-5.3'] },
   { id: 'openrouter', name: 'OpenRouter', models: ['deepseek/deepseek-v4-pro', 'openai/gpt-5.5'] },
   { id: 'custom', name: '其他（兼容 OpenAI 接口）', models: [], needsUrl: true },
 ]

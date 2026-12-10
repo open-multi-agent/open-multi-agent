@@ -20,7 +20,7 @@ import {
 import { cn } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
-import { FormatIcon, Logo, Pin, ProgressRing, RunsOn, StatusIcon, STATUS_LABEL } from '@/components/common'
+import { FormatIcon, Logo, Pin, ProgressRing, StatusIcon, STATUS_LABEL } from '@/components/common'
 import { QuestionAnswer } from '@/components/Question'
 import { LineDetail, lineNow, waitingOn } from './LineDetail'
 import { Outputs } from './Deliverables'
@@ -354,7 +354,6 @@ function PlanCard({ l }: { l: Line }) {
           <p className="mt-0.5 text-[13px] leading-5 text-muted-foreground">{l.reason}</p>
           <div className="mt-2.5 flex min-w-0 items-center gap-2">
             {/* First release (12-10): every line runs on the same model, so there is no agent to pick here. */}
-            <RunsOn />
             <span className="truncate text-xs text-subtle">交：{outs}</span>
           </div>
         </>
@@ -489,7 +488,6 @@ function CardHead({ l, trailing }: { l: Line; trailing?: ReactNode }) {
   return (
     <div className="flex items-start gap-2">
       <span className="min-w-0 flex-1 text-[13px] leading-5 font-medium">{l.name}</span>
-      <RunsOn className="leading-5" />
       {trailing}
     </div>
   )
@@ -643,7 +641,6 @@ function QueuedCard({ l }: { l: Line }) {
     <div className="rounded-[10px] border border-dashed p-3">
       <div className="flex items-start gap-2">
         <span className="min-w-0 flex-1 text-[13px] leading-5 font-medium text-muted-foreground">{l.name}</span>
-        <RunsOn className="leading-5" />
       </div>
       <p className="mt-0.5 text-xs text-subtle">{waitingOn(s, l.id) ?? '排队中'}</p>
       {deps.length > 0 && (
