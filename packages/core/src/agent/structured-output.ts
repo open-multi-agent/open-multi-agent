@@ -49,8 +49,14 @@ export function buildStructuredOutputInstruction(schema: ZodSchema): string {
  *    tried first only when it encloses the object slice, otherwise the
  *    object slice is tried first, falling back to the other shape when
  *    that slice fails to parse
+ * 4. Neither slice parses because prose around the JSON holds its own
+ *    braces (`{name}` placeholders, `if (x) { ... }`): every balanced
+ *    top-level `{...}` object is tried, and the object is returned when
+ *    exactly one of them parses. Bracket spans are not candidates here, so
+ *    a `[1]` citation or a `- [ ]` checkbox never becomes the answer
  *
- * @throws {Error} when no valid JSON can be extracted
+ * @throws {Error} when no valid JSON can be extracted, or when several
+ *   separate JSON objects parse and none of them is clearly the answer
  */
 export function extractJSON(raw: string): unknown {
   let trimmed = raw.trim()
@@ -119,9 +125,68 @@ export function extractJSON(raw: string): unknown {
     }
   }
 
+  // Case 4: the slices above run from the first opening to the last closing
+  // bracket, so a brace in the surrounding prose (`{"accept": true}` followed
+  // by "the {name} placeholder is unused") makes both of them invalid even
+  // though the reply holds exactly one JSON object. Try each balanced
+  // top-level object instead. More than one parsing object is ambiguous (a
+  // draft verdict in the reasoning, then the final one), so it still throws.
+  const objectSpans = balancedSpans(trimmed).filter(([start]) => trimmed[start] === '{')
+  const parsed = objectSpans.flatMap(([start, end]) => {
+    try {
+      return [JSON.parse(trimmed.slice(start, end + 1)) as unknown]
+    } catch {
+      return []
+    }
+  })
+  if (parsed.length === 1) return parsed[0]
+
   throw new Error(
     `Failed to extract JSON from output. Raw output begins with: "${trimmed.slice(0, 100)}"`,
   )
+}
+
+/**
+ * Return the `[start, end]` index pairs of every top-level balanced `{...}`
+ * or `[...]` span in `text`, in source order. Quotes only delimit strings
+ * inside a bracket, so a stray `"` in prose cannot hide what follows; a
+ * closing bracket that does not match the innermost open one is ignored.
+ * An opening bracket that never closes does not swallow the spans inside it.
+ */
+function balancedSpans(text: string): Array<[number, number]> {
+  const open: Array<{ readonly char: '{' | '['; readonly index: number }> = []
+  const closed: Array<{ readonly start: number; readonly end: number; readonly parent: number }> = []
+  let inString = false
+  let escape = false
+
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i]!
+    if (escape) {
+      escape = false
+      continue
+    }
+    if (inString) {
+      if (ch === '\\') escape = true
+      else if (ch === '"') inString = false
+      continue
+    }
+    if (ch === '"' && open.length > 0) {
+      inString = true
+    } else if (ch === '{' || ch === '[') {
+      open.push({ char: ch, index: i })
+    } else if (ch === '}' || ch === ']') {
+      const top = open.at(-1)
+      if (top === undefined || top.char !== (ch === '}' ? '{' : '[')) continue
+      open.pop()
+      closed.push({ start: top.index, end: i, parent: open.at(-1)?.index ?? -1 })
+    }
+  }
+
+  const unclosed = new Set(open.map((entry) => entry.index))
+  return closed
+    .filter((span) => span.parent === -1 || unclosed.has(span.parent))
+    .sort((a, b) => a.start - b.start)
+    .map((span) => [span.start, span.end])
 }
 
 // ---------------------------------------------------------------------------

@@ -22,6 +22,12 @@
 - `AISdkAdapter.stream()` ends in `error` instead of `done` when the AI SDK
   stream stops without a `finish` part, as an aborted call does. An aborted
   stream's error carries the caller's abort reason.
+- `extractJSON()` finds the JSON object in a reply whose surrounding prose has
+  braces of its own, such as a verdict followed by "the `{name}` placeholder is
+  unused" or reasoning that quotes `if (x) { ... }`. Such replies used to throw,
+  so structured output retried, a judge scorer failed, and a consensus judge
+  counted an accepting verdict as dissent. A reply with two separate parsing
+  objects still throws.
 
 ## 1.27.0 - 2026-12-04
 
