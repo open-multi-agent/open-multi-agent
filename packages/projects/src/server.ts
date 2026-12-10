@@ -2,7 +2,7 @@ import { createReadStream } from 'node:fs'
 import { stat } from 'node:fs/promises'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
-import { extname, join, resolve, sep } from 'node:path'
+import { dirname, extname, join, resolve, sep } from 'node:path'
 import { AGENT_IDS, isAgentId } from './agents/catalog.js'
 import { AgentRegistry } from './agents/registry.js'
 import { ProjectFormatError, ProjectInputError, ProjectStore, type CreateProjectInput } from './projects.js'
@@ -10,6 +10,9 @@ import { defaultConfigDir, SETTINGS_FILE } from './settings.js'
 import { createCoordinator, DEFAULT_COORDINATOR_SETTINGS, loadCoordinatorSettings, type CoordinatorSettings } from './coordinator/settings.js'
 import type { Coordinator } from './coordinator/coordinator.js'
 import { RunManager, type ReviewHook } from './runs/manager.js'
+import { startWorkline as startDriver } from './drivers/index.js'
+import { defaultDshHome, loadDshHarnessFactory } from './dsh/runtime.js'
+import { DshRuntimes } from './dsh/runtimes.js'
 import { RunInputError } from './runs/store.js'
 import type { AnswerSource, RunUpdate } from './runs/types.js'
 
@@ -42,6 +45,18 @@ export interface StartServerOptions {
   readonly runs?: RunManager
   /** Checks a finished workline's deliverables; passed to the run manager built here. */
   readonly review?: ReviewHook
+  /**
+   * What runs worklines; see `RunManagerOptions.runtime`. Defaults to `dsh`
+   * when `OMA_PROJECTS_RUNTIME=dsh`, else `agents`. Ignored when `runs` is given.
+   */
+  readonly runtime?: 'agents' | 'dsh'
+  /**
+   * DSH runtimes for the `dsh` runtime, for example with a stand-in SDK in
+   * tests. Built from the environment when absent: `OMA_DSH_HOME` (default
+   * `dsh/` next to the settings file), `OMA_DSH_PROVIDER`, `OMA_DSH_MODEL`, and the
+   * runtime folder from `OMA_DSH_RUNTIME_DIR`. Closed with the server.
+   */
+  readonly dsh?: DshRuntimes
 }
 
 export interface RunningServer {
@@ -74,6 +89,19 @@ class HttpError extends Error {
   }
 }
 
+/** DSH runtimes configured from the environment; see `StartServerOptions.dsh`. */
+function dshFromEnv(env: NodeJS.ProcessEnv, configDir: string): DshRuntimes {
+  const value = (name: string) => env[name]?.trim() || undefined
+  const provider = value('OMA_DSH_PROVIDER')
+  const model = value('OMA_DSH_MODEL')
+  return new DshRuntimes({
+    loadHarness: () => loadDshHarnessFactory(),
+    dshHome: value('OMA_DSH_HOME') ?? defaultDshHome(configDir),
+    ...(provider ? { provider } : {}),
+    ...(model ? { model } : {}),
+  })
+}
+
 /** Start the local service: the JSON API under `/api/` and the web UI everywhere else. */
 export async function startServer(options: StartServerOptions): Promise<RunningServer> {
   const host = options.host ?? '127.0.0.1'
@@ -90,9 +118,19 @@ export async function startServer(options: StartServerOptions): Promise<RunningS
     console.error(`Coordinator settings in ${settingsFile} are invalid; using the default. ${(error as Error).message}`)
   }
   const coordinator = createCoordinator(coordinatorSettings)
+  const runtime = options.runtime ?? (process.env.OMA_PROJECTS_RUNTIME === 'dsh' ? 'dsh' : 'agents')
+  const dsh = options.runs ? undefined : runtime === 'dsh' ? (options.dsh ?? dshFromEnv(process.env, dirname(settingsFile))) : undefined
   const runs =
     options.runs ??
-    new RunManager({ store, agents, ...(options.review ? { review: options.review } : {}), restartCoordinator: () => coordinator.restart() })
+    new RunManager({
+      store,
+      agents,
+      ...(options.review ? { review: options.review } : {}),
+      restartCoordinator: () => coordinator.restart(),
+      ...(dsh
+        ? { runtime: 'dsh' as const, startWorkline: (o) => (o.agent === 'dsh' ? dsh.startWorkline(o) : startDriver(o)) }
+        : {}),
+    })
   const server = createServer((req, res) => {
     handle(req, res).catch((error: unknown) => sendError(res, error))
   })
@@ -149,7 +187,12 @@ export async function startServer(options: StartServerOptions): Promise<RunningS
     server,
     close: async () => {
       // Agents stop first, so their worklines are saved as paused before the service goes away.
-      await runs.close()
+      try {
+        await runs.close()
+      } finally {
+        // Then the DSH runtimes, so no DSH process outlives the service.
+        await dsh?.close()
+      }
       await new Promise<void>((resolveClose, rejectClose) => {
         server.close((error) => (error ? rejectClose(error) : resolveClose()))
         server.closeAllConnections()

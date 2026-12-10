@@ -1,9 +1,9 @@
 import { startClaudeCode } from './claude-code.js'
 import { startCodex } from './codex.js'
-import type { WorklineAgentId } from './events.js'
+import type { LocalWorklineAgentId } from './events.js'
 import type { StartWorklineOptions, WorklineRun } from './session.js'
 
-export const WORKLINE_AGENTS: readonly WorklineAgentId[] = ['claude-code', 'codex']
+export const WORKLINE_AGENTS: readonly LocalWorklineAgentId[] = ['claude-code', 'codex']
 
 /**
  * Start one workline on a local agent in its headless mode, with every
@@ -16,6 +16,8 @@ export function startWorkline(options: StartWorklineOptions): WorklineRun {
       return startClaudeCode(options)
     case 'codex':
       return startCodex(options)
+    case 'dsh':
+      throw new Error('DSH worklines run in a DSH runtime, not as a process: start them with DshRuntimes.startWorkline.')
     default:
       throw new Error(`Unknown workline agent "${String((options as { agent: unknown }).agent)}"; expected ${WORKLINE_AGENTS.join(' or ')}`)
   }

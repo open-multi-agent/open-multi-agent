@@ -42,6 +42,12 @@ export type FailureNextStep =
   | 'change_settings'
   /** Show the raw error. */
   | 'view_details'
+  /**
+   * Add credit to the model account, or enter another API key, then run again.
+   * For built-in DSH, whose prepaid balance has no reset to wait for and no
+   * other agent to switch to.
+   */
+  | 'top_up'
 
 export const FAILURE_NEXT_STEP: Readonly<Record<FailureCategory, FailureNextStep>> = {
   signed_out: 'sign_in',
@@ -72,6 +78,8 @@ export interface FailureSignals {
   codexErrorInfo?: unknown
   /** Claude Code's `error` field on a failed assistant message or `api_retry` line (`authentication_failed`, `rate_limit`, ...). */
   claudeError?: string | null
+  /** DSH's provider-neutral `LlmFailure.code` (`AUTH`, `QUOTA`, `RATE_LIMIT`, ...). */
+  dshErrorCode?: string | null
 }
 
 // Only a failed start of the agent itself: an ENOENT from a missing settings
@@ -114,6 +122,30 @@ const CLAUDE_ERRORS: Readonly<Record<string, FailureCategory>> = {
   server_error: 'upstream',
 }
 
+/**
+ * DSH `LlmFailure.code` values that decide a category on their own. DSH
+ * already tells a used-up balance (`QUOTA`, from HTTP 402 or quota wording)
+ * from a short-term limit (`RATE_LIMIT`), so the code wins over text.
+ */
+const DSH_CODES: Readonly<Record<string, FailureCategory>> = {
+  AUTH: 'signed_out',
+  MISSING_CREDENTIAL: 'signed_out',
+  INVALID_CREDENTIAL: 'signed_out',
+  ACCOUNT_SIGN_IN_REQUIRED: 'signed_out',
+  ACCOUNT_TOKEN_INVALID: 'signed_out',
+  QUOTA: 'quota_exhausted',
+  ACCOUNT_QUOTA: 'quota_exhausted',
+  RATE_LIMIT: 'rate_limited',
+  SERVER: 'upstream',
+  TRANSPORT: 'upstream',
+  TIMEOUT: 'upstream',
+  STREAM_CLOSED: 'upstream',
+  EMPTY_RESPONSE: 'upstream',
+  INVALID_REQUEST: 'bad_config',
+  UNKNOWN_MODEL: 'bad_config',
+  MODEL_UNSUPPORTED: 'bad_config',
+}
+
 function fromHttpStatus(status: number): FailureCategory | undefined {
   if (status === 401) return 'signed_out'
   if (status === 402) return 'quota_exhausted'
@@ -148,6 +180,12 @@ export function classifyFailure(signals: FailureSignals): FailureClassification 
   if (signals.spawnErrorCode === 'ENOENT' || signals.spawnErrorCode === 'EACCES') return make('not_installed', signals.spawnErrorCode)
   // 127: a shell could not find the command; 9009: cmd.exe could not.
   if (signals.exitCode === 127 || signals.exitCode === 9009) return make('not_installed', `exit code ${signals.exitCode}`)
+  const dshCode = signals.dshErrorCode ?? ''
+  const dsh = DSH_CODES[dshCode]
+  if (dsh) {
+    // Built-in DSH is the only agent, so a used-up balance is topped up, not switched away from.
+    return dsh === 'quota_exhausted' ? { category: dsh, next: 'top_up', matched: dshCode } : make(dsh, dshCode)
+  }
   const text = signals.text ?? ''
   const quota = QUOTA_TEXT.exec(text)
   if (quota) return make('quota_exhausted', quota[0])
