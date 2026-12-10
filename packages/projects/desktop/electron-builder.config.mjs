@@ -1,9 +1,20 @@
 // electron-builder configuration for the OMA Projects desktop app.
 // `npm run build` must run first: signing decisions come from dist/signing.js.
-import { existsSync } from 'node:fs'
+import fs, { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { Arch } from 'electron-builder'
+import gracefulFs from 'graceful-fs'
 import { signingPlan } from './dist/signing.js'
+
+// Before it signs, electron-builder's signer (@electron/osx-sign) looks for the
+// files to sign by opening every file in the app at once, with no limit on how
+// many are open. The DSH runtime alone has about 42,000 files, so the walk runs
+// past the open-file limit (256 on CI runners) and fails with EMFILE.
+// graceful-fs makes `fs` queue an open that hits the limit and retry it when
+// another file closes. electron-builder loads the signer only when it signs,
+// after this file, so the signer gets the patched `fs`. If a later version
+// loads it earlier, the pull request dmg build fails with EMFILE again.
+gracefulFs.gracefulify(fs)
 
 const plan = signingPlan(process.env)
 for (const note of plan.notes) console.log(`signing: ${note}`)

@@ -20,6 +20,7 @@
     "@types/node": "22.19.15",
     "electron": "44.11.5",
     "electron-builder": "26.18.0",
+    "graceful-fs": "4.2.12",
     "typescript": "5.9.3"
   }
 }
