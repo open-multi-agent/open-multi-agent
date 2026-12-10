@@ -7,8 +7,9 @@
 //
 // It also installs the pinned DSH runtime from dsh-runtime's own lockfile into
 // stage/dsh-<arch>/dsh-runtime, once for each architecture in OMA_STAGE_ARCHS
-// (a comma-separated list; this Mac's by default). electron-builder adds the
-// one for each build's architecture as Resources/service/dsh-runtime.
+// (a comma-separated list; this Mac's by default), and removes its source maps
+// and type declarations. electron-builder adds the one for each build's
+// architecture as Resources/service/dsh-runtime.
 //
 // Run `npm run build -w @open-multi-agent/projects` at the repository root
 // first. Then this script starts the staged service with plain Node and loads
@@ -17,7 +18,7 @@
 // architecture (scripts/check-dsh.mjs).
 import { spawn } from 'node:child_process'
 import { constants } from 'node:fs'
-import { cp, mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises'
+import { cp, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join, relative, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -162,6 +163,25 @@ for (const arch of archs) {
   for (const file of ['package.json', 'package-lock.json']) await cp(join(projects, 'dsh-runtime', file), join(dir, file))
   console.log(`stage: installing the DSH runtime for ${process.platform}-${arch}`)
   await exec('npm', ['ci', '--ignore-scripts', '--no-audit', '--no-fund', '--omit=dev', `--os=${process.platform}`, `--cpu=${arch}`], { cwd: dir })
+  // Half of the installed files are source maps and type declarations. The
+  // first time someone opens the app, macOS checks every file in it against
+  // the signature and scans it before the app starts, so each file left out
+  // shortens that wait.
+  let kept = 0
+  let dropped = 0
+  let droppedBytes = 0
+  for (const entry of await readdir(dir, { recursive: true, withFileTypes: true })) {
+    if (!entry.isFile()) continue
+    if (skipBuildNoise(entry.name)) {
+      kept += 1
+      continue
+    }
+    const file = join(entry.parentPath, entry.name)
+    droppedBytes += (await lstat(file)).size
+    await rm(file)
+    dropped += 1
+  }
+  console.log(`stage: removed ${dropped} source maps and type declarations (${Math.round(droppedBytes / 1e6)} MB) from the ${arch} DSH runtime; ${kept} files stay`)
 }
 
 // Start a copy of the staged service with plain Node, outside this checkout

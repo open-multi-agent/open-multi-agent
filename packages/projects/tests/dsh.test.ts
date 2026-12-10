@@ -33,7 +33,9 @@ import {
   PERMISSION_ENV,
   pingControl,
   prepareDshHome,
+  runsTranslated,
   sessionActivity,
+  startFailureMessage,
   type DshHarness,
   type DshHarnessOptions,
   type DshNotification,
@@ -832,6 +834,27 @@ describe('DshRuntimes', () => {
     const { run, events } = start('a')
     expect(await run.done).toMatchObject({ ok: false, reason: 'failed', error: 'DSH could not start: The DSH runtime is not installed in /nowhere. Run "npm ci" in that folder.' })
     expect(strip(events).find((e) => e.type === 'error')).toMatchObject({ category: 'not_installed', next: 'install' })
+  })
+
+  it('says a handshake that timed out was a DSH still loading, and names Rosetta when the Intel build runs translated', async () => {
+    const timeout = Object.assign(new Error('initialize timed out after 60000ms waiting for dsh profile "sdk"'), { name: 'RequestTimeoutError' })
+    behaviors.push({ startError: timeout })
+    const { run } = start('a')
+    const result = await run.done
+    expect(result).toMatchObject({ ok: false, reason: 'failed' })
+    expect(result.error).toBe(startFailureMessage(timeout))
+    expect(result.error).toMatch(/^DSH could not start: initialize timed out after 60000ms waiting for dsh profile "sdk"\. DSH was (running and )?still loading/)
+
+    expect(startFailureMessage(timeout, false)).toBe('DSH could not start: initialize timed out after 60000ms waiting for dsh profile "sdk". DSH was running and still loading when the time ran out.')
+    expect(startFailureMessage(timeout, true)).toMatch(/still loading: this is the Intel build of OMA Projects running under Rosetta on an Apple silicon Mac/)
+    // A DSH that exited is not a slow start, translated or not.
+    const exited = Object.assign(new Error('DeepSeek Harness runtime exited'), { name: 'TransportClosedError' })
+    expect(startFailureMessage(exited, true)).toBe('DSH could not start: DeepSeek Harness runtime exited')
+
+    expect(runsTranslated('darwin', 'x64', 'Apple M1')).toBe(true)
+    expect(runsTranslated('darwin', 'x64', 'Intel(R) Core(TM) i7-9750H CPU @ 2.60GHz')).toBe(false)
+    expect(runsTranslated('darwin', 'arm64', 'Apple M1')).toBe(false)
+    expect(runsTranslated('linux', 'x64', 'Apple M1')).toBe(false)
   })
 
   it('closes an idle runtime after the idle time and every runtime on close', async () => {

@@ -8,7 +8,7 @@ import { signingPlan } from './dist/signing.js'
 
 // Before it signs, electron-builder's signer (@electron/osx-sign) looks for the
 // files to sign by opening every file in the app at once, with no limit on how
-// many are open. The DSH runtime alone has about 42,000 files, so the walk runs
+// many are open. The DSH runtime alone has about 21,000 files, so the walk runs
 // past the open-file limit (256 on CI runners) and fails with EMFILE.
 // graceful-fs makes `fs` queue an open that hits the limit and retry it when
 // another file closes. electron-builder loads the signer only when it signs,
@@ -51,6 +51,8 @@ export default {
       if (!existsSync(required)) throw new Error(`The ${arch} app has no ${required}. Run npm run stage with OMA_STAGE_ARCHS including ${arch}.`)
     }
     if (existsSync(join(modules, `node-addon-require-builtin-darwin-${other}`))) throw new Error(`The ${arch} app carries DSH's ${other} native parts.`)
+    // `npm run stage` removes the runtime's source maps and type declarations; a runtime staged another way still has them.
+    if (existsSync(join(modules, '@deepseek-ai', 'dsh-sdk-client', 'lib', 'types', 'index.d.ts'))) throw new Error(`The ${arch} app carries DSH's type declarations. Stage the runtime with npm run stage.`)
   },
   asar: true,
   electronLanguages: ['en', 'zh_CN'],

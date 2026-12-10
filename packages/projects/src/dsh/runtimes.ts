@@ -21,6 +21,7 @@
  * plugin answers on its control channel.
  */
 import { rm } from 'node:fs/promises'
+import { cpus } from 'node:os'
 import { cleanAgentEnv } from '../env.js'
 import type { StartWorklineOptions, WorklineRun } from '../drivers/session.js'
 import { pingControl } from './control.js'
@@ -31,8 +32,37 @@ import { DshWorkline } from './workline.js'
 
 /** A runtime with no workline for this long is closed. */
 export const DEFAULT_IDLE_CLOSE_MS = 120_000
-/** The first start creates the profile in the DSH home and can take several seconds. */
+/**
+ * How long DSH gets to answer the SDK handshake. Measured on an M1 with the
+ * packaged app: under 1 s, and 2 to 3 s the first time after an install, when
+ * nothing is cached and the profile is created in the DSH home. The only
+ * healthy start seen near the limit is the Intel build under Rosetta (see
+ * {@link runsTranslated}): 34 to 53 s.
+ */
 export const INITIALIZE_TIMEOUT_MS = 60_000
+
+/**
+ * True for an Intel build that macOS is translating on an Apple silicon Mac
+ * (Rosetta). Rosetta translates again the machine code V8 compiles while DSH
+ * loads, so the handshake takes tens of times longer than on either native
+ * build. An Intel Mac reports an Intel CPU here.
+ */
+export function runsTranslated(platform: string = process.platform, arch: string = process.arch, cpuModel: string = cpus()[0]?.model ?? ''): boolean {
+  return platform === 'darwin' && arch === 'x64' && cpuModel.startsWith('Apple')
+}
+
+/**
+ * The message for a runtime that did not start. The SDK reports a handshake
+ * that ran out of time as `RequestTimeoutError`, and a DSH that exited as
+ * another error, so a timeout means DSH was running and still loading.
+ */
+export function startFailureMessage(error: Error, translated: boolean = runsTranslated()): string {
+  const message = `DSH could not start: ${error.message}`
+  if (error.name !== 'RequestTimeoutError') return message
+  return translated
+    ? `${message}. DSH was still loading: this is the Intel build of OMA Projects running under Rosetta on an Apple silicon Mac, where DSH loads many times slower than in the Apple silicon build.`
+    : `${message}. DSH was running and still loading when the time ran out.`
+}
 
 /** Environment that puts DSH on its full-access permission preset. */
 export const PERMISSION_ENV = { DSH_PERMISSION_MODE: 'danger-full-access' } as const
@@ -230,7 +260,7 @@ export class DshRuntimes {
       } catch (error) {
         void host.close()
         const missing = error instanceof DshRuntimeError
-        workline.fail(`DSH could not start: ${(error as Error).message}`, missing ? { category: 'not_installed', next: 'install' } : undefined)
+        workline.fail(startFailureMessage(error as Error), missing ? { category: 'not_installed', next: 'install' } : undefined)
         return
       }
       await workline.begin({ client: harness.client, endpoint: host.endpoint, closeRuntime: () => host.close() })

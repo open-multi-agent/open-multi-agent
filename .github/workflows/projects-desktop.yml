@@ -202,7 +202,13 @@ jobs:
           ELECTRON_RUN_AS_NODE=1 "$scratch/OMA Projects.app/Contents/MacOS/OMA Projects" "$check" "$scratch/OMA Projects.app/Contents/Resources/service"
           if arch -x86_64 /usr/bin/true 2>/dev/null; then
             ditto "mac/OMA Projects.app" "$scratch/x64/OMA Projects.app"
-            ELECTRON_RUN_AS_NODE=1 arch -x86_64 "$scratch/x64/OMA Projects.app/Contents/MacOS/OMA Projects" "$check" "$scratch/x64/OMA Projects.app/Contents/Resources/service"
+            # Rosetta runs the Intel app here. It translates again every piece of
+            # machine code V8 compiles while DSH loads, which makes DSH's start
+            # about 40 times slower than on an Intel Mac or in the arm64 app,
+            # past the service's limit. --jitless keeps V8 in its interpreter,
+            # so the check still loads the x64 runtime and its native parts and
+            # runs the same workline, without that cost.
+            NODE_OPTIONS=--jitless ELECTRON_RUN_AS_NODE=1 arch -x86_64 "$scratch/x64/OMA Projects.app/Contents/MacOS/OMA Projects" "$check" "$scratch/x64/OMA Projects.app/Contents/Resources/service"
           else
             echo "::notice title=Intel build not run::This runner has no Rosetta, so the x64 app's DSH runtime was checked only by its files."
           fi
