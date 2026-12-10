@@ -18,7 +18,7 @@
   "homepage": "https://github.com/open-multi-agent/open-multi-agent/tree/main/packages/projects",
   "devDependencies": {
     "@types/node": "22.19.15",
-    "electron": "45.4.1",
+    "electron": "44.11.5",
     "electron-builder": "26.18.0",
     "typescript": "5.9.3"
   }

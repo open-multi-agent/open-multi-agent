@@ -79,12 +79,14 @@ async function launchService(): Promise<RunningService> {
   const start = (port: number) =>
     startService({
       // Electron's binary runs the service as plain Node. The variable stays
-      // set for the service's own children, so workline runners started with
-      // process.execPath run as Node too.
+      // set for the service's own children, so workline runners and the DSH
+      // runtime started with process.execPath run as Node too. Worklines run
+      // on the DSH runtime the app ships, unless the environment picks
+      // another runtime.
       execPath: process.execPath,
       cliPath: serviceCli(),
       port,
-      env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
+      env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', OMA_PROJECTS_RUNTIME: process.env.OMA_PROJECTS_RUNTIME ?? 'dsh' },
       onOutput: writeLog,
     })
   const preferred = await lastPort()

@@ -1,14 +1,22 @@
 #!/usr/bin/env node
 // Copies the built service into stage/service, laid out the way it runs from
-// this checkout: dist/, templates/, and a node_modules/ with exactly the
-// production dependencies of @open-multi-agent/projects, taken from the
-// versions the repository's lockfile installed. electron-builder ships the
-// folder unchanged as Resources/service.
+// this checkout: dist/, templates/, dsh-plugin/, and a node_modules/ with
+// exactly the production dependencies of @open-multi-agent/projects, taken
+// from the versions the repository's lockfile installed. electron-builder
+// ships the folder unchanged as Resources/service.
+//
+// It also installs the pinned DSH runtime from dsh-runtime's own lockfile into
+// stage/dsh-<arch>/dsh-runtime, once for each architecture in OMA_STAGE_ARCHS
+// (a comma-separated list; this Mac's by default). electron-builder adds the
+// one for each build's architecture as Resources/service/dsh-runtime.
 //
 // Run `npm run build -w @open-multi-agent/projects` at the repository root
 // first. Then this script starts the staged service with plain Node and loads
-// its home page, so a missing dependency fails here and not on a user's Mac.
+// its home page, so a missing dependency fails here and not on a user's Mac,
+// and runs one scripted workline on the staged DSH runtime for this Mac's
+// architecture (scripts/check-dsh.mjs).
 import { spawn } from 'node:child_process'
+import { constants } from 'node:fs'
 import { cp, mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join, relative, sep } from 'node:path'
@@ -20,6 +28,23 @@ const out = join(desktop, 'stage', 'service')
 
 const exists = (path) => stat(path).then(() => true, () => false)
 const readJson = async (path) => JSON.parse(await readFile(path, 'utf8'))
+
+/** Run a command to completion with its output shown; a non-zero exit fails the stage. */
+function exec(command, args, options = {}) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(command, args, { stdio: 'inherit', shell: process.platform === 'win32', ...options })
+    child.once('error', reject)
+    child.once('exit', (code, signal) => (code === 0 ? resolve() : reject(new Error(`stage: ${command} ${args.join(' ')} exited with ${signal ?? code}`))))
+  })
+}
+
+const archs = [...new Set((process.env.OMA_STAGE_ARCHS ?? process.arch).split(',').map((arch) => arch.trim()).filter(Boolean))]
+for (const arch of archs) {
+  if (arch !== 'arm64' && arch !== 'x64') {
+    console.error(`stage: OMA_STAGE_ARCHS lists "${arch}"; the app is built for arm64 and x64 only`)
+    process.exit(1)
+  }
+}
 
 if (!(await exists(join(projects, 'dist', 'cli.js'))) || !(await exists(join(projects, 'dist', 'web', 'index.html')))) {
   console.error('stage: build the service first: npm run build -w @open-multi-agent/projects')
@@ -43,6 +68,8 @@ await cp(join(projects, 'LICENSE'), join(out, 'LICENSE'))
 for (const file of ['LICENSE', 'README.md']) {
   await cp(join(projects, 'src', 'third_party', 'open-design', file), join(out, 'dist', 'third_party', 'open-design', file))
 }
+// The plugin every DSH runtime mounts; the service looks for it next to dist/.
+await cp(join(projects, 'dsh-plugin'), join(out, 'dsh-plugin'), { recursive: true })
 
 // Production dependencies, resolved the way Node resolves them from each
 // package's real location and copied to the same place relative to the
@@ -124,11 +151,29 @@ await installDependencies(projectsReal)
 console.log(`stage: ${placed.size} packages in ${relative(process.cwd(), join(out, 'node_modules')) || '.'}`)
 for (const target of [...placed.keys()].sort()) console.log(`  ${relative(out, target)}`)
 
+// The DSH runtime, from its own lockfile. npm picks each architecture's
+// platform packages (DSH's native parts ship prebuilt in them), so one Apple
+// silicon Mac stages the Intel build too. Install scripts stay off, as for
+// the service's own dependencies.
+const runtimeDir = (arch) => join(desktop, 'stage', `dsh-${arch}`, 'dsh-runtime')
+for (const arch of archs) {
+  const dir = runtimeDir(arch)
+  await mkdir(dir, { recursive: true })
+  for (const file of ['package.json', 'package-lock.json']) await cp(join(projects, 'dsh-runtime', file), join(dir, file))
+  console.log(`stage: installing the DSH runtime for ${process.platform}-${arch}`)
+  await exec('npm', ['ci', '--ignore-scripts', '--no-audit', '--no-fund', '--omit=dev', `--os=${process.platform}`, `--cpu=${arch}`], { cwd: dir })
+}
+
 // Start a copy of the staged service with plain Node, outside this checkout
 // so the repository's node_modules cannot stand in for a missing package,
 // and load the home page.
 const scratch = await mkdtemp(join(tmpdir(), 'oma-desktop-stage-'))
 await cp(out, join(scratch, 'service'), { recursive: true, verbatimSymlinks: true })
+const checkDsh = archs.includes(process.arch)
+if (checkDsh) {
+  // A copy-on-write clone where the file system can make one.
+  await cp(runtimeDir(process.arch), join(scratch, 'service', 'dsh-runtime'), { recursive: true, verbatimSymlinks: true, mode: constants.COPYFILE_FICLONE })
+}
 const child = spawn(process.execPath, [join(scratch, 'service', 'dist', 'cli.js'), '--port', '0', '--dir', join(scratch, 'projects')], {
   cwd: scratch,
   env: { ...process.env, OMA_PROJECTS_CONFIG_DIR: join(scratch, 'config') },
@@ -157,6 +202,9 @@ try {
   const health = await (await fetch(`${url}/api/health`)).json()
   if (health.ok !== true) throw new Error('staged service health check failed')
   console.log(`stage: the staged service starts and serves the UI (${url})`)
+  child.kill('SIGTERM')
+  if (checkDsh) await exec(process.execPath, [join(desktop, 'scripts', 'check-dsh.mjs'), join(scratch, 'service')], { shell: false })
+  else console.log(`stage: no DSH runtime staged for ${process.arch}, so its workline check is skipped`)
 } finally {
   child.kill('SIGTERM')
   await rm(scratch, { recursive: true, force: true })

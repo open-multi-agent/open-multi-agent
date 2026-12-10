@@ -1,7 +1,8 @@
 name: Projects desktop
 
 # Builds the OMA Projects desktop app for macOS. Electron and electron-builder
-# come from packages/projects/desktop's own lockfile and are installed only in
+# come from packages/projects/desktop's own lockfile, and the DSH runtime the
+# app ships from packages/projects/dsh-runtime's; both are installed only in
 # this workflow, so the CI workflow never downloads them.
 #
 # Pull requests and pushes to main build an unsigned development app. A
@@ -40,7 +41,7 @@ jobs:
   mac:
     name: macOS dmg
     runs-on: macos-15
-    timeout-minutes: 45
+    timeout-minutes: 60
     env:
       IS_RELEASE: ${{ startsWith(github.ref, 'refs/tags/projects-v') }}
     steps:
@@ -53,6 +54,7 @@ jobs:
           cache-dependency-path: |
             package-lock.json
             packages/projects/desktop/package-lock.json
+            packages/projects/dsh-runtime/package-lock.json
 
       - name: Install the workspace
         run: npm ci --ignore-scripts
@@ -70,8 +72,11 @@ jobs:
         working-directory: packages/projects/desktop
         run: npm run typecheck && npm run build
 
-      - name: Stage the service and check that it starts on its own
+      - name: Stage the service and the DSH runtime, and check that they run on their own
         working-directory: packages/projects/desktop
+        env:
+          # The DSH runtime for both builds; only this runner's (arm64) runs a workline here.
+          OMA_STAGE_ARCHS: arm64,x64
         run: npm run stage
 
       - name: Pick the version
@@ -132,8 +137,9 @@ jobs:
           APPLE_ID: ${{ env.IS_RELEASE == 'true' && secrets.APPLE_ID || '' }}
           APPLE_APP_SPECIFIC_PASSWORD: ${{ env.IS_RELEASE == 'true' && secrets.APPLE_APP_SPECIFIC_PASSWORD || '' }}
           APPLE_TEAM_ID: ${{ env.IS_RELEASE == 'true' && secrets.APPLE_TEAM_ID || '' }}
-        # One Apple silicon runner builds both architectures: nothing in the
-        # app is native code, so the Intel build only needs Electron's x64 binary.
+        # One Apple silicon runner builds both architectures: the app's only
+        # native code is Electron's binary and DSH's prebuilt parts, which the
+        # stage step installed for each architecture.
         run: npx electron-builder --mac dmg --arm64 --x64 --config electron-builder.config.mjs --publish never
 
       - name: Check the apps
@@ -148,6 +154,8 @@ jobs:
             test -f "$app/Contents/Resources/service/dist/cli.js"
             test -f "$app/Contents/Resources/service/node_modules/@open-multi-agent/core/package.json"
             test -f "$app/Contents/Resources/service/dist/third_party/open-design/LICENSE"
+            test -f "$app/Contents/Resources/service/dsh-plugin/index.js"
+            test -f "$app/Contents/Resources/service/dsh-runtime/node_modules/@deepseek-ai/dsh-sdk-client/package.json"
             if [ "${DEVELOPER_ID_SIGNED:-}" = "true" ]; then
               signature="$(codesign --display --verbose=2 "$app" 2>&1)"
               grep -q 'Authority=Developer ID Application' <<< "$signature"
@@ -159,6 +167,10 @@ jobs:
           done
           lipo -archs "mac-arm64/OMA Projects.app/Contents/MacOS/OMA Projects" | grep -q arm64
           lipo -archs "mac/OMA Projects.app/Contents/MacOS/OMA Projects" | grep -q x86_64
+          # Each app carries DSH's native parts for its own architecture.
+          addon=Contents/Resources/service/dsh-runtime/node_modules
+          lipo -archs "mac-arm64/OMA Projects.app/$addon/node-addon-require-builtin-darwin-arm64/prebuilt/darwin-arm64-napi-v9.node" | grep -q arm64
+          lipo -archs "mac/OMA Projects.app/$addon/node-addon-require-builtin-darwin-x64/prebuilt/darwin-x64-napi-v9.node" | grep -q x86_64
 
       - name: Run the packaged service
         working-directory: packages/projects/desktop/out
@@ -185,6 +197,15 @@ jobs:
           curl -fsS -X POST -H 'content-type: application/json' -d '{"name":"CI"}' "$url/api/projects" | grep -q '"name":"CI"'
           kill -TERM "$pid"
           wait "$pid" || true
+          # The app's own Electron, run as Node, runs a scripted workline on the DSH runtime it carries.
+          check="$GITHUB_WORKSPACE/packages/projects/desktop/scripts/check-dsh.mjs"
+          ELECTRON_RUN_AS_NODE=1 "$scratch/OMA Projects.app/Contents/MacOS/OMA Projects" "$check" "$scratch/OMA Projects.app/Contents/Resources/service"
+          if arch -x86_64 /usr/bin/true 2>/dev/null; then
+            ditto "mac/OMA Projects.app" "$scratch/x64/OMA Projects.app"
+            ELECTRON_RUN_AS_NODE=1 arch -x86_64 "$scratch/x64/OMA Projects.app/Contents/MacOS/OMA Projects" "$check" "$scratch/x64/OMA Projects.app/Contents/Resources/service"
+          else
+            echo "::notice title=Intel build not run::This runner has no Rosetta, so the x64 app's DSH runtime was checked only by its files."
+          fi
 
       - uses: actions/upload-artifact@v4
         with:

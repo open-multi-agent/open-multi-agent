@@ -1,5 +1,8 @@
 // electron-builder configuration for the OMA Projects desktop app.
 // `npm run build` must run first: signing decisions come from dist/signing.js.
+import { existsSync } from 'node:fs'
+import { join } from 'node:path'
+import { Arch } from 'electron-builder'
 import { signingPlan } from './dist/signing.js'
 
 const plan = signingPlan(process.env)
@@ -19,7 +22,25 @@ export default {
   // load: stage/service becomes Resources/service. The source is stage/, not
   // stage/service, because electron-builder always drops a node_modules folder
   // at the top of an extraResources source.
-  extraResources: [{ from: 'stage', to: '.', filter: ['service/**/*'] }],
+  extraResources: [
+    { from: 'stage', to: '.', filter: ['service/**/*'] },
+    // The DSH runtime `npm run stage` installed for this build's architecture
+    // becomes Resources/service/dsh-runtime. Its node_modules sits one level
+    // down, so electron-builder keeps it.
+    { from: 'stage/dsh-${arch}', to: 'service', filter: ['dsh-runtime/**/*'] },
+  ],
+  // A build whose architecture was not staged would ship without DSH, or with
+  // the other architecture's native parts; fail it here instead.
+  afterPack: async (context) => {
+    const arch = Arch[context.arch]
+    const other = arch === 'arm64' ? 'x64' : 'arm64'
+    const resources = join(context.appOutDir, `${context.packager.appInfo.productFilename}.app`, 'Contents', 'Resources', 'service')
+    const modules = join(resources, 'dsh-runtime', 'node_modules')
+    for (const required of [join(resources, 'dsh-plugin', 'index.js'), join(modules, '@deepseek-ai', 'dsh-sdk-client', 'package.json'), join(modules, `node-addon-require-builtin-darwin-${arch}`)]) {
+      if (!existsSync(required)) throw new Error(`The ${arch} app has no ${required}. Run npm run stage with OMA_STAGE_ARCHS including ${arch}.`)
+    }
+    if (existsSync(join(modules, `node-addon-require-builtin-darwin-${other}`))) throw new Error(`The ${arch} app carries DSH's ${other} native parts.`)
+  },
   asar: true,
   electronLanguages: ['en', 'zh_CN'],
   extraMetadata: version ? { version } : undefined,
