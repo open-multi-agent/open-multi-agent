@@ -7,8 +7,9 @@
 //
 // It also installs the pinned DSH runtime from dsh-runtime's own lockfile into
 // stage/dsh-<arch>/dsh-runtime, once for each architecture in OMA_STAGE_ARCHS
-// (a comma-separated list; this Mac's by default), and removes its source maps
-// and type declarations. electron-builder adds the one for each build's
+// (a comma-separated list; arm64, the one the app is built for, by default),
+// and removes its source maps
+// and type declarations. electron-builder adds the one for the build's
 // architecture as Resources/service/dsh-runtime.
 //
 // Run `npm run build -w @open-multi-agent/projects` at the repository root
@@ -39,10 +40,10 @@ function exec(command, args, options = {}) {
   })
 }
 
-const archs = [...new Set((process.env.OMA_STAGE_ARCHS ?? process.arch).split(',').map((arch) => arch.trim()).filter(Boolean))]
+const archs = [...new Set((process.env.OMA_STAGE_ARCHS ?? 'arm64').split(',').map((arch) => arch.trim()).filter(Boolean))]
 for (const arch of archs) {
   if (arch !== 'arm64' && arch !== 'x64') {
-    console.error(`stage: OMA_STAGE_ARCHS lists "${arch}"; the app is built for arm64 and x64 only`)
+    console.error(`stage: OMA_STAGE_ARCHS lists "${arch}"; DSH ships native parts for arm64 and x64 only`)
     process.exit(1)
   }
 }
@@ -152,10 +153,10 @@ await installDependencies(projectsReal)
 console.log(`stage: ${placed.size} packages in ${relative(process.cwd(), join(out, 'node_modules')) || '.'}`)
 for (const target of [...placed.keys()].sort()) console.log(`  ${relative(out, target)}`)
 
-// The DSH runtime, from its own lockfile. npm picks each architecture's
-// platform packages (DSH's native parts ship prebuilt in them), so one Apple
-// silicon Mac stages the Intel build too. Install scripts stay off, as for
-// the service's own dependencies.
+// The DSH runtime, from its own lockfile. npm picks the platform packages of
+// the architecture asked for (DSH's native parts ship prebuilt in them),
+// whatever Mac runs this. Install scripts stay off, as for the service's own
+// dependencies.
 const runtimeDir = (arch) => join(desktop, 'stage', `dsh-${arch}`, 'dsh-runtime')
 for (const arch of archs) {
   const dir = runtimeDir(arch)

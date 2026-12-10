@@ -61,7 +61,8 @@ export default {
   publish: null,
   mac: {
     category: 'public.app-category.developer-tools',
-    target: ['dmg'],
+    // The app is built for Apple silicon only.
+    target: [{ target: 'dmg', arch: ['arm64'] }],
     // Without a Developer ID certificate the app is signed ad hoc, which Apple
     // silicon needs before it runs the app at all.
     identity: plan.sign ? undefined : '-',
