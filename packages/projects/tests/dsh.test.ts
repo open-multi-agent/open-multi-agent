@@ -879,7 +879,8 @@ describe('DshRuntimes', () => {
 describe('loadDshHarnessFactory', () => {
   let dir: string
   beforeEach(async () => {
-    dir = await mkdtemp(join(tmpdir(), 'oma-dsh-load-'))
+    // The long form of the path: Windows may give the temp folder a short name (RUNNER~1), and the test runner cannot import from its URL.
+    dir = await realpath(await mkdtemp(join(tmpdir(), 'oma-dsh-load-')))
   })
   afterEach(async () => {
     await rm(dir, { recursive: true, force: true })
