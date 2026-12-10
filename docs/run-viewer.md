@@ -31,9 +31,9 @@ accepts `title` (default `'OMA Run Viewer'`) and `defaultView` (`'dag'` or
 
 | Input | Mode | What the page can show |
 |---|---|---|
-| `{ result }` | `result` | The exact task graph from the result, with missing trace detail labeled |
-| `{ run }` | `trace` | Every materialized span, with task dependencies derived from `depends_on` links |
-| `{ result, run }` | `combined` | The result graph as the authority, linked to the richer trace evidence |
+| `{ result }` | `result` | The exact task graph and governance conclusion from the result, with missing trace detail labeled |
+| `{ run }` | `trace` | Every materialized span, with task dependencies derived from `depends_on` links; governance is not provided |
+| `{ result, run }` | `combined` | The result graph and governance conclusion as the authority, linked to the richer trace evidence |
 
 The `run` input is a `StoredRun`, which is what a `TraceStore` returns. Read it
 back with `includeRecords: true` so the waterfall has spans to lay out:
@@ -71,10 +71,14 @@ stable list layout instead of a DAG.
 
 ## What the page shows
 
-The header reports status, completeness, run identity, duration, attempts,
-tokens, costs, agents, models, and providers, for whichever of those the input
-recorded. DAG and waterfall selection are synchronized by task ID, and search
-plus kind/status/agent/task filters preserve ancestor context.
+The header reports status, governance, completeness, run identity, duration,
+attempts, tokens, costs, agents, models, and providers, for whichever of those
+the input recorded. Runtime status and governance are separate: a run can
+finish successfully while its declared governance requirements remain
+unsatisfied. Governance comes only from `TeamRunResult`; a trace-only page
+shows `Not provided` rather than inferring a conclusion from spans or executed
+roles. DAG and waterfall selection are synchronized by task ID, and search plus
+kind/status/agent/task filters preserve ancestor context.
 
 When routing data is present, a summary above both views shows the selected
 mode, the source and reasons for that choice, and the actual `ExecutionReceipt`
