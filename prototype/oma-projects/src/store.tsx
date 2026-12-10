@@ -9,13 +9,8 @@ import {
   PROJECT,
   QUESTIONS,
   SCHEDULE,
-  type AgentId,
-  AGENT_ORDER,
-  AGENTS,
   DEEPSEEK_ACCOUNT,
   DSH_NAMES,
-  type CliAgentId,
-  type CliState,
   type DshName,
   type ModelSetting,
   type ProviderId,
@@ -41,8 +36,16 @@ export interface Toast {
   action?: { label: string; run: () => void }
 }
 
-/** Where the built-in agent's model setup is: picking a way, waiting for the browser, filling the key form, or checking the key. */
-export type ModelStep = 'choose' | 'signingIn' | 'key' | 'checking'
+/**
+ * Where the model setup is: picking a way, the browser sign-in (waiting, or how it ended
+ * without a model), filling the key form, or checking the key. The sign-in endings follow
+ * DSH's own account sign-in: a failure with no response from the platform reads as a
+ * network problem, any other failure as a plain retry, and an attempt left open for
+ * 10 minutes expires.
+ */
+export type ModelStep = 'choose' | 'signingIn' | 'signInFailed' | 'signInNoResponse' | 'signInExpired' | 'key' | 'checking'
+/** What sits where a line used to show which agent runs it; under review. */
+export type RunsOnSlot = 'none' | 'model'
 /** Where the "基于 DeepSeek Harness" line sits on the onboarding page; under review. */
 export type BaseLine = 'footer' | 'sub' | 'none'
 
@@ -56,8 +59,7 @@ export interface KeyDraft {
 export interface State {
   screen: Screen
   templateView: TemplateId
-  scanned: boolean
-  /** The built-in agent's model. Onboarding cannot finish without one. */
+  /** The model everything runs on. Onboarding cannot finish without one. */
   model: ModelSetting | null
   modelStep: ModelStep
   /** The model setup is open over an existing model ("换一个" on onboarding, "换模型" in settings). */
@@ -66,11 +68,12 @@ export interface State {
   signInAuto: boolean
   keyDraft: KeyDraft
   keyError: boolean
-  /** What the scan found for the optional CLI agents. */
-  cli: Record<CliAgentId, CliState>
-  /** Review options for the two open naming and placement questions. */
+  /** Review options for the open naming and placement questions. */
   dshName: DshName
   baseLine: BaseLine
+  runsOn: RunsOnSlot
+  /** P08's page name: 模型 (proposal) or the PRD's Agent. */
+  settingsName: 'model' | 'agent'
   composerText: string
   composerTemplate: TemplateId | null
   composerSources: string[]
@@ -82,7 +85,6 @@ export interface State {
   goal: string
   phase: number
   removed: LineId[]
-  agents: Record<LineId, AgentId>
   stopped: LineId[]
   closed: LineId[]
   paused: boolean
@@ -110,28 +112,26 @@ export interface State {
   otherAnswered: boolean
   modal: Modal
   projectSettingsTab: 'general' | 'memory' | 'run' | 'advanced'
-  appSettingsTab: 'agents' | 'general'
+  appSettingsTab: 'model' | 'general'
   parallel: number
   exported: boolean
   pins: boolean
   toasts: Toast[]
 }
 
-const initialAgents = Object.fromEntries(LINES.map((l) => [l.id, l.agent])) as Record<LineId, AgentId>
-
 export const initialState: State = {
   screen: 'onboarding',
   templateView: 'research',
-  scanned: false,
   model: null,
   modelStep: 'choose',
   modelEditing: false,
   signInAuto: false,
   keyDraft: { provider: 'deepseek', key: '', model: 'deepseek-v4-pro', url: '' },
   keyError: false,
-  cli: { claude: 'ok', codex: 'signedOut' },
   dshName: 'a',
   baseLine: 'footer',
+  runsOn: 'none',
+  settingsName: 'model',
   composerText: '',
   composerTemplate: null,
   composerSources: [],
@@ -141,7 +141,6 @@ export const initialState: State = {
   goal: EXAMPLE_GOAL,
   phase: 0,
   removed: [],
-  agents: initialAgents,
   stopped: [],
   closed: [],
   paused: false,
@@ -160,7 +159,7 @@ export const initialState: State = {
   otherAnswered: false,
   modal: null,
   projectSettingsTab: 'general',
-  appSettingsTab: 'agents',
+  appSettingsTab: 'model',
   parallel: 3,
   exported: false,
   pins: false,
@@ -172,64 +171,68 @@ export const KEY_MODEL: ModelSetting = { via: 'key', provider: 'openai', model: 
 const WRONG_KEY: KeyDraft = { provider: 'deepseek', key: 'sk-3f9a••••••••••••••••c21e', model: 'deepseek-v4-pro', url: '' }
 
 /** Model-setup presets for the prototype bar and deep links. `keep` keeps the current model and opens the setup over it (settings). */
-export type ModelPreset = 'none' | 'signingIn' | 'key' | 'keyError' | 'account' | 'apiKey'
+export type ModelPreset = 'none' | 'signingIn' | 'signInFailed' | 'signInNoResponse' | 'signInExpired' | 'key' | 'keyError' | 'account' | 'apiKey'
 export function modelPreset(p: ModelPreset, keep: ModelSetting | null): Partial<State> {
   const editing = { model: keep, modelEditing: !!keep, keyError: false, signInAuto: false }
   const draft = { provider: 'deepseek' as ProviderId, key: '', model: 'deepseek-v4-pro', url: '' }
   if (p === 'none') return { model: null, modelEditing: false, modelStep: 'choose', keyError: false, keyDraft: draft }
-  if (p === 'signingIn') return { ...editing, modelStep: 'signingIn' }
+  if (p === 'signingIn' || p === 'signInFailed' || p === 'signInNoResponse' || p === 'signInExpired') return { ...editing, modelStep: p }
   if (p === 'key') return { ...editing, modelStep: 'key', keyDraft: draft }
   if (p === 'keyError') return { ...editing, modelStep: 'key', keyError: true, keyDraft: WRONG_KEY }
   if (p === 'account') return { model: ACCOUNT_MODEL, modelEditing: false, modelStep: 'choose', keyError: false }
   return { model: KEY_MODEL, modelEditing: false, modelStep: 'choose', keyError: false }
 }
 
+/** Single-page deep links (`#page=p03a`), the same in the before and after builds of the review screenshots. */
+function pageFromHash(page: string | null): Partial<State> {
+  if (!page) return {}
+  const project = { screen: 'project' as Screen, projectCreated: true, projectSources: ['interviews', 'brands'], model: ACCOUNT_MODEL }
+  const done = { phase: FINAL_PHASE, answer: { text: '不算，只比另外 5 家', where: 'board' as AnswerWhere } }
+  const pages: Record<string, Partial<State>> = {
+    p02f: { screen: 'home', model: ACCOUNT_MODEL },
+    p02a: { ...project, screen: 'home', phase: 0 },
+    p02q: { ...project, screen: 'home', phase: 2 },
+    p02o: { ...project, screen: 'home', phase: 2, inboxSel: 'other' },
+    p03a: { ...project, phase: 0 },
+    p03b: { ...project, phase: 2 },
+    p04: { ...project, phase: 2, openLine: 'market' },
+    p05: { ...project, ...done },
+    p06d: { screen: 'template', model: ACCOUNT_MODEL, templateView: 'research' },
+  }
+  return pages[page] ?? {}
+}
+
 /**
- * Deep links for review screenshots, e.g. `#p01&model=keyError&codex=missing`.
+ * Deep links for review screenshots, e.g. `#p01&model=signInExpired` or `#page=p03a&slot=model`.
  * Unknown keys are ignored; with no hash the clickable flow starts from the beginning.
  */
 function stateFromHash(): Partial<State> {
   const params = new URLSearchParams(window.location.hash.replace(/^#/, ''))
-  const out: Partial<State> = {}
+  const out: Partial<State> = pageFromHash(params.get('page'))
   const settings = params.has('p08')
-  if (params.has('p01')) Object.assign(out, { screen: 'onboarding', scanned: !params.has('scan') })
+  if (params.has('p01')) Object.assign(out, { screen: 'onboarding' })
   if (params.has('p07'))
-    Object.assign(out, { screen: 'project', scanned: true, projectCreated: true, model: ACCOUNT_MODEL, modal: 'projectSettings', projectSettingsTab: 'run' })
-  if (settings) Object.assign(out, { screen: 'home', scanned: true, modal: 'appSettings', appSettingsTab: 'agents', model: ACCOUNT_MODEL })
+    Object.assign(out, {
+      screen: 'project',
+      projectCreated: true,
+      projectSources: ['interviews', 'brands'],
+      model: ACCOUNT_MODEL,
+      modal: 'projectSettings',
+      projectSettingsTab: 'run',
+    })
+  if (settings) Object.assign(out, { screen: 'home', modal: 'appSettings', appSettingsTab: 'model', model: ACCOUNT_MODEL })
   const m = params.get('model') as ModelPreset | null
   if (m) Object.assign(out, modelPreset(m, settings ? ACCOUNT_MODEL : null))
-  const cli = { ...initialState.cli }
-  for (const id of ['claude', 'codex'] as const) {
-    const v = params.get(id) as CliState | null
-    if (v) cli[id] = v
-  }
-  out.cli = cli
   const name = params.get('name') as DshName | null
   if (name && name in DSH_NAMES) out.dshName = name
   const base = params.get('base') as BaseLine | null
   if (base) out.baseLine = base
+  if (params.get('slot') === 'model') out.runsOn = 'model'
+  if (params.get('page8') === 'agent') out.settingsName = 'agent'
   return out
 }
 
 // ---------- Derived simulation state ----------
-
-/** Agents the user can pick: the CLI agents the scan found signed in, and the built-in one, which is always there. */
-export function availableAgents(s: Pick<State, 'cli'>): AgentId[] {
-  return AGENT_ORDER.filter((a) => a === 'dsh' || s.cli[a] === 'ok')
-}
-
-/** Why an agent cannot be picked, or null when it can. */
-export function unavailableReason(s: Pick<State, 'cli'>, id: AgentId): string | null {
-  if (id === 'dsh' || s.cli[id] === 'ok') return null
-  return s.cli[id] === 'missing' ? '未安装' : '未登录'
-}
-
-/** Replace agents that are not available with the default one: the first available in Claude Code, Codex, built-in order. */
-function usableAgents(s: Pick<State, 'cli' | 'agents'>): Record<LineId, AgentId> {
-  const ok = availableAgents(s)
-  const fallback = ok[0]
-  return Object.fromEntries(Object.entries(s.agents).map(([k, v]) => [k, ok.includes(v) ? v : fallback])) as Record<LineId, AgentId>
-}
 
 /** The project page's main area: what the user picked, or what fits the moment. */
 export function viewOf(s: State): View {
@@ -353,8 +356,6 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const toastId = useRef(1)
   const stateRef = useRef(s)
   stateRef.current = s
-  // The built-in agent's name is under review; every label reads it from AGENTS.
-  AGENTS.dsh.name = DSH_NAMES[s.dshName].zh
 
   const set = useCallback<Store['set']>((patch) => {
     setS((prev) => ({ ...prev, ...(typeof patch === 'function' ? patch(prev) : patch) }))
@@ -414,7 +415,6 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       openLine: null,
       chatOpen: false,
       seenDone: false,
-      agents: usableAgents(prev),
     }))
   }, [])
 
@@ -435,7 +435,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         view: null,
         inboxSel: null,
       }
-      // Past onboarding the built-in agent always has a model.
+      // Past onboarding there is always a model.
       const withModel = (p: State) => ({ model: p.model ?? ACCOUNT_MODEL, modelStep: 'choose' as ModelStep, modelEditing: false, keyError: false })
       if (step === 1) set({ ...base, screen: 'onboarding' })
       // Step 2 is a fresh install: no projects yet, so the home page shows the inbox introduction.
@@ -444,7 +444,6 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           ...base,
           ...withModel(p),
           screen: 'home',
-          scanned: true,
           projectCreated: false,
           phase: 0,
           answer: null,
@@ -461,8 +460,6 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         ...withModel(p),
         screen: 'project' as Screen,
         projectCreated: true,
-        scanned: true,
-        agents: usableAgents(p),
         projectSources: p.projectSources.length ? p.projectSources : ['interviews', 'brands'],
         composerText: '',
         composerTemplate: null,

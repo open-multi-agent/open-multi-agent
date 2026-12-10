@@ -1,10 +1,9 @@
-import { Check, ChevronDown, CircleCheck, CircleExclamationPoint, FileText, Presentation, Table2 } from 'lucide-react'
-import { AGENTS, AGENT_ORDER, type AgentId, type DeliverableKind, type LineStatus } from '@/data'
+import { CircleCheck, CircleExclamationPoint, FileText, Presentation, Table2 } from 'lucide-react'
+import { type DeliverableKind, type LineStatus } from '@/data'
 import { DECISIONS } from '@/copy'
-import { unavailableReason, useStore } from '@/store'
+import { useStore } from '@/store'
 import { cn } from '@/lib/utils'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 
 export function Logo({ className }: { className?: string }) {
   return (
@@ -19,54 +18,19 @@ export function Logo({ className }: { className?: string }) {
   )
 }
 
-/** Which local CLI agent runs something: plain grey text, no chip, no colour. */
-export function AgentLabel({ id, className }: { id: AgentId; className?: string }) {
-  return <span className={cn('text-xs whitespace-nowrap text-muted-foreground', className)}>{AGENTS[id].name}</span>
-}
-
-/** Borderless agent picker. CLI agents that are not signed in or not installed are listed but disabled. */
-export function AgentSelect({
-  value,
-  onChange,
-  className,
-  align = 'end',
-  label,
-}: {
-  value: AgentId
-  onChange: (id: AgentId) => void
-  className?: string
-  align?: 'start' | 'end'
-  label?: string
-}) {
+/**
+ * The slot where a line used to say which agent runs it. In the first release every line
+ * runs on the same model, so by default it shows nothing; the review option shows the
+ * model name instead (see 要你定的).
+ */
+export function RunsOn({ className, prefix }: { className?: string; prefix?: string }) {
   const { s } = useStore()
+  if (s.runsOn !== 'model' || !s.model) return null
   return (
-    <DropdownMenu>
-      <DropdownMenuTrigger asChild>
-        <button
-          type="button"
-          aria-label={label ?? `选择 Agent，当前 ${AGENTS[value].name}`}
-          className={cn(
-            'group inline-flex h-6 items-center gap-0.5 rounded-md px-1.5 text-xs whitespace-nowrap text-muted-foreground hover:bg-accent hover:text-foreground data-[state=open]:bg-accent',
-            className,
-          )}
-        >
-          {AGENTS[value].name}
-          <ChevronDown className="size-3 opacity-0 transition-opacity group-hover:opacity-100 group-data-[state=open]:opacity-100" />
-        </button>
-      </DropdownMenuTrigger>
-      <DropdownMenuContent align={align} className="w-52">
-        {AGENT_ORDER.map((id) => {
-          const reason = unavailableReason(s, id)
-          return (
-            <DropdownMenuItem key={id} disabled={!!reason} onSelect={() => onChange(id)} className="data-[disabled]:opacity-50">
-              <span className="w-4">{id === value && <Check className="size-3.5" />}</span>
-              {AGENTS[id].name}
-              {reason && <span className="ml-auto text-xs text-subtle">{reason}</span>}
-            </DropdownMenuItem>
-          )
-        })}
-      </DropdownMenuContent>
-    </DropdownMenu>
+    <span className={cn('font-mono text-xs whitespace-nowrap text-muted-foreground', className)}>
+      {prefix}
+      {s.model.model}
+    </span>
   )
 }
 

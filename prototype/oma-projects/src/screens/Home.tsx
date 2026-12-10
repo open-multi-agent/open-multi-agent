@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useRef, type ReactNode } from 'react'
 import {
   ChartLine,
   Check,
@@ -14,7 +14,6 @@ import {
   type LucideIcon,
 } from 'lucide-react'
 import {
-  AGENTS,
   LINE_BY_ID,
   OTHER_QUESTION,
   PROJECT,
@@ -22,7 +21,6 @@ import {
   RECENT_SOURCES,
   TEMPLATES,
   TEMPLATE_GOALS,
-  type AgentId,
   type TemplateId,
 } from '@/data'
 import { COPY } from '@/copy'
@@ -40,7 +38,6 @@ import {
 } from '@/store'
 import { cn } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
-import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -49,7 +46,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
-import { AgentLabel, AgentSelect, FormatIcon, Pin, ProgressRing, StatusIcon } from '@/components/common'
+import { FormatIcon, Pin, ProgressRing, RunsOn, StatusIcon } from '@/components/common'
 import { AnswerForm, QuestionAnswer } from '@/components/Question'
 
 export function SourceIcon({ kind, className }: { kind: 'folder' | 'file' | 'repo'; className?: string }) {
@@ -88,7 +85,6 @@ function Pill({ icon, label, onRemove, removeLabel }: { icon: React.ReactNode; l
 
 function Composer({ compact = false }: { compact?: boolean }) {
   const { s, set, createProject, toast } = useStore()
-  const [coordinator, setCoordinator] = useState<AgentId>('claude')
   const box = useRef<HTMLTextAreaElement>(null)
   const chip = CHIPS.find((c) => c.id === s.composerTemplate)
   const template = TEMPLATES.find((t) => t.id === s.composerTemplate)
@@ -150,16 +146,10 @@ function Composer({ compact = false }: { compact?: boolean }) {
     </>
   )
 
+  // First release: no agent to pick next to the start button (12-10); the review option shows the model here.
   const agentAndStart = (
     <>
-      <Tooltip>
-        <TooltipTrigger asChild>
-          <span className="inline-flex shrink-0">
-            <AgentSelect value={coordinator} onChange={setCoordinator} label="协调者" />
-          </span>
-        </TooltipTrigger>
-        <TooltipContent>协调者</TooltipContent>
-      </Tooltip>
+      <RunsOn className="self-center px-1.5" />
       <Button onClick={start} disabled={!canStart} title="⌘↩" className="shrink-0 disabled:bg-bubble disabled:text-subtle disabled:opacity-100">
         {COPY.homeCta}
       </Button>
@@ -419,7 +409,7 @@ function Reading({ item }: { item: InboxItem }) {
     return (
       <>
         <div className={meta}>
-          {PROJECT.name} › {l.name} · {AGENTS[s.agents[q]].name} · 第 {sn.step}/{l.steps.length} 步
+          {PROJECT.name} › {l.name} · <RunsOn prefix="" className="after:content-['_·_']" />第 {sn.step}/{l.steps.length} 步
         </div>
         <h2 className={cn(title, 'flex items-start gap-2')}>
           <span>{QUESTIONS[q].text}</span>
@@ -458,7 +448,7 @@ function Reading({ item }: { item: InboxItem }) {
                   <div className="font-medium">{l.name}</div>
                   <div className="text-xs text-muted-foreground">{deps.length ? `等前 ${deps.length} 条做完` : l.reason}</div>
                 </div>
-                <AgentLabel id={s.agents[l.id]} className="leading-5" />
+                <RunsOn className="leading-5" />
               </li>
             )
           })}
@@ -501,7 +491,7 @@ function Reading({ item }: { item: InboxItem }) {
   return (
     <>
       <div className={meta}>
-        {OTHER_QUESTION.project} › {OTHER_QUESTION.line} · {AGENTS[OTHER_QUESTION.agent].name} · {OTHER_QUESTION.step}
+        {OTHER_QUESTION.project} › {OTHER_QUESTION.line} · <RunsOn className="after:content-['_·_']" />{OTHER_QUESTION.step}
       </div>
       <h2 className={title}>{OTHER_QUESTION.text}</h2>
       <Block title="它为什么问">{OTHER_QUESTION.why}</Block>

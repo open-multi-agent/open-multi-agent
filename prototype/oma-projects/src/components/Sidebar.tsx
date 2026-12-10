@@ -107,7 +107,7 @@ export function Sidebar() {
       </div>
 
       <div className="p-2">
-        <Row icon={<Settings className="size-4" />} label="设置" onClick={() => set({ modal: 'appSettings', appSettingsTab: 'agents' })} />
+        <Row icon={<Settings className="size-4" />} label="设置" onClick={() => set({ modal: 'appSettings', appSettingsTab: 'model' })} />
       </div>
     </aside>
   )

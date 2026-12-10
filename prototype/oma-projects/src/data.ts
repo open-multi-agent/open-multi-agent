@@ -1,52 +1,35 @@
 // Sample data for the prototype. Everything here is fake: brands, numbers, file
 // contents. The example project uses the "调研咨询" (research) template.
 
-export type AgentId = 'claude' | 'codex' | 'dsh'
+// First release (12-10): everything runs on the built-in DSH: planning, the work
+// lines, and acceptance. The app neither detects nor shows other coding agents;
+// the command-line agents from the earlier drafts come back after the first release.
 
-export interface AgentInfo {
-  id: AgentId
-  name: string
-  version: string
-  dot: string
-  /** Where the command was found. The built-in agent ships inside the app and has none. */
-  path: string
-}
+/** The harness that ships inside the app, pinned to one version. */
+export const DSH = { version: '0.2.3-alpha.4' }
 
 /**
- * Claude Code and Codex are optional CLI agents found on the user's machine.
- * DSH ships inside the app (a pinned version), runs the coordinator, and is
- * always available once it has a model. Its display name is still under review
- * (see DSH_NAMES); the store keeps AGENTS.dsh.name in step with the chosen option.
+ * How the interface names the built-in harness, still under review. 'a' (the proposal)
+ * names nothing: the user picks a model, and the harness is credited once as "基于 DeepSeek Harness".
  */
-export const AGENTS: Record<AgentId, AgentInfo> = {
-  claude: { id: 'claude', name: 'Claude Code', version: 'v2.4.0', dot: 'bg-stone-500', path: '~/.local/bin/claude' },
-  codex: { id: 'codex', name: 'Codex', version: 'v0.98.1', dot: 'bg-sky-500', path: '/opt/homebrew/bin/codex' },
-  dsh: { id: 'dsh', name: '内置 DSH', version: '0.2.3-alpha.4', dot: 'bg-indigo-500', path: '' },
-}
-/** Default-agent order (PRD 3.1): the first available one is the default. The built-in one is last and always available. */
-export const AGENT_ORDER: AgentId[] = ['claude', 'codex', 'dsh']
-/** The CLI agents the app looks for on the user's machine. */
-export type CliAgentId = 'claude' | 'codex'
-export const CLI_AGENTS: CliAgentId[] = ['claude', 'codex']
-/** What a scan found for one CLI agent (PRD 3.1). */
-export type CliState = 'ok' | 'signedOut' | 'missing'
-
-/** Names for the built-in agent, still under review. 'a' is the proposal. */
 export type DshName = 'a' | 'b' | 'c'
-export const DSH_NAMES: Record<DshName, { zh: string; en: string }> = {
-  a: { zh: '内置 DSH', en: 'Built-in DSH' },
-  b: { zh: 'DSH（内置）', en: 'DSH (built-in)' },
-  c: { zh: '内置 Agent', en: 'Built-in agent' },
+export const DSH_NAMES: Record<DshName, { zh: string; en: string; label: string }> = {
+  a: { zh: '', en: '', label: '不点名，只说「模型」' },
+  b: { zh: 'DSH', en: 'DSH', label: 'DSH' },
+  c: { zh: '内置 DSH', en: 'Built-in DSH', label: '内置 DSH' },
 }
 
-// ---------- Models for the built-in agent (P01, P08) ----------
-// DSH takes a model in two ways: sign in with a DeepSeek account in the browser,
-// or an API key for any provider it can route to. Model names are sample data.
+// ---------- Models (P01, P08) ----------
+// DSH takes a model in two ways (checked against dsh-v0.2.3-alpha.4): sign in with a
+// DeepSeek account in the browser, billed to that account's balance, or an API key.
+// Keys go through DSH's DeepSeek route or its multi-provider route, whose catalog lists
+// about forty providers. DeepSeek's model names come from DSH's own catalog; the other
+// providers' model names are sample data.
 
 /** The signed-in DeepSeek account, masked the way the platform masks it. */
 export const DEEPSEEK_ACCOUNT = { masked: '138****6021', models: ['deepseek-v4-pro', 'deepseek-flash'] }
 
-export type ProviderId = 'deepseek' | 'openai' | 'anthropic' | 'openrouter' | 'custom'
+export type ProviderId = 'deepseek' | 'openai' | 'google' | 'moonshot' | 'zhipu' | 'openrouter' | 'custom'
 export interface Provider {
   id: ProviderId
   name: string
@@ -55,16 +38,19 @@ export interface Provider {
   /** A self-hosted or gateway service: the user also gives its address. */
   needsUrl?: boolean
 }
+/** A short list picked from DSH's catalog, DeepSeek first; anything else goes through the last entry. */
 export const PROVIDERS: Provider[] = [
   { id: 'deepseek', name: 'DeepSeek', models: ['deepseek-v4-pro', 'deepseek-flash'] },
   { id: 'openai', name: 'OpenAI', models: ['gpt-5.5', 'gpt-5.5-mini'] },
-  { id: 'anthropic', name: 'Anthropic', models: ['claude-sonnet-4-6', 'claude-haiku-4-5'] },
+  { id: 'google', name: 'Google Gemini', models: ['gemini-3-pro', 'gemini-3-flash'] },
+  { id: 'moonshot', name: '月之暗面 Kimi', models: ['kimi-k2.5'] },
+  { id: 'zhipu', name: '智谱 GLM', models: ['glm-5'] },
   { id: 'openrouter', name: 'OpenRouter', models: ['deepseek/deepseek-v4-pro', 'openai/gpt-5.5'] },
   { id: 'custom', name: '其他（兼容 OpenAI 接口）', models: [], needsUrl: true },
 ]
 export const PROVIDER_BY_ID = Object.fromEntries(PROVIDERS.map((p) => [p.id, p])) as Record<ProviderId, Provider>
 
-/** The model the built-in agent uses. */
+/** The model everything runs on: the coordinator and every work line. */
 export interface ModelSetting {
   via: 'account' | 'key'
   provider: ProviderId
@@ -80,14 +66,12 @@ export type TemplateId = 'software' | 'marketing' | 'research' | 'finance'
 export interface TemplateLine {
   name: string
   deps: number[]
-  agent: string
 }
 export interface Template {
   id: TemplateId
   category: string
   name: string
   description: string
-  agentNeed: string
   inputs: string[]
   lines: TemplateLine[]
   deliverables: { title: string; file: string; format: string; from: number; required: boolean }[]
@@ -102,13 +86,12 @@ export const TEMPLATES: Template[] = [
     name: 'Market entry research',
     description:
       'Size the market, profile competitors and distill customer interviews in parallel, then write a decision-ready report and a 10-slide deck.',
-    agentNeed: '任意一家，不要求能写代码',
     inputs: ['要调研的市场或问题', '报告给谁看、要回答什么决定', '手上已有的资料：访谈纪要、竞品名单（可选）'],
     lines: [
-      { name: '市场规模与趋势', deps: [], agent: '任意' },
-      { name: '竞品逐家画像', deps: [], agent: '任意' },
-      { name: '访谈纪要提炼', deps: [], agent: '任意' },
-      { name: '报告与汇报幻灯片', deps: [1, 2, 3], agent: '任意' },
+      { name: '市场规模与趋势', deps: [] },
+      { name: '竞品逐家画像', deps: [] },
+      { name: '访谈纪要提炼', deps: [] },
+      { name: '报告与汇报幻灯片', deps: [1, 2, 3] },
     ],
     deliverables: [
       { title: '调研报告', file: 'report.md', format: 'Markdown', from: 4, required: true },
@@ -132,14 +115,13 @@ export const TEMPLATES: Template[] = [
     name: 'Feature delivery',
     description:
       'Turn an issue into a reviewed change: plan it, build backend and frontend in parallel, test, and update the docs. Each workline works in its own git worktree.',
-    agentNeed: '要能写代码的 Agent',
     inputs: ['本机代码仓库', '要做的需求或 issue 链接', '验收方式：要跑哪些测试'],
     lines: [
-      { name: '读代码，写方案', deps: [], agent: '能写代码' },
-      { name: '后端实现', deps: [1], agent: '能写代码' },
-      { name: '前端实现', deps: [1], agent: '能写代码' },
-      { name: '测试与修复', deps: [2, 3], agent: '能写代码' },
-      { name: '更新文档', deps: [2, 3], agent: '任意' },
+      { name: '读代码，写方案', deps: [] },
+      { name: '后端实现', deps: [1] },
+      { name: '前端实现', deps: [1] },
+      { name: '测试与修复', deps: [2, 3] },
+      { name: '更新文档', deps: [2, 3] },
     ],
     deliverables: [
       { title: '方案', file: 'design.md', format: 'Markdown', from: 1, required: true },
@@ -159,14 +141,13 @@ export const TEMPLATES: Template[] = [
     name: 'Launch content kit',
     description:
       'One product brief in; a long-form article, ten social posts, landing-page copy and image prompts out, all in one voice.',
-    agentNeed: '任意一家，不要求能写代码',
     inputs: ['产品简介或发布说明', '目标人群和渠道', '品牌语气参考（可选）'],
     lines: [
-      { name: '卖点与语气提炼', deps: [], agent: '任意' },
-      { name: '长文', deps: [1], agent: '任意' },
-      { name: '社媒短帖 ×10', deps: [1], agent: '任意' },
-      { name: '落地页文案', deps: [1], agent: '任意' },
-      { name: '配图提示词', deps: [2, 3], agent: '任意' },
+      { name: '卖点与语气提炼', deps: [] },
+      { name: '长文', deps: [1] },
+      { name: '社媒短帖 ×10', deps: [1] },
+      { name: '落地页文案', deps: [1] },
+      { name: '配图提示词', deps: [2, 3] },
     ],
     deliverables: [
       { title: '长文', file: 'article.md', format: 'Markdown', from: 2, required: true },
@@ -183,14 +164,13 @@ export const TEMPLATES: Template[] = [
     name: 'Company deep-dive',
     description:
       'Break down filings, compare peers, build a valuation model and a risk list, then write a research note whose numbers reconcile with the model.',
-    agentNeed: '任意一家；常用数据源要你自己的账号',
     inputs: ['公司名或代码', '要回答的投资问题', '财报和研报文件（可选）'],
     lines: [
-      { name: '财报拆解', deps: [], agent: '任意' },
-      { name: '同行对比', deps: [], agent: '任意' },
-      { name: '估值模型', deps: [1, 2], agent: '任意' },
-      { name: '风险清单', deps: [1], agent: '任意' },
-      { name: '研报', deps: [3, 4], agent: '任意' },
+      { name: '财报拆解', deps: [] },
+      { name: '同行对比', deps: [] },
+      { name: '估值模型', deps: [1, 2] },
+      { name: '风险清单', deps: [1] },
+      { name: '研报', deps: [3, 4] },
     ],
     deliverables: [
       { title: '研报', file: 'note.md', format: 'Markdown', from: 5, required: true },
@@ -235,7 +215,6 @@ export interface Line {
   no: number
   name: string
   reason: string
-  agent: AgentId
   deps: LineId[]
   brief: string
   steps: { kind: StepKind; text: string }[]
@@ -250,7 +229,6 @@ export const LINES: Line[] = [
     no: 1,
     name: '市场规模与趋势',
     reason: '先算清市场多大、涨多快',
-    agent: 'claude',
     deps: [],
     brief:
       '测算国内宠物鲜食的市场规模和近三年增速，单独算出订阅制的占比。只用公开来源：行业报告、上市公司财报、电商平台公开数据。每个数字写出处和口径（零售额还是出厂额、含不含冻干）。口径对不上的，列出来说明取了哪个、为什么。产出写进 outputs/market/market-size.md，金额统一用亿元。',
@@ -273,7 +251,6 @@ export const LINES: Line[] = [
     no: 2,
     name: '竞品逐家画像',
     reason: '名单 6 家，逐家看定价、渠道、复购',
-    agent: 'codex',
     deps: [],
     brief:
       '按「品牌名单.xlsx」逐家整理：定位、主打产品、订阅价格（按 10 公斤犬每月折算）、主要渠道、复购信号（评论里的「回购」「续订」等）。只用公开信息，不登录任何账号。结果写成 outputs/competitors/competitors.xlsx，一家一行；每家再写一页 profile/<品牌>.md。名单之外发现了明显的头部玩家，先问再加。',
@@ -297,7 +274,6 @@ export const LINES: Line[] = [
     no: 3,
     name: '访谈纪要提炼',
     reason: '从 12 份访谈里找出用户在乎什么',
-    agent: 'dsh',
     deps: [],
     brief:
       '读「宠物鲜食访谈」文件夹里的 12 份纪要，提炼养宠人选鲜食、续订和退订的原因。每条结论标出来自哪几份纪要，引用原话不超过一句。按「选的时候 / 用了以后 / 退订时」三段写进 outputs/interviews/interviews.md。纪要里出现的人名一律换成「受访者 A、B…」。',
@@ -319,7 +295,6 @@ export const LINES: Line[] = [
     no: 4,
     name: '报告与汇报幻灯片',
     reason: '汇总成报告和 10 页幻灯片',
-    agent: 'claude',
     deps: ['market', 'competitors', 'interviews'],
     brief:
       '读前三条工作线的成品，写一份给老板看的调研报告（report.md）和一份不超过 10 页的汇报幻灯片（slides.pdf）。先给结论：进不进、怎么进、要多少钱试；再给依据。报告和幻灯片里的数字要一致，都能对回前三条的成品。',
@@ -517,7 +492,6 @@ export const OTHER_PROJECTS = [
 export const OTHER_QUESTION = {
   project: '支付模块重构',
   line: '改退款接口',
-  agent: 'codex' as AgentId,
   step: '第 4/7 步',
   text: '旧的退款接口还有 3 个调用方。要保留兼容字段吗？',
   why: '派给它的说明写着「不改对外接口」，但部分退款要改返回结构，两条要求冲突。',

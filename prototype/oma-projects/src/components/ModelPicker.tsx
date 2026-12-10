@@ -4,10 +4,11 @@ import { COPY } from '@/copy'
 import { useStore, type KeyDraft } from '@/store'
 import { cn } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
+import { Pin } from '@/components/common'
 import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 
-/** The model the built-in agent uses, as one line: how it is connected, then the model. */
+/** The current model as one line: how it is connected, then the model. */
 export function ModelSummary({ className }: { className?: string }) {
   const { s } = useStore()
   const m = s.model
@@ -31,7 +32,7 @@ function Field({ label, children }: { label: string; children: React.ReactNode }
 }
 
 /**
- * Give the built-in agent a model: a DeepSeek account first, then an API key for any provider.
+ * Connect a model: a DeepSeek account first, then an API key for any provider DSH can route to.
  * Rows sit inside the caller's bordered group. Used on onboarding (P01) and in app settings (P08).
  */
 export function ModelPicker({ onCancel }: { onCancel?: () => void }) {
@@ -42,6 +43,9 @@ export function ModelPicker({ onCancel }: { onCancel?: () => void }) {
   const draft = (patch: Partial<KeyDraft>) => set({ keyDraft: { ...d, ...patch }, keyError: false })
   const busy = step === 'signingIn' || step === 'checking'
   const canSubmit = d.key.trim() !== '' && d.model.trim() !== '' && (!provider.needsUrl || d.url.trim() !== '')
+  // How the last browser sign-in ended without a model; the key row below stays usable.
+  const ended = step === 'signInFailed' ? COPY.signInFailed : step === 'signInNoResponse' ? COPY.signInNoResponse : step === 'signInExpired' ? COPY.signInExpired : null
+  const signIn = () => set({ modelStep: 'signingIn', signInAuto: true, keyError: false })
 
   return (
     <>
@@ -53,27 +57,27 @@ export function ModelPicker({ onCancel }: { onCancel?: () => void }) {
               <LoaderCircle className="size-3 shrink-0 animate-spin" />
               {COPY.signingIn}
             </div>
+          ) : ended ? (
+            <div className="mt-0.5 flex items-center gap-1.5 text-xs text-destructive">
+              {ended}
+              <Pin id={17} />
+            </div>
           ) : (
             <div className="mt-0.5 truncate text-xs text-muted-foreground">{COPY.accountDesc}</div>
           )}
         </div>
         {step === 'signingIn' ? (
           <div className="flex shrink-0 items-center gap-2">
-            <Button variant="ghost" size="xs" onClick={() => toast({ text: '原型：这里会再打开一次浏览器登录页' })}>
-              {COPY.signingInReopen}
+            <Button variant="ghost" size="xs" onClick={() => toast({ text: COPY.signInCopied })}>
+              {COPY.signInCopyLink}
             </Button>
             <Button variant="outline" size="xs" onClick={() => set({ modelStep: 'choose', signInAuto: false })}>
               {COPY.cancel}
             </Button>
           </div>
         ) : (
-          <Button
-            variant="outline"
-            size="sm"
-            disabled={busy}
-            onClick={() => set({ modelStep: 'signingIn', signInAuto: true, keyError: false })}
-          >
-            {COPY.accountCta}
+          <Button variant="outline" size="sm" disabled={busy} onClick={signIn}>
+            {ended ? COPY.signInRetry : COPY.accountCta}
           </Button>
         )}
       </div>
@@ -81,7 +85,10 @@ export function ModelPicker({ onCancel }: { onCancel?: () => void }) {
       <div className={cn('px-4 py-2.5', step === 'signingIn' && 'opacity-50')}>
         <div className="flex min-h-8 items-center gap-3">
           <div className="min-w-0 flex-1">
-            <div className="font-medium">{COPY.keyLabel}</div>
+            <div className="flex items-center gap-1.5 font-medium">
+              {COPY.keyLabel}
+              {(step === 'key' || step === 'checking') && <Pin id={13} />}
+            </div>
             <div className="mt-0.5 truncate text-xs text-muted-foreground">{COPY.keyDesc}</div>
           </div>
           {step !== 'key' && step !== 'checking' && (

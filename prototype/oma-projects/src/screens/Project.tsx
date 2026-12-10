@@ -20,7 +20,7 @@ import {
 import { cn } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
-import { AgentLabel, AgentSelect, FormatIcon, Logo, Pin, ProgressRing, StatusIcon, STATUS_LABEL } from '@/components/common'
+import { FormatIcon, Logo, Pin, ProgressRing, RunsOn, StatusIcon, STATUS_LABEL } from '@/components/common'
 import { QuestionAnswer } from '@/components/Question'
 import { LineDetail, lineNow, waitingOn } from './LineDetail'
 import { Outputs } from './Deliverables'
@@ -101,7 +101,7 @@ function useConversation(): Item[] {
     key: 0.1,
     kind: 'msg',
     who: 'coordinator',
-    text: s.phase === 0 ? `${plan}看看要不要换 Agent 或删一条。` : plan,
+    text: s.phase === 0 ? `${plan}看看要不要删一条或改依赖。` : plan,
     node: (
       <Turn>
         <p>{plan}</p>
@@ -265,7 +265,7 @@ function Composer() {
     setText('')
   }
 
-  const placeholder = s.phase === 0 ? '对协调者说：加一条线、改依赖、换 Agent……' : done ? '还想改什么？比如：幻灯片压到 6 页' : '对协调者说，或问问进度'
+  const placeholder = s.phase === 0 ? '对协调者说：加一条线、改依赖、改交付……' : done ? '还想改什么？比如：幻灯片压到 6 页' : '对协调者说，或问问进度'
 
   return (
     <div className="flex items-end gap-2 rounded-[10px] border border-input bg-card py-1.5 pr-1.5 pl-4 focus-within:border-foreground/25">
@@ -353,17 +353,8 @@ function PlanCard({ l }: { l: Line }) {
         <>
           <p className="mt-0.5 text-[13px] leading-5 text-muted-foreground">{l.reason}</p>
           <div className="mt-2.5 flex min-w-0 items-center gap-2">
-            {started ? (
-              <AgentLabel id={s.agents[l.id]} />
-            ) : (
-              <AgentSelect
-                value={s.agents[l.id]}
-                onChange={(v) => set({ agents: { ...s.agents, [l.id]: v } })}
-                label={`${l.name}用哪家 Agent`}
-                align="start"
-                className="-ml-0.5 border border-input"
-              />
-            )}
+            {/* First release (12-10): every line runs on the same model, so there is no agent to pick here. */}
+            <RunsOn />
             <span className="truncate text-xs text-subtle">交：{outs}</span>
           </div>
         </>
@@ -386,14 +377,17 @@ function PlanView() {
   const sources = RECENT_SOURCES.filter((r) => s.projectSources.includes(r.id))
 
   let summary = after.length ? `前 ${parallel} 条同时做，「${after.map((l) => l.name).join('」「')}」等它们做完再汇总。` : `${parallel} 条同时做。`
-  if (!started) summary += '可以换 Agent、删一条，或在下面告诉协调者怎么改。'
+  if (!started) summary += '可以删一条，或在下面告诉协调者怎么改。'
 
   return (
     <div className="thin-scroll min-h-0 flex-1 overflow-y-auto">
       <div className="flex gap-10 px-8 pt-6 pb-10">
         <div className="min-w-0 flex-1">
           <h2 className="text-[17px] leading-7 font-semibold">{started ? `按这个计划开了 ${active.length} 条工作线` : `协调者建议拆成 ${active.length} 条工作线`}</h2>
-          <p className="mt-1 text-[13px] leading-5 text-muted-foreground">{summary}</p>
+          <p className="mt-1 flex items-center gap-1.5 text-[13px] leading-5 text-muted-foreground">
+            {summary}
+            <Pin id={16} />
+          </p>
           {!started && (
             <p className="mt-1 text-xs text-subtle">
               用了「调研咨询」模板 ·{' '}
@@ -492,11 +486,10 @@ const COLUMNS: { key: LineGroup; label: string; tone: string }[] = [
 ]
 
 function CardHead({ l, trailing }: { l: Line; trailing?: ReactNode }) {
-  const { s } = useStore()
   return (
     <div className="flex items-start gap-2">
       <span className="min-w-0 flex-1 text-[13px] leading-5 font-medium">{l.name}</span>
-      <AgentLabel id={s.agents[l.id]} className="leading-5" />
+      <RunsOn className="leading-5" />
       {trailing}
     </div>
   )
@@ -650,7 +643,7 @@ function QueuedCard({ l }: { l: Line }) {
     <div className="rounded-[10px] border border-dashed p-3">
       <div className="flex items-start gap-2">
         <span className="min-w-0 flex-1 text-[13px] leading-5 font-medium text-muted-foreground">{l.name}</span>
-        <AgentLabel id={s.agents[l.id]} className="leading-5" />
+        <RunsOn className="leading-5" />
       </div>
       <p className="mt-0.5 text-xs text-subtle">{waitingOn(s, l.id) ?? '排队中'}</p>
       {deps.length > 0 && (

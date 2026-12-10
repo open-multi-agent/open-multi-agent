@@ -5,7 +5,7 @@ import { snapshot, useStore, type State } from '@/store'
 import { cn } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
-import { AgentLabel, FormatIcon, Pin, StatusIcon, STATUS_LABEL } from '@/components/common'
+import { FormatIcon, Pin, RunsOn, StatusIcon, STATUS_LABEL } from '@/components/common'
 
 /** What a line in progress is doing right now. `full` keeps the retry reason (the detail has room for it). */
 export function lineNow(s: State, id: LineId, full = false): string {
@@ -152,8 +152,7 @@ export function LineDetail({ id }: { id: LineId }) {
           </Button>
         </div>
         <div className="mt-0.5 truncate text-xs text-muted-foreground">
-          <AgentLabel id={s.agents[id]} />
-          {' · '}
+          <RunsOn className="after:content-['_·_']" />
           {meta.join(' · ')}
         </div>
       </div>

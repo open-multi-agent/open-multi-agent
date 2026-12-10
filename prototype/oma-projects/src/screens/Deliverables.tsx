@@ -2,7 +2,6 @@ import { useCallback, useEffect, useState, type ReactNode } from 'react'
 import * as SheetPrimitive from '@radix-ui/react-dialog'
 import { CircleCheck, Ellipsis, Folder } from 'lucide-react'
 import {
-  AGENTS,
   COMPETITOR_HEAD,
   COMPETITOR_ROWS,
   DELIVERABLES,
@@ -21,7 +20,7 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
-import { FormatIcon, Pin } from '@/components/common'
+import { FormatIcon, Pin, RunsOn } from '@/components/common'
 import { waitingOn } from './LineDetail'
 
 // What passed acceptance, in the reader's words. data.ts keeps the checker's wording
@@ -162,7 +161,7 @@ export function Outputs() {
                   >
                     {LINE_BY_ID[cur.from].name}
                   </button>
-                  <div className="mt-0.5 text-muted-foreground">{AGENTS[s.agents[cur.from]].name}</div>
+                  <RunsOn className="mt-0.5 block" />
                 </aside>
               </div>
             ) : (

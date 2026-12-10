@@ -1,14 +1,14 @@
 import { useState } from 'react'
-import { Check, FileText, LoaderCircle, Minus, Plus, RotateCw, X } from 'lucide-react'
-import { AGENTS, CLI_AGENTS, MEMORY_FILES, PROJECT, type AgentId } from '@/data'
+import { FileText, Minus, Plus, X } from 'lucide-react'
+import { DSH, DSH_NAMES, MEMORY_FILES, PROJECT, PROVIDER_BY_ID } from '@/data'
 import { COPY } from '@/copy'
-import { availableAgents, useStore } from '@/store'
+import { useStore } from '@/store'
 import { cn } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
-import { AgentSelect, Pin } from '@/components/common'
+import { Pin } from '@/components/common'
 import { ModelPicker } from '@/components/ModelPicker'
 
 /** A Mac-style settings window: plain-text navigation on the left, grouped rows on the right. */
@@ -134,7 +134,7 @@ export function ProjectSettings({ container }: { container: HTMLElement | null }
       nav={[
         { key: 'general', label: '常规' },
         { key: 'memory', label: '记忆' },
-        { key: 'run', label: '运行' },
+        { key: 'run', label: COPY.projectRunNav },
         { key: 'advanced', label: '高级' },
       ]}
     >
@@ -206,12 +206,22 @@ export function ProjectSettings({ container }: { container: HTMLElement | null }
 
       {tab === 'run' && (
         <Group>
-          <Row label="协调者" desc="拆目标、派工作线、验收">
-            <span className="text-[13px] text-muted-foreground">
-              {AGENTS.dsh.name} · <span className="font-mono">{s.model?.model}</span>
-            </span>
+          {/* The model is one app-wide setting: shown here, changed in app settings (P08). */}
+          <Row
+            label={
+              <span className="flex items-center gap-1.5">
+                模型
+                <Pin id={15} />
+              </span>
+            }
+            desc={COPY.projectModelDesc}
+          >
+            <span className="font-mono text-[13px] text-muted-foreground">{s.model?.model}</span>
+            <Button variant="outline" size="xs" onClick={() => set({ modal: 'appSettings', appSettingsTab: 'model' })}>
+              {COPY.projectModelChange}
+            </Button>
           </Row>
-          <Row label="同时运行" desc="越多越耗 Agent 额度">
+          <Row label="同时运行" desc={COPY.projectParallelDesc}>
             <Stepper value={s.parallel} min={1} max={8} onChange={(n) => set({ parallel: n })} />
           </Row>
         </Group>
@@ -241,29 +251,17 @@ export function ProjectSettings({ container }: { container: HTMLElement | null }
 }
 
 export function AppSettings({ container }: { container: HTMLElement | null }) {
-  const { s, set, toast } = useStore()
-  const [checking, setChecking] = useState(false)
+  const { s, set } = useStore()
   const [updating, setUpdating] = useState(false)
   const [lang, setLang] = useState('zh')
-  const ok = availableAgents(s)
-  // The default agent is the first available one (PRD 3.1) until the user picks another.
-  const [picked, setPicked] = useState<AgentId | null>(null)
-  const fallback = picked && ok.includes(picked) ? picked : ok[0]
   const tab = s.appSettingsTab
-  const recheck = () => {
-    setChecking(true)
-    window.setTimeout(() => {
-      setChecking(false)
-      const found = CLI_AGENTS.map((id) => `${AGENTS[id].name}${s.cli[id] === 'ok' ? '可用' : s.cli[id] === 'missing' ? '未安装' : '未登录'}`)
-      toast({ text: `检测完：${found.join('，')}` })
-    }, 1100)
-  }
   const checkUpdate = () => {
     setUpdating(true)
     window.setTimeout(() => setUpdating(false), 900)
   }
   const m = s.model
-  const via = m?.via === 'account' ? COPY.accountLabel : 'API key'
+  const via = m?.via === 'account' ? `${COPY.accountLabel} ${m.who}` : m ? `${PROVIDER_BY_ID[m.provider].name} API key 尾号 ${m.who}` : ''
+  const name = DSH_NAMES[s.dshName].zh
   return (
     <Shell
       title="设置"
@@ -273,23 +271,25 @@ export function AppSettings({ container }: { container: HTMLElement | null }) {
       active={tab}
       onNav={(k) => set({ appSettingsTab: k as typeof tab })}
       nav={[
-        { key: 'agents', label: 'Agent' },
+        { key: 'model', label: COPY.settingsNav(s.settingsName) },
         { key: 'general', label: '通用' },
       ]}
     >
-      {tab === 'agents' && (
+      {/* First release (12-10): one row for the model everything runs on. No other agent is detected or offered. */}
+      {tab === 'model' && (
         <div>
-          <div className="-mt-1 mb-2 flex h-7 items-center gap-2">
-            <h3 className="text-[13px] font-semibold">{COPY.settingsBuiltIn}</h3>
-            <Pin id={14} />
-          </div>
           <Group>
             <Row
               className="min-h-[52px]"
-              label={<span className="font-medium">{AGENTS.dsh.name}</span>}
+              label={
+                <span className="flex items-center gap-1.5 font-medium">
+                  {name || COPY.settingsModel}
+                  <Pin id={14} />
+                </span>
+              }
               desc={
                 <span>
-                  <span className="font-mono">{AGENTS.dsh.version}</span> · <span className="font-mono">{m?.model}</span> · {via}
+                  <span className="font-mono">{m?.model}</span> · {via}
                 </span>
               }
             >
@@ -305,71 +305,10 @@ export function AppSettings({ container }: { container: HTMLElement | null }) {
               </div>
             )}
           </Group>
-
-          <div className="mt-6 mb-2 flex h-7 items-center">
-            <h3 className="text-[13px] font-semibold">{COPY.settingsCli}</h3>
-            <Button variant="ghost" size="sm" className="-mr-2 ml-auto text-muted-foreground" onClick={recheck} disabled={checking}>
-              {checking ? <LoaderCircle className="animate-spin" /> : <RotateCw />}
-              {COPY.recheck}
-            </Button>
-          </div>
-          <Group>
-            {CLI_AGENTS.map((id) => {
-              const a = AGENTS[id]
-              const state = s.cli[id]
-              return (
-                <Row
-                  key={id}
-                  className="min-h-[52px]"
-                  label={<span className="font-medium">{a.name}</span>}
-                  desc={
-                    state === 'missing' ? (
-                      COPY.settingsNotFound(id)
-                    ) : (
-                      <span className="font-mono">
-                        {a.version} · {a.path}
-                      </span>
-                    )
-                  }
-                >
-                  {checking ? (
-                    <span className="flex items-center gap-1.5 text-xs text-muted-foreground">
-                      <LoaderCircle className="size-3.5 animate-spin text-subtle" />
-                      {COPY.cliChecking}
-                    </span>
-                  ) : state === 'ok' ? (
-                    <span className="flex items-center gap-1 text-xs text-muted-foreground">
-                      <Check className="size-3.5 text-brand" />
-                      {COPY.cliOk}
-                    </span>
-                  ) : (
-                    <>
-                      <span className="text-xs text-muted-foreground">{state === 'missing' ? COPY.cliMissing : COPY.cliSignedOut}</span>
-                      <Button
-                        variant="outline"
-                        size="xs"
-                        onClick={() => {
-                          if (state === 'missing') {
-                            toast({ text: `原型：这里会打开 ${a.name} 的官方安装页` })
-                            return
-                          }
-                          set((p) => ({ cli: { ...p.cli, [id]: 'ok' } }))
-                          toast({ text: `${a.name} 已登录，可以用了` })
-                        }}
-                      >
-                        {state === 'missing' ? COPY.cliInstall : COPY.cliSignIn}
-                      </Button>
-                    </>
-                  )}
-                </Row>
-              )
-            })}
-          </Group>
-          <Group className="mt-6">
-            <Row label={COPY.settingsDefault}>
-              <AgentSelect value={fallback} onChange={setPicked} label={COPY.settingsDefault} className="h-7 text-[13px] [&_svg]:opacity-100" />
-            </Row>
-          </Group>
+          <p className="mt-2 flex items-center gap-1.5 px-1 text-xs text-subtle">
+            {COPY.builtOnVersion(DSH.version)}
+            <Pin id={12} />
+          </p>
         </div>
       )}
 
