@@ -1,0 +1,9 @@
+{
+  "name": "oma-projects-dsh-plugin",
+  "version": "0.0.0",
+  "private": true,
+  "description": "The plugin every DSH runtime started by OMA Projects mounts. Loaded by DSH from this folder; see CONTRIBUTING.md.",
+  "type": "module",
+  "main": "index.js",
+  "license": "MIT"
+}
