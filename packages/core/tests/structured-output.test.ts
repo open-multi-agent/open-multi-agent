@@ -108,6 +108,30 @@ describe('extractJSON', () => {
     expect(extractJSON('- [ ] reviewed {"a":1}')).toEqual({ a: 1 })
   })
 
+  it('extracts the object when prose after it has braces of its own', () => {
+    const verdict = '{"accept": true, "critique": ""}\n\nNote: the {name} placeholder is unused.'
+    expect(extractJSON(verdict)).toEqual({ accept: true, critique: '' })
+    expect(extractJSON('{"score": 0.9}\nIt handles the `if (x) { ... }` case.')).toEqual({ score: 0.9 })
+  })
+
+  it('extracts the object when prose before it has braces of its own', () => {
+    const text = 'The candidate returns {status: ok} as expected.\n{"score": 1, "pass": true}'
+    expect(extractJSON(text)).toEqual({ score: 1, pass: true })
+  })
+
+  it('extracts the object after an opening brace in prose that never closes', () => {
+    expect(extractJSON('Starting with `function main() {`:\n{"a": 1}')).toEqual({ a: 1 })
+  })
+
+  it('does not return a bracket-only span from prose as the fallback answer', () => {
+    // No full array slice parses here, so only the balanced-span fallback runs.
+    expect(extractJSON('[draft] {"a": 1} and the {name} field')).toEqual({ a: 1 })
+  })
+
+  it('still throws when two separate objects parse and neither is clearly the answer', () => {
+    expect(() => extractJSON('Draft: {"score": 0.2}. Final: {"score": 0.8}')).toThrow('Failed to extract JSON')
+  })
+
   it('throws on non-JSON text', () => {
     expect(() => extractJSON('just plain text')).toThrow('Failed to extract JSON')
   })
