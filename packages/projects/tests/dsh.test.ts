@@ -34,6 +34,7 @@ import {
   pingControl,
   prepareDshHome,
   sessionActivity,
+  startFailureMessage,
   type DshHarness,
   type DshHarnessOptions,
   type DshNotification,
@@ -832,6 +833,20 @@ describe('DshRuntimes', () => {
     const { run, events } = start('a')
     expect(await run.done).toMatchObject({ ok: false, reason: 'failed', error: 'DSH could not start: The DSH runtime is not installed in /nowhere. Run "npm ci" in that folder.' })
     expect(strip(events).find((e) => e.type === 'error')).toMatchObject({ category: 'not_installed', next: 'install' })
+  })
+
+  it('says a handshake that timed out was a DSH still loading, and leaves other start failures as they are', async () => {
+    const timeout = Object.assign(new Error('initialize timed out after 60000ms waiting for dsh profile "sdk"'), { name: 'RequestTimeoutError' })
+    behaviors.push({ startError: timeout })
+    const { run } = start('a')
+    expect(await run.done).toMatchObject({
+      ok: false,
+      reason: 'failed',
+      error: 'DSH could not start: initialize timed out after 60000ms waiting for dsh profile "sdk". DSH was running and still loading when the time ran out.',
+    })
+    // A DSH that exited is not a slow start.
+    const exited = Object.assign(new Error('DeepSeek Harness runtime exited'), { name: 'TransportClosedError' })
+    expect(startFailureMessage(exited)).toBe('DSH could not start: DeepSeek Harness runtime exited')
   })
 
   it('closes an idle runtime after the idle time and every runtime on close', async () => {

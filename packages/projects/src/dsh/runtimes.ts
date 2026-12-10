@@ -31,8 +31,22 @@ import { DshWorkline } from './workline.js'
 
 /** A runtime with no workline for this long is closed. */
 export const DEFAULT_IDLE_CLOSE_MS = 120_000
-/** The first start creates the profile in the DSH home and can take several seconds. */
+/**
+ * How long DSH gets to answer the SDK handshake. Measured on an M1 with the
+ * packaged app: under 1 s, and 2 to 3 s the first time after an install, when
+ * nothing is cached and the profile is created in the DSH home.
+ */
 export const INITIALIZE_TIMEOUT_MS = 60_000
+
+/**
+ * The message for a runtime that did not start. The SDK reports a handshake
+ * that ran out of time as `RequestTimeoutError`, and a DSH that exited as
+ * another error, so a timeout means DSH was running and still loading.
+ */
+export function startFailureMessage(error: Error): string {
+  const message = `DSH could not start: ${error.message}`
+  return error.name === 'RequestTimeoutError' ? `${message}. DSH was running and still loading when the time ran out.` : message
+}
 
 /** Environment that puts DSH on its full-access permission preset. */
 export const PERMISSION_ENV = { DSH_PERMISSION_MODE: 'danger-full-access' } as const
@@ -230,7 +244,7 @@ export class DshRuntimes {
       } catch (error) {
         void host.close()
         const missing = error instanceof DshRuntimeError
-        workline.fail(`DSH could not start: ${(error as Error).message}`, missing ? { category: 'not_installed', next: 'install' } : undefined)
+        workline.fail(startFailureMessage(error as Error), missing ? { category: 'not_installed', next: 'install' } : undefined)
         return
       }
       await workline.begin({ client: harness.client, endpoint: host.endpoint, closeRuntime: () => host.close() })

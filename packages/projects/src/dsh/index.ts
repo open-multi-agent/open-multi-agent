@@ -13,7 +13,7 @@ export {
 } from './home.js'
 export type { DshControlEndpoint } from './home.js'
 export { defaultDshHome, DSH_RUNTIME_DIR_ENV, DSH_VERSION, dshPluginPath, DshRuntimeError, dshRuntimeDir, loadDshHarnessFactory } from './runtime.js'
-export { DEFAULT_IDLE_CLOSE_MS, DshRuntimes, INITIALIZE_TIMEOUT_MS, PERMISSION_ENV } from './runtimes.js'
+export { DEFAULT_IDLE_CLOSE_MS, DshRuntimes, INITIALIZE_TIMEOUT_MS, PERMISSION_ENV, startFailureMessage } from './runtimes.js'
 export type { DshRuntimesOptions } from './runtimes.js'
 export type {
   DshClient,
