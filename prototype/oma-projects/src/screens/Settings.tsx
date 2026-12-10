@@ -1,13 +1,15 @@
 import { useState } from 'react'
 import { Check, FileText, LoaderCircle, Minus, Plus, RotateCw, X } from 'lucide-react'
-import { AGENT_ORDER, AGENTS, MEMORY_FILES, PROJECT, type AgentId } from '@/data'
+import { AGENTS, CLI_AGENTS, MEMORY_FILES, PROJECT, type AgentId } from '@/data'
+import { COPY } from '@/copy'
 import { availableAgents, useStore } from '@/store'
 import { cn } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
-import { AgentSelect } from '@/components/common'
+import { AgentSelect, Pin } from '@/components/common'
+import { ModelPicker } from '@/components/ModelPicker'
 
 /** A Mac-style settings window: plain-text navigation on the left, grouped rows on the right. */
 function Shell({
@@ -35,6 +37,10 @@ function Shell({
         container={container}
         aria-describedby={undefined}
         // Focus the window itself, not the first nav item: no ring until the keyboard is used.
+        // The prototype bar is not part of the app: using it does not close the window.
+        onInteractOutside={(e) => {
+          if ((e.target as Element | null)?.closest?.('[data-proto]')) e.preventDefault()
+        }}
         onOpenAutoFocus={(e) => {
           e.preventDefault()
           ;(e.currentTarget as HTMLElement | null)?.focus()
@@ -111,7 +117,6 @@ export function ProjectSettings({ container }: { container: HTMLElement | null }
   const { s, set, toast } = useStore()
   const [memory, setMemory] = useState(MEMORY_FILES)
   const [note, setNote] = useState('')
-  const [coordinator, setCoordinator] = useState<AgentId>('claude')
   const tab = s.projectSettingsTab
   const addNote = () => {
     if (!note.trim()) return
@@ -201,8 +206,10 @@ export function ProjectSettings({ container }: { container: HTMLElement | null }
 
       {tab === 'run' && (
         <Group>
-          <Row label="协调者">
-            <AgentSelect value={coordinator} onChange={setCoordinator} label="协调者" className="h-7 text-[13px] [&_svg]:opacity-100" />
+          <Row label="协调者" desc="拆目标、派工作线、验收">
+            <span className="text-[13px] text-muted-foreground">
+              {AGENTS.dsh.name} · <span className="font-mono">{s.model?.model}</span>
+            </span>
           </Row>
           <Row label="同时运行" desc="越多越耗 Agent 额度">
             <Stepper value={s.parallel} min={1} max={8} onChange={(n) => set({ parallel: n })} />
@@ -238,25 +245,30 @@ export function AppSettings({ container }: { container: HTMLElement | null }) {
   const [checking, setChecking] = useState(false)
   const [updating, setUpdating] = useState(false)
   const [lang, setLang] = useState('zh')
-  const [fallback, setFallback] = useState<AgentId>('claude')
-  const tab = s.appSettingsTab
   const ok = availableAgents(s)
+  // The default agent is the first available one (PRD 3.1) until the user picks another.
+  const [picked, setPicked] = useState<AgentId | null>(null)
+  const fallback = picked && ok.includes(picked) ? picked : ok[0]
+  const tab = s.appSettingsTab
   const recheck = () => {
     setChecking(true)
     window.setTimeout(() => {
       setChecking(false)
-      toast({ text: `${ok.length} 家可用` })
+      const found = CLI_AGENTS.map((id) => `${AGENTS[id].name}${s.cli[id] === 'ok' ? '可用' : s.cli[id] === 'missing' ? '未安装' : '未登录'}`)
+      toast({ text: `检测完：${found.join('，')}` })
     }, 1100)
   }
   const checkUpdate = () => {
     setUpdating(true)
     window.setTimeout(() => setUpdating(false), 900)
   }
+  const m = s.model
+  const via = m?.via === 'account' ? COPY.accountLabel : 'API key'
   return (
     <Shell
       title="设置"
       open={s.modal === 'appSettings'}
-      onClose={() => set({ modal: null })}
+      onClose={() => set({ modal: null, modelEditing: false, modelStep: 'choose', keyError: false })}
       container={container}
       active={tab}
       onNav={(k) => set({ appSettingsTab: k as typeof tab })}
@@ -267,50 +279,85 @@ export function AppSettings({ container }: { container: HTMLElement | null }) {
     >
       {tab === 'agents' && (
         <div>
-          <div className="-mt-1 mb-2 flex h-7 items-center">
-            <h3 className="text-[13px] font-semibold">本机 Agent</h3>
+          <div className="-mt-1 mb-2 flex h-7 items-center gap-2">
+            <h3 className="text-[13px] font-semibold">{COPY.settingsBuiltIn}</h3>
+            <Pin id={14} />
+          </div>
+          <Group>
+            <Row
+              className="min-h-[52px]"
+              label={<span className="font-medium">{AGENTS.dsh.name}</span>}
+              desc={
+                <span>
+                  <span className="font-mono">{AGENTS.dsh.version}</span> · <span className="font-mono">{m?.model}</span> · {via}
+                </span>
+              }
+            >
+              {!s.modelEditing && (
+                <Button variant="outline" size="xs" onClick={() => set({ modelEditing: true, modelStep: 'choose', keyError: false })}>
+                  {COPY.settingsChangeModel}
+                </Button>
+              )}
+            </Row>
+            {s.modelEditing && (
+              <div className="divide-y text-[13px]">
+                <ModelPicker onCancel={() => set({ modelEditing: false })} />
+              </div>
+            )}
+          </Group>
+
+          <div className="mt-6 mb-2 flex h-7 items-center">
+            <h3 className="text-[13px] font-semibold">{COPY.settingsCli}</h3>
             <Button variant="ghost" size="sm" className="-mr-2 ml-auto text-muted-foreground" onClick={recheck} disabled={checking}>
               {checking ? <LoaderCircle className="animate-spin" /> : <RotateCw />}
-              重新检测
+              {COPY.recheck}
             </Button>
           </div>
           <Group>
-            {AGENT_ORDER.map((id) => {
+            {CLI_AGENTS.map((id) => {
               const a = AGENTS[id]
-              const usable = ok.includes(id)
+              const state = s.cli[id]
               return (
                 <Row
                   key={id}
                   className="min-h-[52px]"
                   label={<span className="font-medium">{a.name}</span>}
                   desc={
-                    <span className="font-mono">
-                      {a.version} · {a.path}
-                    </span>
+                    state === 'missing' ? (
+                      COPY.settingsNotFound(id)
+                    ) : (
+                      <span className="font-mono">
+                        {a.version} · {a.path}
+                      </span>
+                    )
                   }
                 >
                   {checking ? (
                     <span className="flex items-center gap-1.5 text-xs text-muted-foreground">
                       <LoaderCircle className="size-3.5 animate-spin text-subtle" />
-                      检测中
+                      {COPY.cliChecking}
                     </span>
-                  ) : usable ? (
+                  ) : state === 'ok' ? (
                     <span className="flex items-center gap-1 text-xs text-muted-foreground">
                       <Check className="size-3.5 text-brand" />
-                      可用
+                      {COPY.cliOk}
                     </span>
                   ) : (
                     <>
-                      <span className="text-xs text-muted-foreground">未登录</span>
+                      <span className="text-xs text-muted-foreground">{state === 'missing' ? COPY.cliMissing : COPY.cliSignedOut}</span>
                       <Button
                         variant="outline"
                         size="xs"
                         onClick={() => {
-                          set({ dshLoggedIn: true })
+                          if (state === 'missing') {
+                            toast({ text: `原型：这里会打开 ${a.name} 的官方安装页` })
+                            return
+                          }
+                          set((p) => ({ cli: { ...p.cli, [id]: 'ok' } }))
                           toast({ text: `${a.name} 已登录，可以用了` })
                         }}
                       >
-                        去登录
+                        {state === 'missing' ? COPY.cliInstall : COPY.cliSignIn}
                       </Button>
                     </>
                   )}
@@ -319,8 +366,8 @@ export function AppSettings({ container }: { container: HTMLElement | null }) {
             })}
           </Group>
           <Group className="mt-6">
-            <Row label="默认 Agent">
-              <AgentSelect value={fallback} onChange={setFallback} label="默认 Agent" className="h-7 text-[13px] [&_svg]:opacity-100" />
+            <Row label={COPY.settingsDefault}>
+              <AgentSelect value={fallback} onChange={setPicked} label={COPY.settingsDefault} className="h-7 text-[13px] [&_svg]:opacity-100" />
             </Row>
           </Group>
         </div>

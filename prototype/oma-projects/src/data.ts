@@ -8,15 +8,70 @@ export interface AgentInfo {
   name: string
   version: string
   dot: string
+  /** Where the command was found. The built-in agent ships inside the app and has none. */
   path: string
 }
 
+/**
+ * Claude Code and Codex are optional CLI agents found on the user's machine.
+ * DSH ships inside the app (a pinned version), runs the coordinator, and is
+ * always available once it has a model. Its display name is still under review
+ * (see DSH_NAMES); the store keeps AGENTS.dsh.name in step with the chosen option.
+ */
 export const AGENTS: Record<AgentId, AgentInfo> = {
   claude: { id: 'claude', name: 'Claude Code', version: 'v2.4.0', dot: 'bg-stone-500', path: '~/.local/bin/claude' },
   codex: { id: 'codex', name: 'Codex', version: 'v0.98.1', dot: 'bg-sky-500', path: '/opt/homebrew/bin/codex' },
-  dsh: { id: 'dsh', name: 'DeepSeek Harness', version: 'v1.6.2', dot: 'bg-indigo-500', path: '~/.npm-global/bin/dsh' },
+  dsh: { id: 'dsh', name: '内置 DSH', version: '0.2.3-alpha.4', dot: 'bg-indigo-500', path: '' },
 }
+/** Default-agent order (PRD 3.1): the first available one is the default. The built-in one is last and always available. */
 export const AGENT_ORDER: AgentId[] = ['claude', 'codex', 'dsh']
+/** The CLI agents the app looks for on the user's machine. */
+export type CliAgentId = 'claude' | 'codex'
+export const CLI_AGENTS: CliAgentId[] = ['claude', 'codex']
+/** What a scan found for one CLI agent (PRD 3.1). */
+export type CliState = 'ok' | 'signedOut' | 'missing'
+
+/** Names for the built-in agent, still under review. 'a' is the proposal. */
+export type DshName = 'a' | 'b' | 'c'
+export const DSH_NAMES: Record<DshName, { zh: string; en: string }> = {
+  a: { zh: '内置 DSH', en: 'Built-in DSH' },
+  b: { zh: 'DSH（内置）', en: 'DSH (built-in)' },
+  c: { zh: '内置 Agent', en: 'Built-in agent' },
+}
+
+// ---------- Models for the built-in agent (P01, P08) ----------
+// DSH takes a model in two ways: sign in with a DeepSeek account in the browser,
+// or an API key for any provider it can route to. Model names are sample data.
+
+/** The signed-in DeepSeek account, masked the way the platform masks it. */
+export const DEEPSEEK_ACCOUNT = { masked: '138****6021', models: ['deepseek-v4-pro', 'deepseek-flash'] }
+
+export type ProviderId = 'deepseek' | 'openai' | 'anthropic' | 'openrouter' | 'custom'
+export interface Provider {
+  id: ProviderId
+  name: string
+  /** Model choices; empty means the user types the model name. */
+  models: string[]
+  /** A self-hosted or gateway service: the user also gives its address. */
+  needsUrl?: boolean
+}
+export const PROVIDERS: Provider[] = [
+  { id: 'deepseek', name: 'DeepSeek', models: ['deepseek-v4-pro', 'deepseek-flash'] },
+  { id: 'openai', name: 'OpenAI', models: ['gpt-5.5', 'gpt-5.5-mini'] },
+  { id: 'anthropic', name: 'Anthropic', models: ['claude-sonnet-4-6', 'claude-haiku-4-5'] },
+  { id: 'openrouter', name: 'OpenRouter', models: ['deepseek/deepseek-v4-pro', 'openai/gpt-5.5'] },
+  { id: 'custom', name: '其他（兼容 OpenAI 接口）', models: [], needsUrl: true },
+]
+export const PROVIDER_BY_ID = Object.fromEntries(PROVIDERS.map((p) => [p.id, p])) as Record<ProviderId, Provider>
+
+/** The model the built-in agent uses. */
+export interface ModelSetting {
+  via: 'account' | 'key'
+  provider: ProviderId
+  model: string
+  /** Account sign-in: the masked account. API key: the last four characters. */
+  who: string
+}
 
 // ---------- Templates (P06). Template descriptions are written in English (Jack, 12-06). ----------
 

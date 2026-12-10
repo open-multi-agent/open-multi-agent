@@ -11,6 +11,14 @@ import {
   SCHEDULE,
   type AgentId,
   AGENT_ORDER,
+  AGENTS,
+  DEEPSEEK_ACCOUNT,
+  DSH_NAMES,
+  type CliAgentId,
+  type CliState,
+  type DshName,
+  type ModelSetting,
+  type ProviderId,
   type DeliverableId,
   type LineId,
   type LineStatus,
@@ -33,11 +41,36 @@ export interface Toast {
   action?: { label: string; run: () => void }
 }
 
+/** Where the built-in agent's model setup is: picking a way, waiting for the browser, filling the key form, or checking the key. */
+export type ModelStep = 'choose' | 'signingIn' | 'key' | 'checking'
+/** Where the "基于 DeepSeek Harness" line sits on the onboarding page; under review. */
+export type BaseLine = 'footer' | 'sub' | 'none'
+
+export interface KeyDraft {
+  provider: ProviderId
+  key: string
+  model: string
+  url: string
+}
+
 export interface State {
   screen: Screen
   templateView: TemplateId
   scanned: boolean
-  dshLoggedIn: boolean
+  /** The built-in agent's model. Onboarding cannot finish without one. */
+  model: ModelSetting | null
+  modelStep: ModelStep
+  /** The model setup is open over an existing model ("换一个" on onboarding, "换模型" in settings). */
+  modelEditing: boolean
+  /** The browser sign-in completes by itself only when it was started with the button, not from the prototype bar. */
+  signInAuto: boolean
+  keyDraft: KeyDraft
+  keyError: boolean
+  /** What the scan found for the optional CLI agents. */
+  cli: Record<CliAgentId, CliState>
+  /** Review options for the two open naming and placement questions. */
+  dshName: DshName
+  baseLine: BaseLine
   composerText: string
   composerTemplate: TemplateId | null
   composerSources: string[]
@@ -90,7 +123,15 @@ export const initialState: State = {
   screen: 'onboarding',
   templateView: 'research',
   scanned: false,
-  dshLoggedIn: false,
+  model: null,
+  modelStep: 'choose',
+  modelEditing: false,
+  signInAuto: false,
+  keyDraft: { provider: 'deepseek', key: '', model: 'deepseek-v4-pro', url: '' },
+  keyError: false,
+  cli: { claude: 'ok', codex: 'signedOut' },
+  dshName: 'a',
+  baseLine: 'footer',
   composerText: '',
   composerTemplate: null,
   composerSources: [],
@@ -126,17 +167,67 @@ export const initialState: State = {
   toasts: [],
 }
 
-// ---------- Derived simulation state ----------
+export const ACCOUNT_MODEL: ModelSetting = { via: 'account', provider: 'deepseek', model: DEEPSEEK_ACCOUNT.models[0], who: DEEPSEEK_ACCOUNT.masked }
+export const KEY_MODEL: ModelSetting = { via: 'key', provider: 'openai', model: 'gpt-5.5', who: '7Qx2' }
+const WRONG_KEY: KeyDraft = { provider: 'deepseek', key: 'sk-3f9a••••••••••••••••c21e', model: 'deepseek-v4-pro', url: '' }
 
-/** Agents the user can pick: DeepSeek Harness only after it is signed in on the onboarding page. */
-export function availableAgents(s: Pick<State, 'dshLoggedIn'>): AgentId[] {
-  return AGENT_ORDER.filter((a) => a !== 'dsh' || s.dshLoggedIn)
+/** Model-setup presets for the prototype bar and deep links. `keep` keeps the current model and opens the setup over it (settings). */
+export type ModelPreset = 'none' | 'signingIn' | 'key' | 'keyError' | 'account' | 'apiKey'
+export function modelPreset(p: ModelPreset, keep: ModelSetting | null): Partial<State> {
+  const editing = { model: keep, modelEditing: !!keep, keyError: false, signInAuto: false }
+  const draft = { provider: 'deepseek' as ProviderId, key: '', model: 'deepseek-v4-pro', url: '' }
+  if (p === 'none') return { model: null, modelEditing: false, modelStep: 'choose', keyError: false, keyDraft: draft }
+  if (p === 'signingIn') return { ...editing, modelStep: 'signingIn' }
+  if (p === 'key') return { ...editing, modelStep: 'key', keyDraft: draft }
+  if (p === 'keyError') return { ...editing, modelStep: 'key', keyError: true, keyDraft: WRONG_KEY }
+  if (p === 'account') return { model: ACCOUNT_MODEL, modelEditing: false, modelStep: 'choose', keyError: false }
+  return { model: KEY_MODEL, modelEditing: false, modelStep: 'choose', keyError: false }
 }
 
-/** Replace agents that are not available with one that is (Codex first, then Claude Code). */
-function usableAgents(s: Pick<State, 'dshLoggedIn' | 'agents'>): Record<LineId, AgentId> {
+/**
+ * Deep links for review screenshots, e.g. `#p01&model=keyError&codex=missing`.
+ * Unknown keys are ignored; with no hash the clickable flow starts from the beginning.
+ */
+function stateFromHash(): Partial<State> {
+  const params = new URLSearchParams(window.location.hash.replace(/^#/, ''))
+  const out: Partial<State> = {}
+  const settings = params.has('p08')
+  if (params.has('p01')) Object.assign(out, { screen: 'onboarding', scanned: !params.has('scan') })
+  if (params.has('p07'))
+    Object.assign(out, { screen: 'project', scanned: true, projectCreated: true, model: ACCOUNT_MODEL, modal: 'projectSettings', projectSettingsTab: 'run' })
+  if (settings) Object.assign(out, { screen: 'home', scanned: true, modal: 'appSettings', appSettingsTab: 'agents', model: ACCOUNT_MODEL })
+  const m = params.get('model') as ModelPreset | null
+  if (m) Object.assign(out, modelPreset(m, settings ? ACCOUNT_MODEL : null))
+  const cli = { ...initialState.cli }
+  for (const id of ['claude', 'codex'] as const) {
+    const v = params.get(id) as CliState | null
+    if (v) cli[id] = v
+  }
+  out.cli = cli
+  const name = params.get('name') as DshName | null
+  if (name && name in DSH_NAMES) out.dshName = name
+  const base = params.get('base') as BaseLine | null
+  if (base) out.baseLine = base
+  return out
+}
+
+// ---------- Derived simulation state ----------
+
+/** Agents the user can pick: the CLI agents the scan found signed in, and the built-in one, which is always there. */
+export function availableAgents(s: Pick<State, 'cli'>): AgentId[] {
+  return AGENT_ORDER.filter((a) => a === 'dsh' || s.cli[a] === 'ok')
+}
+
+/** Why an agent cannot be picked, or null when it can. */
+export function unavailableReason(s: Pick<State, 'cli'>, id: AgentId): string | null {
+  if (id === 'dsh' || s.cli[id] === 'ok') return null
+  return s.cli[id] === 'missing' ? '未安装' : '未登录'
+}
+
+/** Replace agents that are not available with the default one: the first available in Claude Code, Codex, built-in order. */
+function usableAgents(s: Pick<State, 'cli' | 'agents'>): Record<LineId, AgentId> {
   const ok = availableAgents(s)
-  const fallback = ok.includes('codex') ? 'codex' : ok[0]
+  const fallback = ok[0]
   return Object.fromEntries(Object.entries(s.agents).map(([k, v]) => [k, ok.includes(v) ? v : fallback])) as Record<LineId, AgentId>
 }
 
@@ -258,10 +349,12 @@ interface Store {
 const Ctx = createContext<Store | null>(null)
 
 export function StoreProvider({ children }: { children: ReactNode }) {
-  const [s, setS] = useState<State>(initialState)
+  const [s, setS] = useState<State>(() => ({ ...initialState, ...stateFromHash() }))
   const toastId = useRef(1)
   const stateRef = useRef(s)
   stateRef.current = s
+  // The built-in agent's name is under review; every label reads it from AGENTS.
+  AGENTS.dsh.name = DSH_NAMES[s.dshName].zh
 
   const set = useCallback<Store['set']>((patch) => {
     setS((prev) => ({ ...prev, ...(typeof patch === 'function' ? patch(prev) : patch) }))
@@ -342,11 +435,14 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         view: null,
         inboxSel: null,
       }
+      // Past onboarding the built-in agent always has a model.
+      const withModel = (p: State) => ({ model: p.model ?? ACCOUNT_MODEL, modelStep: 'choose' as ModelStep, modelEditing: false, keyError: false })
       if (step === 1) set({ ...base, screen: 'onboarding' })
       // Step 2 is a fresh install: no projects yet, so the home page shows the inbox introduction.
       if (step === 2)
-        set({
+        set((p) => ({
           ...base,
+          ...withModel(p),
           screen: 'home',
           scanned: true,
           projectCreated: false,
@@ -359,9 +455,10 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           composerText: '',
           composerSources: [],
           projectSources: [],
-        })
+        }))
       const project = (p: State) => ({
         ...base,
+        ...withModel(p),
         screen: 'project' as Screen,
         projectCreated: true,
         scanned: true,
@@ -395,6 +492,34 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     const t = window.setTimeout(advance, delay)
     return () => window.clearTimeout(t)
   }, [s.phase, s.screen, s.paused, s.projectCreated, s.removed, advance])
+
+  // The browser sign-in comes back after a moment (prototype: it always succeeds).
+  useEffect(() => {
+    if (s.modelStep !== 'signingIn' || !s.signInAuto) return
+    const t = window.setTimeout(() => {
+      const had = stateRef.current.model
+      setS((prev) => ({ ...prev, model: ACCOUNT_MODEL, modelStep: 'choose', modelEditing: false, signInAuto: false }))
+      if (had) toast({ text: `已换成 DeepSeek 账号 · ${ACCOUNT_MODEL.model}` })
+    }, 2600)
+    return () => window.clearTimeout(t)
+  }, [s.modelStep, s.signInAuto, toast])
+
+  // Checking a key: one small request to the provider. Prototype: a key shorter than 20 characters is refused.
+  useEffect(() => {
+    if (s.modelStep !== 'checking') return
+    const t = window.setTimeout(() => {
+      const { keyDraft: d, model: had } = stateRef.current
+      const key = d.key.trim()
+      if (key.length < 20) {
+        setS((prev) => ({ ...prev, modelStep: 'key', keyError: true }))
+        return
+      }
+      const next: ModelSetting = { via: 'key', provider: d.provider, model: d.model.trim(), who: key.slice(-4) }
+      setS((prev) => ({ ...prev, model: next, modelStep: 'choose', modelEditing: false, keyError: false }))
+      if (had) toast({ text: `已换成 ${next.model}` })
+    }, 1000)
+    return () => window.clearTimeout(t)
+  }, [s.modelStep, toast])
 
   // A rerun finishes after a moment.
   useEffect(() => {

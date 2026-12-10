@@ -1,7 +1,7 @@
-import { ChevronDown, FastForward, RotateCcw } from 'lucide-react'
-import { FINAL_PHASE, LINE_BY_ID } from '@/data'
+import { Check, ChevronDown, FastForward, RotateCcw } from 'lucide-react'
+import { AGENTS, CLI_AGENTS, DSH_NAMES, FINAL_PHASE, LINE_BY_ID, type CliState, type DshName } from '@/data'
 import { DECISIONS } from '@/copy'
-import { allDone, asking, questionLine, useStore, type State } from '@/store'
+import { allDone, asking, modelPreset, questionLine, useStore, type BaseLine, type ModelPreset, type State } from '@/store'
 import { cn } from '@/lib/utils'
 import { Switch } from '@/components/ui/switch'
 import {
@@ -26,10 +26,19 @@ function currentStep(s: State) {
 
 function hint(s: State) {
   if (s.modal === 'projectSettings') return 'P07 项目设置：左边四项可以切换。'
-  if (s.modal === 'appSettings') return 'P08 应用设置：Agent 和通用。'
+  if (s.modal === 'appSettings')
+    return s.modelEditing
+      ? '换模型：点「登录」几秒后当作登录成功；或点「填 key」，key 少于 20 个字符会报错。'
+      : 'P08 应用设置：点内置那行的「换模型」。控制条「状态」可以切登录中、填错 key，和命令行 Agent 的检测结果。'
   if (s.modal === 'export') return '整包导出：点「导出」。原型不会真的生成文件。'
-  if (s.screen === 'onboarding')
-    return s.dshLoggedIn ? '点「开始使用」。' : '有一家可用就能开始。DeepSeek Harness 可以点「去登录」再「重新检测」。'
+  if (s.screen === 'onboarding') {
+    if (s.modelStep === 'signingIn')
+      return s.signInAuto ? '原型：几秒后当作在浏览器里登录成功。' : '登录中。点「取消」回到两种接法；控制条「状态」可以切到已有模型。'
+    if (s.modelStep === 'key' || s.modelStep === 'checking')
+      return s.keyError ? '填错 key 的样子。改一下 key（20 个字符以上）再点「验证并使用」。' : '填 key 后点「验证并使用」。原型里少于 20 个字符的 key 会报错。'
+    if (!s.model) return '先接一个模型才能开始：点「登录」或「填 key」。命令行 Agent 是可选的，控制条「状态」可以切三种检测结果。'
+    return '有模型了，点「开始使用」。'
+  }
   if (s.screen === 'templates') return 'P06 模板：点一个模板看详情。'
   if (s.screen === 'template') return 'P06 模板详情：点「用这个模板」回首页并带上模板。'
   const q = questionLine(s)
@@ -47,6 +56,75 @@ function hint(s: State) {
   if (s.phase < FINAL_PHASE) return '工作线陆续完成。底部是协调者最新一句，「看完整对话」在右侧展开。'
   if (!s.exported) return '全部完成，主区切到了「成品」。点标签换一份看，或点「整包导出」。'
   return '核心流程走完了。右上「页面」可以跳到其他页。'
+}
+
+const MODEL_PRESETS: [ModelPreset, string][] = [
+  ['none', '没有模型（不能开始）'],
+  ['signingIn', '登录中'],
+  ['key', '填 key 中'],
+  ['keyError', '填错 key'],
+  ['account', '已有模型 · DeepSeek 账号'],
+  ['apiKey', '已有模型 · API key'],
+]
+const CLI_PRESETS: [CliState, string][] = [
+  ['ok', '可用'],
+  ['signedOut', '未登录'],
+  ['missing', '未安装'],
+]
+const BASE_LINES: [BaseLine, string][] = [
+  ['footer', '页面底部（建议）'],
+  ['sub', '副标题下面'],
+  ['none', '不放'],
+]
+
+/** States for onboarding (P01) and the Agent page of app settings (P08): model setup, CLI scan results, and the two open naming questions. */
+function StateMenu() {
+  const { s, set } = useStore()
+  const settings = s.modal === 'appSettings'
+  const item = (on: boolean, label: string, run: () => void, key: string) => (
+    <DropdownMenuItem key={key} onSelect={run}>
+      <span className="w-4">{on && <Check className="size-3.5" />}</span>
+      {label}
+    </DropdownMenuItem>
+  )
+  const presetOn = (p: ModelPreset) => {
+    if (p === 'none') return !s.model && s.modelStep === 'choose'
+    if (p === 'signingIn') return s.modelStep === 'signingIn'
+    if (p === 'key') return (s.modelStep === 'key' || s.modelStep === 'checking') && !s.keyError
+    if (p === 'keyError') return s.modelStep === 'key' && s.keyError
+    const editing = s.modelEditing || (!s.model && s.modelStep !== 'choose')
+    return !editing && s.model?.via === (p === 'account' ? 'account' : 'key')
+  }
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <button type="button" className="flex h-7 items-center gap-1 rounded-md bg-white/10 px-2 text-xs text-white hover:bg-white/20">
+          状态 <ChevronDown className="size-3.5" />
+        </button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent data-proto align="end" className="thin-scroll pointer-events-auto max-h-[calc(100vh-80px)] w-60 overflow-y-auto">
+        <DropdownMenuLabel>{AGENTS.dsh.name}的模型</DropdownMenuLabel>
+        {MODEL_PRESETS.filter(([p]) => !(settings && p === 'none')).map(([p, label]) =>
+          item(presetOn(p), label, () => set(modelPreset(p, settings ? s.model : null)), p),
+        )}
+        {CLI_AGENTS.map((id) => (
+          <div key={id}>
+            <DropdownMenuSeparator />
+            <DropdownMenuLabel>{AGENTS[id].name}</DropdownMenuLabel>
+            {CLI_PRESETS.map(([v, label]) => item(s.cli[id] === v, label, () => set((p) => ({ cli: { ...p.cli, [id]: v } })), `${id}-${v}`))}
+          </div>
+        ))}
+        <DropdownMenuSeparator />
+        <DropdownMenuLabel>待定 · 内置 Agent 的称呼</DropdownMenuLabel>
+        {(Object.keys(DSH_NAMES) as DshName[]).map((k) =>
+          item(s.dshName === k, `${DSH_NAMES[k].zh}${k === 'a' ? '（建议）' : ''}`, () => set({ dshName: k }), `name-${k}`),
+        )}
+        <DropdownMenuSeparator />
+        <DropdownMenuLabel>待定 · 「基于 DeepSeek Harness」</DropdownMenuLabel>
+        {BASE_LINES.map(([k, label]) => item(s.baseLine === k, label, () => set({ baseLine: k }), `base-${k}`))}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  )
 }
 
 export function ProtoBar() {
@@ -85,7 +163,8 @@ export function ProtoBar() {
   }
 
   return (
-    <div className="flex h-[52px] shrink-0 items-center gap-3 bg-proto px-4 text-proto-foreground">
+    // data-proto: the bar stays clickable while a settings window is open (see Shell in Settings.tsx).
+    <div data-proto className="pointer-events-auto flex h-[52px] shrink-0 items-center gap-3 bg-proto px-4 text-proto-foreground">
       <div className="flex shrink-0 flex-col leading-tight">
         <span className="text-[13px] font-semibold text-white">OMA Projects · 可点原型</span>
         <span className="text-[11px] text-proto-foreground/60">示例数据，品牌和数字都是虚构的</span>
@@ -127,6 +206,7 @@ export function ProtoBar() {
             <FastForward className="size-3.5" /> 快进
           </button>
         )}
+        {(s.screen === 'onboarding' || s.modal === 'appSettings') && <StateMenu />}
         <label className="flex h-7 items-center gap-2 rounded-md px-2 text-xs text-white/85">
           <Switch checked={s.pins} onCheckedChange={(v) => set({ pins: v })} className="data-[state=checked]:bg-pin data-[state=unchecked]:bg-white/25" />
           评审标记 {DECISIONS.length} 处

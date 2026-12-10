@@ -1,7 +1,7 @@
 import { Check, ChevronDown, CircleCheck, CircleExclamationPoint, FileText, Presentation, Table2 } from 'lucide-react'
 import { AGENTS, AGENT_ORDER, type AgentId, type DeliverableKind, type LineStatus } from '@/data'
 import { DECISIONS } from '@/copy'
-import { availableAgents, useStore } from '@/store'
+import { unavailableReason, useStore } from '@/store'
 import { cn } from '@/lib/utils'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
@@ -24,7 +24,7 @@ export function AgentLabel({ id, className }: { id: AgentId; className?: string 
   return <span className={cn('text-xs whitespace-nowrap text-muted-foreground', className)}>{AGENTS[id].name}</span>
 }
 
-/** Borderless agent picker. Agents that are not signed in are listed but disabled. */
+/** Borderless agent picker. CLI agents that are not signed in or not installed are listed but disabled. */
 export function AgentSelect({
   value,
   onChange,
@@ -39,7 +39,6 @@ export function AgentSelect({
   label?: string
 }) {
   const { s } = useStore()
-  const ok = availableAgents(s)
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
@@ -57,12 +56,12 @@ export function AgentSelect({
       </DropdownMenuTrigger>
       <DropdownMenuContent align={align} className="w-52">
         {AGENT_ORDER.map((id) => {
-          const usable = ok.includes(id)
+          const reason = unavailableReason(s, id)
           return (
-            <DropdownMenuItem key={id} disabled={!usable} onSelect={() => onChange(id)} className="data-[disabled]:opacity-50">
+            <DropdownMenuItem key={id} disabled={!!reason} onSelect={() => onChange(id)} className="data-[disabled]:opacity-50">
               <span className="w-4">{id === value && <Check className="size-3.5" />}</span>
               {AGENTS[id].name}
-              {!usable && <span className="ml-auto text-xs text-subtle">未登录</span>}
+              {reason && <span className="ml-auto text-xs text-subtle">{reason}</span>}
             </DropdownMenuItem>
           )
         })}
@@ -160,7 +159,7 @@ export function Pin({ id, className }: { id: number; className?: string }) {
         <div className="mb-2 flex items-center gap-2">
           <span className="inline-flex size-5 items-center justify-center rounded-full bg-pin text-[11px] font-semibold text-black">{id}</span>
           <span className="font-semibold">{d.title}</span>
-          <span className="ml-auto text-xs text-muted-foreground">{d.page} · 已定</span>
+          <span className="ml-auto text-xs text-muted-foreground">{d.page} · {d.pending ? '待定' : '已定'}</span>
         </div>
         <dl className="space-y-2">
           <div>
