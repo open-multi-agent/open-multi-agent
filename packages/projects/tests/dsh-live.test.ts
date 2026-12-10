@@ -162,6 +162,25 @@ describe.skipIf(!installed)('DSH runtime, live', () => {
     expect(runtimes.size).toBe(1)
   }, 60_000)
 
+  // A subagent's background job belongs to the subagent: DSH disposes a finished in-process subagent and,
+  // with it, every job it owns (dsh-jobs-local cancels an owner's jobs when the owner's scope is disposed),
+  // so nothing is left for the workline to end.
+  it('leaves no background job of a finished subagent, whether the workline completes or is stopped', async () => {
+    const completed = await workline('sub-bg-done', 'SCRIPT:subbgsleep')
+    expect(completed.result).toMatchObject({ ok: true, reason: 'completed', output: 'parent done' })
+    await until('the finished subagent leaves no job', () => sleeping(3019).length === 0, 5_000)
+
+    const stopped = await launch('sub-bg-stop', 'SCRIPT:subbghang')
+    await until('the subagent starts', () => stopped.events.some((e) => e.type === 'tool_end'))
+    // Long enough for the subagent's two steps and its disposal.
+    await new Promise((r) => setTimeout(r, 1_500))
+    expect(stopped.events.some((e) => e.type === 'done')).toBe(false)
+    expect(sleeping(3019)).toEqual([])
+    await stopped.run.stop()
+    expect(await stopped.run.done).toMatchObject({ ok: false, reason: 'stopped' })
+    expect(sleeping(3019)).toEqual([])
+  }, 60_000)
+
   it('stopping every workline of a project ends foreground, subagent, and background commands, and the idle runtime leaves no process behind', async () => {
     const before = descendants(process.pid)
     const where = { runtimes: newRuntimes(1_000), project: join(base, 'stop-all') }

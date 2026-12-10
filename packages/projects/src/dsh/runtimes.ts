@@ -11,7 +11,7 @@
  *   `DEEPSEEK_API_KEY` in the service's environment; this module reads neither.
  * - `DSH_PERMISSION_MODE=danger-full-access`: DSH's full-access permission
  *   preset, which runs tools without a sandbox and with the approval policy
- *   `never`, so a workline never stops to ask for permission (PRD 3.4).
+ *   `never`, so a workline never stops to ask for permission.
  *   Subagents inherit it.
  * - The profile patch from `home.ts`: the OMA Projects plugin
  *   (`dsh-plugin/`) mounted with this runtime's control endpoint; plugin

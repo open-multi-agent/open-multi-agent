@@ -879,7 +879,9 @@ describe('DshRuntimes', () => {
 describe('loadDshHarnessFactory', () => {
   let dir: string
   beforeEach(async () => {
-    // The long form of the path: Windows may give the temp folder a short name (RUNNER~1), and the test runner cannot import from its URL.
+    // The long form of the path. Windows may name the temp folder with a short name such as RUNNER~1, whose
+    // file URL has %7E; Node imports from it (and from paths with spaces or non-ASCII names), but the test
+    // runner's module loader does not.
     dir = await realpath(await mkdtemp(join(tmpdir(), 'oma-dsh-load-')))
   })
   afterEach(async () => {

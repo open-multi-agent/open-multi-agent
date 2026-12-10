@@ -77,6 +77,15 @@ class ScriptAdapter extends LlmAdapter {
         // A background job that outlives the test unless stopping ends it.
         if (step === 0) return yield* toolCall('bash', { command: 'sleep 3019', description: 'Wait in the background', run_in_background: true })
         return yield* text('waiting')
+      case 'subbgsleep':
+        // A subagent that starts a long background job and ends; the parent then ends too.
+        if (step === 0) return yield* toolCall('subagent', { description: 'child background sleep', name: 'child-z', prompt: 'SCRIPT:bgsleep child' })
+        return yield* text('parent done')
+      case 'subbghang':
+        // The same subagent, but the parent keeps running until it is stopped.
+        if (step === 0) return yield* toolCall('subagent', { description: 'child background sleep', name: 'child-h', prompt: 'SCRIPT:bgsleep child' })
+        await hang(options.signal)
+        return yield* text('stopped')
       case 'tools':
         return yield* text(`tools: ${(options.tools ?? []).map((t) => t.name).sort().join(',')}`)
       case 'hang':
