@@ -11,7 +11,8 @@ The bot deliberately separates judgment from authority:
    in parallel: change classification and compatibility analysis.
 2. A planner produces a bounded structured proposal. It can choose only
    `none`, `patch`, `minor`, or `major` for each package and concise changelog
-   entries.
+   entries. Those entries are appended to the reviewed `## Unreleased` entries,
+   which move into the release verbatim.
 3. An independent reviewer approves or rejects that proposal.
 4. Deterministic TypeScript calculates versions, updates the known manifests
    and template pins, regenerates the lockfile, checks that it still links

@@ -79,6 +79,11 @@ describe('OMA release orchestration', () => {
     for (const role of ['compatibility-auditor', 'release-planner', 'release-reviewer']) {
       expect(adapter.systemPrompts.get(role)).toContain('Rejecting input that never produced a working result is a fix')
     }
+    // Every role that writes or judges changelog entries knows the reviewed
+    // Unreleased entries are carried verbatim and model entries only add to them.
+    for (const role of ['change-analyst', 'release-planner', 'release-reviewer']) {
+      expect(adapter.systemPrompts.get(role)).toContain('moves every changelogUnreleased entry into the release section verbatim')
+    }
     expect(adapter.toolSets).toHaveLength(4)
     for (const tools of adapter.toolSets.slice(0, 2)) {
       expect(tools).toEqual([
@@ -160,6 +165,18 @@ describe('OMA release orchestration', () => {
     // result carried a failure to report.
     expect(message).toContain('Propose bounded release plan [skipped]')
     expect(message).toContain('Review bounded release plan [skipped]')
+  })
+
+  it('fails before any model call when Unreleased cannot be carried verbatim', async () => {
+    const adapter = new ReleaseScriptAdapter()
+    await expect(generateReleaseDecision({
+      repoRoot: '/tmp/unused-release-bot-test',
+      runner: neverRunner,
+      evidence: { ...evidence, changelogUnreleased: '### Deprecated\n\n- `oldOption` is deprecated.' },
+      adapter,
+      requireEvidenceToolCalls: false,
+    })).rejects.toThrow(/unsupported heading "### Deprecated"/)
+    expect(adapter.roles).toEqual([])
   })
 
   it('rejects a non-positive token budget before starting the DAG', async () => {

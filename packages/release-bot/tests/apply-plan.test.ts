@@ -8,6 +8,7 @@ import {
   buildReleasePrTitle,
   composeReleaseBody,
   insertReleaseEntry,
+  parseUnreleasedEntries,
   renderReleaseNotes,
 } from '../src/apply-plan.js'
 import type { ReleasePlan } from '../src/schema.js'
@@ -74,7 +75,7 @@ describe('release plan materialization', () => {
     const changelog = await readFile(join(root, 'CHANGELOG.md'), 'utf8')
     expect(changelog).toContain('## Unreleased\n\n## 1.15.0 - 2026-08-10')
     expect(changelog).toContain('### Added')
-    expect(changelog).not.toContain('Existing manually curated note.')
+    expect(changelog).toContain('### Changed\n\n- Existing manually curated note.\n\n### Fixed')
     expect(changelog).toContain('## 1.14.0 - 2026-08-01')
     expect(Math.max(...changelog.split('\n').map(line => line.length))).toBeLessThanOrEqual(80)
   })
@@ -94,13 +95,96 @@ describe('release plan materialization', () => {
     expect(versionTs).toContain("export const PACKAGE_VERSION = '0.1.2'")
   })
 
-  it('does not duplicate Unreleased content into the new release section', () => {
+  it('carries reviewed Unreleased entries into the release byte for byte', () => {
+    // Entries as they stood under Unreleased before v1.28.0, whose release PR
+    // replaced them with condensed prose and dropped every code span.
+    const reviewedAdded = [
+      '- `LLMChatOptions.responseFormat`, the optional',
+      '  `LLMAdapter.supportsNativeStructuredOutput(model)` method, and',
+      '  `StructuredOutputRejectedError`, so custom adapters can honor a response',
+      '  format and fall back the same way.',
+    ].join('\n')
+    const reviewedFixed = [
+      '- `extractJSON()` finds the JSON object in a reply whose surrounding prose has',
+      '  braces of its own, such as a verdict followed by "the `{name}` placeholder is',
+      '  unused" or reasoning that quotes `if (x) { ... }`.',
+      '- `extractJSON()` skips `<think>…</think>` blocks at the start of a reply',
+      '  before looking for JSON.',
+    ].join('\n')
+    const before = `# Changelog
+
+## Unreleased
+
+### Fixed
+
+${reviewedFixed}
+
+### Added
+
+${reviewedAdded}
+
+## 1.14.0 - 2026-08-01
+
+- Old release.
+`
+
+    const changelog = insertReleaseEntry(before, plan)
+
+    expect(changelog).toBe(`# Changelog
+
+## Unreleased
+
+## 1.15.0 - 2026-08-10
+
+### Added
+
+${reviewedAdded}
+- Durable recovery resumes interrupted agent turns without rerunning already
+  committed tool results.
+
+### Fixed
+
+${reviewedFixed}
+- Structured tool results preserve validated application-owned data.
+
+### Compatibility
+
+- Existing checkpoint snapshots remain readable.
+
+## 1.14.0 - 2026-08-01
+
+- Old release.
+`)
+    // Spelled out on its own: every reviewed bullet survives unchanged, code
+    // spans included, and each heading appears once.
+    expect(changelog).toContain(reviewedAdded)
+    expect(changelog).toContain(reviewedFixed)
+    expect((changelog.match(/^### Added$/gm) ?? []).length).toBe(1)
+    expect((changelog.match(/^### Fixed$/gm) ?? []).length).toBe(1)
+  })
+
+  it('renders a reviewed group the planner added nothing to', () => {
     const changelog = insertReleaseEntry(
-      '# Changelog\n\n## Unreleased\n\n### Added\n\n- Handwritten leftover.\n\n## 1.14.0 - 2026-08-01\n\nOld.\n',
-      plan,
+      '# Changelog\n\n## Unreleased\n\n### Security\n\n- Redact `apiKey` from traces.\n\n## 1.14.0 - 2026-08-01\n\nOld.\n',
+      { ...plan, changelog: { ...plan.changelog, added: [], fixed: [], compatibility: [] } },
     )
-    expect(changelog).not.toContain('Handwritten leftover.')
-    expect((changelog.match(/### Added/g) ?? []).length).toBe(1)
+    expect(changelog).toBe(
+      '# Changelog\n\n## Unreleased\n\n## 1.15.0 - 2026-08-10\n\n### Security\n\n- Redact `apiKey` from traces.\n\n## 1.14.0 - 2026-08-01\n\nOld.\n',
+    )
+  })
+
+  it('refuses Unreleased content it cannot carry verbatim instead of dropping it', () => {
+    expect(() => parseUnreleasedEntries('### Deprecated\n\n- `oldOption` is deprecated.'))
+      .toThrow(/unsupported heading "### Deprecated"/)
+    expect(() => parseUnreleasedEntries('- A bullet with no heading.\n\n### Added\n\n- Added.'))
+      .toThrow(/text outside a "###" heading/)
+    expect(() => parseUnreleasedEntries('### Fixed\n\n- One.\n\n### Fixed\n\n- Two.'))
+      .toThrow(/more than one "### Fixed"/)
+  })
+
+  it('keeps nested headings and blank lines inside a group and drops empty groups', () => {
+    expect(parseUnreleasedEntries('\n### Added\n\n- One.\n\n  More of one.\n\n#### Detail\n\n- Two.  \n\n### Fixed\n\n'))
+      .toEqual({ added: '- One.\n\n  More of one.\n\n#### Detail\n\n- Two.  ' })
   })
 
   it('unwraps hard-wrapped changelog prose for GitHub Release rendering', () => {
