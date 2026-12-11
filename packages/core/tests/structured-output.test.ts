@@ -90,6 +90,21 @@ describe('extractJSON', () => {
     expect(extractJSON(raw)).toEqual([{ a: 1 }, { a: 2 }])
   })
 
+  it('ignores a leading <think> block that mentions braces', () => {
+    const raw = '<think>The shape is {score}.</think>\n{"score":5}'
+    expect(extractJSON(raw)).toEqual({ score: 5 })
+  })
+
+  it('does not take a draft fence inside a leading <think> block as the answer', () => {
+    const raw = '<think>\n```json\n{"score":1}\n```\n</think>\n{"score":5}'
+    expect(extractJSON(raw)).toEqual({ score: 5 })
+  })
+
+  it('keeps <think> tags that belong to a JSON string value', () => {
+    const raw = 'Result: {"text":"<think>a</think>"}'
+    expect(extractJSON(raw)).toEqual({ text: '<think>a</think>' })
+  })
+
   it('extracts single-element object array from surrounding text', () => {
     expect(extractJSON('Here: [{"a":1}]')).toEqual([{ a: 1 }])
   })
