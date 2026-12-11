@@ -29,6 +29,16 @@
   counted an accepting verdict as dissent. A reply with two separate parseable
   objects still throws, and so does one whose JSON-shaped part is malformed or
   cut off, rather than returning an example object from the prose.
+- `extractJSON()` skips `<think>…</think>` blocks at the start of a reply
+  before looking for JSON, so reasoning that mentions braces or holds a draft
+  fenced block no longer breaks or replaces the answer.
+- `Agent.stream()` with an `outputSchema` validates the reply the way `run()`
+  does: the `done` result carries `structured`, a reply that does not match
+  gets the single corrective retry, and one that fails both attempts ends the
+  stream with `done` and a `StructuredOutputValidationError`. Streaming used to
+  report success with `structured` unset whatever the reply was, which also
+  left `outputSchema` unenforced for `runTeam()` and `runTasks()` workers when
+  `onAgentStream` was set.
 
 ## 1.27.0 - 2026-12-04
 
