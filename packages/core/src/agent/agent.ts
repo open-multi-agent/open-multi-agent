@@ -945,6 +945,46 @@ export class Agent {
           } else {
             agentResult = this.toAgentRunResult(result, true, undefined, identity, statusOnly('ok'))
           }
+          if (agentResult.success && agentResult.status?.code === 'ok' && this.config.outputSchema) {
+            agentResult = await this.validateStructuredOutput(
+              messages,
+              result,
+              backend,
+              runOptions,
+              identity,
+            )
+
+            if (timeoutSignal?.aborted) {
+              const timeoutError = new Error(
+                `Agent "${this.name}" exceeded whole-run timeout of ${this.config.timeoutMs}ms`,
+              )
+              timeoutError.name = 'TimeoutError'
+              const classified = classifyRunFailure(timeoutError, {
+                kind: 'timeout',
+                statusCode: 'timeout',
+              })
+              agentResult = {
+                ...agentResult,
+                success: false,
+                status: classified.status,
+                errorInfo: classified.errorInfo,
+                structured: undefined,
+                error: timeoutError,
+              }
+            } else if (callerAbort?.aborted) {
+              const abortError = new Error('Run cancelled by caller.')
+              abortError.name = 'AbortError'
+              const classified = classifyRunFailure(abortError)
+              agentResult = {
+                ...agentResult,
+                success: false,
+                status: classified.status,
+                errorInfo: classified.errorInfo,
+                structured: undefined,
+                error: abortError,
+              }
+            }
+          }
           if (this.config.afterRun && !result.suspended) {
             failureKind = 'callback'
             agentResult = await this.config.afterRun(agentResult)

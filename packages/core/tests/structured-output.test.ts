@@ -11,7 +11,7 @@ import { ToolRegistry } from '../src/tool/framework.js'
 import { ToolExecutor } from '../src/tool/executor.js'
 import { StructuredOutputValidationError } from '../src/errors.js'
 import { MAX_REPORTED_VALIDATION_ISSUES } from '../src/utils/validation-issues.js'
-import type { AgentConfig, ContentBlock, LLMAdapter, LLMResponse } from '../src/types.js'
+import type { AgentConfig, AgentRunResult, ContentBlock, LLMAdapter, LLMResponse } from '../src/types.js'
 
 // ---------------------------------------------------------------------------
 // Mock LLM adapter factory
@@ -32,7 +32,13 @@ function mockAdapter(responses: string[]): LLMAdapter {
       } satisfies LLMResponse
     },
     async *stream() {
-      /* unused in these tests */
+      const text = responses[callIndex++] ?? ''
+      yield { type: 'text_delta' as const, text }
+      yield {
+        type: 'done' as const,
+        stop_reason: 'end_turn',
+        usage: { input_tokens: 10, output_tokens: 20 },
+      }
     },
   }
 }
@@ -518,5 +524,85 @@ describe('Agent structured output (end-to-end)', () => {
 
     expect(result.tokenUsage.input_tokens).toBe(10)
     expect(result.tokenUsage.output_tokens).toBe(20)
+  })
+})
+
+describe('Agent.stream() structured output', () => {
+  const SentimentSchema = z.object({
+    summary: z.string(),
+    sentiment: z.enum(['positive', 'negative', 'neutral']),
+    confidence: z.number().min(0).max(1),
+  })
+
+  const baseConfig: AgentConfig = {
+    name: 'stream-analyzer',
+    model: 'mock-model',
+    systemPrompt: 'You are a sentiment analyzer.',
+    outputSchema: SentimentSchema,
+  }
+
+  async function collectDoneResult(agent: Agent, input: string): Promise<AgentRunResult> {
+    let doneResult: AgentRunResult | undefined
+    for await (const event of agent.stream(input)) {
+      if (event.type === 'done') {
+        doneResult = event.data as AgentRunResult
+      }
+    }
+    expect(doneResult).toBeDefined()
+    return doneResult!
+  }
+
+  it('validates streamed JSON and populates result.structured', async () => {
+    const validJSON = JSON.stringify({
+      summary: 'Great product',
+      sentiment: 'positive',
+      confidence: 0.95,
+    })
+
+    const agent = buildMockAgent(baseConfig, [validJSON])
+    const result = await collectDoneResult(agent, 'Analyze this review')
+
+    expect(result.success).toBe(true)
+    expect(result.structured).toEqual({
+      summary: 'Great product',
+      sentiment: 'positive',
+      confidence: 0.95,
+    })
+  })
+
+  it('retries once when streamed output fails schema validation', async () => {
+    const invalidJSON = JSON.stringify({
+      summary: 'Bad confidence',
+      sentiment: 'positive',
+      confidence: 5.0,
+    })
+    const validJSON = JSON.stringify({
+      summary: 'Corrected',
+      sentiment: 'positive',
+      confidence: 0.8,
+    })
+
+    const agent = buildMockAgent(baseConfig, [invalidJSON, validJSON])
+    const result = await collectDoneResult(agent, 'Analyze this review')
+
+    expect(result.success).toBe(true)
+    expect(result.structured).toEqual({
+      summary: 'Corrected',
+      sentiment: 'positive',
+      confidence: 0.8,
+    })
+    expect(result.tokenUsage).toEqual({ input_tokens: 20, output_tokens: 40 })
+  })
+
+  it('returns StructuredOutputValidationError when streamed output and retry both fail', async () => {
+    const agent = buildMockAgent(baseConfig, [
+      'Not JSON at all',
+      'Still not JSON',
+    ])
+    const result = await collectDoneResult(agent, 'Analyze this review')
+
+    expect(result.success).toBe(false)
+    expect(result.structured).toBeUndefined()
+    expect(result.error).toBeInstanceOf(StructuredOutputValidationError)
   })
 })
