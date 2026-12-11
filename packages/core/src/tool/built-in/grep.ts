@@ -128,6 +128,9 @@ async function runRipgrep(
     '--line-number',
     '--no-heading',
     '--color=never',
+    // rg drops the file name when it searches a single file; keep it so the
+    // output reads `file:line:text` like the Node.js fallback.
+    '--with-filename',
     `--max-count=${options.maxResults}`,
   ]
   if (options.glob !== undefined) {
