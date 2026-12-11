@@ -118,6 +118,14 @@ export interface RunManagerOptions {
   readonly restartCoordinator?: () => void
   /** Length of a minute for `limits.maxMinutes`; tests shorten it. Default 60,000. */
   readonly msPerMinute?: number
+  /**
+   * What runs worklines. `agents` (default): the coding agent each task names
+   * or the default agent, found on this computer. `dsh`: every workline runs
+   * on the DSH runtime bundled with the service, whatever the task names; no
+   * agent on this computer is needed. `startWorkline` must handle the `dsh`
+   * driver (the server passes `DshRuntimes.startWorkline`).
+   */
+  readonly runtime?: 'agents' | 'dsh'
 }
 
 /** Driver for each agent; DeepSeek Harness has none yet. */
@@ -722,22 +730,25 @@ export class ProjectRun {
     const attempt: AttemptRecord = { n: live.attempt, reason, agent: null, startedAt: rec.startedAt ?? iso() }
     rec.attempts.push(attempt)
 
-    // Which agent, and its executable.
-    const agent = agentIdOf(task.assignee) ?? (await this.manager.options.agents.defaultAgent())
+    // Which agent, and its executable. The bundled DSH runtime needs neither detection nor an executable.
+    const builtIn = this.manager.options.runtime === 'dsh'
+    const agent = builtIn ? 'dsh' : agentIdOf(task.assignee) ?? (await this.manager.options.agents.defaultAgent())
     attempt.agent = agent
     if (!agent) return this.endWithError(task, rec, live, 'agent_unavailable', 'No agent is ready to run this workline.')
-    const driver = DRIVERS[agent]
+    const driver = builtIn ? 'dsh' : DRIVERS[agent]
     if (!driver) return this.endWithError(task, rec, live, 'agent_unsupported', `Worklines cannot run on ${agent} yet.`)
-    let executable: AgentExecutable
-    try {
-      executable = await this.manager.options.agents.requireExecutable(agent)
-    } catch (error) {
-      if (error instanceof AgentUnavailableError) {
-        const state = error.status.state
-        const code = state === 'signed_out' || state === 'not_installed' ? state : 'agent_unavailable'
-        return this.endWithError(task, rec, live, code, error.message)
+    let executable: AgentExecutable | undefined
+    if (!builtIn) {
+      try {
+        executable = await this.manager.options.agents.requireExecutable(agent)
+      } catch (error) {
+        if (error instanceof AgentUnavailableError) {
+          const state = error.status.state
+          const code = state === 'signed_out' || state === 'not_installed' ? state : 'agent_unavailable'
+          return this.endWithError(task, rec, live, code, error.message)
+        }
+        throw error
       }
-      throw error
     }
 
     // Where it works.
@@ -791,13 +802,14 @@ export class ProjectRun {
     }
 
     const file = eventsFile(this.dir, task.id, live.attempt)
-    const env = agentEnv(executable)
+    const env = executable ? agentEnv(executable) : {}
     const pathKey = Object.keys(env).find((k) => k.toUpperCase() === 'PATH') ?? 'PATH'
     const run = this.manager.startWorkline({
       agent: driver,
       prompt,
       cwd: workdir,
-      executable: executable.path,
+      projectDir: this.dir,
+      ...(executable ? { executable: executable.path } : {}),
       ...(env[pathKey] ? { env: { [pathKey]: env[pathKey] as string } } : {}),
       trackFiles: { ignore: INSTALLED_DIRS },
       onEvent: (event) => this.onEvent(task, rec, live, file, event),

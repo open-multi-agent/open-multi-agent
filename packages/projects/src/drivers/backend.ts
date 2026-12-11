@@ -14,10 +14,10 @@ import { createRequire } from 'node:module'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import type { ProcessAgentBackendConfig } from '@open-multi-agent/core'
-import type { WorklineAgentId, WorklineEventRecord } from './events.js'
+import type { LocalWorklineAgentId, WorklineEventRecord } from './events.js'
 
 export interface WorklineBackendOptions {
-  agent: WorklineAgentId
+  agent: LocalWorklineAgentId
   /** Working directory the agent reads and edits. Absolute. */
   cwd: string
   /** JSON Lines file each {@link WorklineEventRecord} is appended to; created if missing. Absolute. */

@@ -8,8 +8,14 @@ import type { FailureCategory, FailureNextStep } from '../failure.js'
 
 export type { FailureCategory, FailureNextStep } from '../failure.js'
 
-/** Agents a workline can run on. */
-export type WorklineAgentId = 'claude-code' | 'codex'
+/**
+ * Agents a workline can run on. `dsh` is the DSH runtime bundled with the
+ * service (see `src/dsh/`), not a DSH the user installed.
+ */
+export type WorklineAgentId = 'claude-code' | 'codex' | 'dsh'
+
+/** Agents installed on the user's computer, which a workline runs as a process (`startWorkline` in `src/drivers/`, `worklineBackend`). */
+export type LocalWorklineAgentId = Exclude<WorklineAgentId, 'dsh'>
 
 /** What a tool call does, so a view can pick an icon without knowing every agent's tool names. */
 export type WorklineToolKind = 'shell' | 'edit' | 'read' | 'search' | 'web' | 'mcp' | 'other'
