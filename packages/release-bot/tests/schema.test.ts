@@ -7,6 +7,7 @@ import {
   compatibilityAnalysisSchema,
   normalizeReleaseProposal,
   releaseProposalSchema,
+  releaseProposalSchemaFor,
   releaseReviewSchema,
   type ReleaseEvidence,
 } from '../src/schema.js'
@@ -40,6 +41,15 @@ const proposal = {
   },
   risks: [],
   rationale: ['The merged feature is user-visible and additive.'],
+}
+
+const emptyChangelog = {
+  breakingChanges: [],
+  added: [],
+  changed: [],
+  fixed: [],
+  security: [],
+  compatibility: [],
 }
 
 const review = {
@@ -205,6 +215,38 @@ describe('release decision', () => {
     })).toThrow(/single line/)
   })
 
+  it('accepts a release whose entries all come from Unreleased', () => {
+    const covered = { ...evidence, changelogUnreleased: '### Added\n\n- `recover()` resumes interrupted turns.' }
+    const noPlannerEntries = { ...proposal, changelog: emptyChangelog }
+
+    expect(releaseProposalSchemaFor(covered).safeParse(noPlannerEntries).success).toBe(true)
+    const decision = buildReleaseDecision(covered, noPlannerEntries, review, '2026-08-10')
+    expect(decision.status).toBe('release')
+    if (decision.status !== 'release') throw new Error('expected release')
+    expect(decision.plan.changelog).toEqual(emptyChangelog)
+  })
+
+  it('requires a changelog entry when neither Unreleased nor the planner has one', () => {
+    const noPlannerEntries = { ...proposal, changelog: emptyChangelog }
+
+    expect(() => releaseProposalSchemaFor(evidence).parse(noPlannerEntries))
+      .toThrow(/at least one changelog entry, and ## Unreleased has none/)
+    expect(() => buildReleaseDecision(evidence, noPlannerEntries, review))
+      .toThrow(/at least one changelog entry/)
+  })
+
+  it('never permits an Unreleased breaking change to ship as a patch', () => {
+    const breaking = {
+      ...evidence,
+      changelogUnreleased: '### Breaking changes\n\n- `run()` no longer accepts a string.',
+    }
+    const patch = { ...proposal, coreBump: 'patch' as const }
+
+    expect(() => releaseProposalSchemaFor(breaking).parse(patch))
+      .toThrow(/## Unreleased lists breaking changes/)
+    expect(() => buildReleaseDecision(breaking, patch, review)).toThrow(/cannot ship as a patch/)
+  })
+
   it('never permits a breaking change to ship as a patch', () => {
     expect(() => releaseProposalSchema.parse({
       ...proposal,
@@ -229,6 +271,7 @@ describe('structured-output schema shape', () => {
     changeAnalysisSchema,
     compatibilityAnalysisSchema,
     releaseProposalSchema,
+    releaseProposalSchemaFor: releaseProposalSchemaFor(evidence),
     releaseReviewSchema,
   }
 

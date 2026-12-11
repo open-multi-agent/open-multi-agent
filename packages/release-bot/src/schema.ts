@@ -1,4 +1,5 @@
 import { z, type RefinementCtx } from 'zod'
+import { parseUnreleasedEntries, type UnreleasedEntries } from './apply-plan.js'
 import { bumpVersion, type VersionBump } from './semver.js'
 
 const singleLine = z.string().trim().min(3).max(800).refine(
@@ -161,15 +162,6 @@ function refineReleaseProposal(
         message: 'a core release must increment create-oma-app',
       })
     }
-    const entryCount = Object.values(proposal.changelog)
-      .reduce((total, entries) => total + entries.length, 0)
-    if (entryCount === 0) {
-      context.addIssue({
-        code: z.ZodIssueCode.custom,
-        path: ['changelog'],
-        message: 'a release must contain at least one changelog entry',
-      })
-    }
     if (proposal.changelog.breakingChanges.length > 0 && proposal.coreBump === 'patch') {
       context.addIssue({
         code: z.ZodIssueCode.custom,
@@ -180,8 +172,61 @@ function refineReleaseProposal(
   }
 }
 
-/** Model-facing schema. Property order is load-bearing; see the comment above. */
+/**
+ * Model-facing schema. Property order is load-bearing; see the comment above.
+ * The planner answers with {@link releaseProposalSchemaFor}, which adds the
+ * rules that depend on this run's `## Unreleased` entries.
+ */
 export const releaseProposalSchema = releaseProposalBaseSchema.superRefine(refineReleaseProposal)
+
+/**
+ * Changelog rules that depend on what `## Unreleased` already holds.
+ *
+ * The planner's changelog is appended to the reviewed Unreleased entries rather
+ * than replacing them (see `insertReleaseEntry`). A release whose Unreleased
+ * section already has entries is therefore complete without planner entries,
+ * and a breaking change written under Unreleased rules out a patch just as a
+ * planner-written one does.
+ */
+function unreleasedIssues(
+  proposal: z.infer<typeof releaseProposalBaseSchema>,
+  unreleased: UnreleasedEntries,
+): Array<{ readonly path: 'changelog' | 'coreBump'; readonly message: string }> {
+  if (proposal.decision !== 'release') return []
+  const issues: Array<{ readonly path: 'changelog' | 'coreBump'; readonly message: string }> = []
+  const plannerEntries = Object.values(proposal.changelog)
+    .reduce((total, entries) => total + entries.length, 0)
+  if (plannerEntries === 0 && Object.keys(unreleased).length === 0) {
+    issues.push({
+      path: 'changelog',
+      message: 'a release must contain at least one changelog entry, and ## Unreleased has none',
+    })
+  }
+  if (unreleased.breakingChanges !== undefined && proposal.coreBump === 'patch') {
+    issues.push({
+      path: 'coreBump',
+      message: 'breaking changes cannot ship as a patch release, and ## Unreleased lists breaking changes',
+    })
+  }
+  return issues
+}
+
+/**
+ * The planner's output schema for one run: {@link releaseProposalSchema} plus
+ * the rules that depend on this run's `## Unreleased` entries, so a violation
+ * gets OMA's in-run correction instead of failing the run after review.
+ *
+ * Parsing Unreleased here also fails the run before any model call when the
+ * section holds something that cannot be carried into a release verbatim.
+ */
+export function releaseProposalSchemaFor(evidence: ReleaseEvidence) {
+  const unreleased = parseUnreleasedEntries(evidence.changelogUnreleased)
+  return releaseProposalSchema.superRefine((proposal, context) => {
+    for (const issue of unreleasedIssues(proposal, unreleased)) {
+      context.addIssue({ code: z.ZodIssueCode.custom, path: [issue.path], message: issue.message })
+    }
+  })
+}
 
 /**
  * Internal proposal shape: the model-facing schema plus the deterministic
@@ -220,6 +265,10 @@ export interface ReleasePlan {
     readonly createOmaApp: Exclude<VersionBump, 'none'>
   }
   readonly summary: string
+  /**
+   * The planner's entries only. The release section renders them after the
+   * reviewed `## Unreleased` entries, which come from CHANGELOG.md verbatim.
+   */
   readonly changelog: ChangelogSections
   readonly risks: readonly string[]
   readonly rationale: readonly string[]
@@ -296,6 +345,11 @@ export function buildReleaseDecision(
 
   if (review.verdict === 'reject') return { status: 'rejected', proposal, review }
   if (proposal.decision === 'none') return { status: 'none', proposal, review }
+
+  const [unreleasedIssue] = unreleasedIssues(proposal, parseUnreleasedEntries(evidence.changelogUnreleased))
+  if (unreleasedIssue) {
+    throw new Error(`The release plan's ${unreleasedIssue.path} is invalid: ${unreleasedIssue.message}.`)
+  }
 
   if (!evidence.workspaceChanges.core) {
     throw new Error('The planner requested a core release, but no file that ships in @open-multi-agent/core changed since the last tag.')

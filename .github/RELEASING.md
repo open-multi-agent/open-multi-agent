@@ -34,6 +34,18 @@ version bump classes and changelog prose; deterministic code owns concrete
 versions, the allowed file set, template pins, validation, Git/GitHub
 mutations, package order, registry checks, tags, and GitHub Releases.
 
+Changelog prose from the model only adds to `## Unreleased`; it never replaces
+it. The release section carries every entry already under `## Unreleased` byte
+for byte, then appends the planner's entries under the same heading, so model
+prose covers merged changes that have no entry yet and the `### Compatibility`
+notes. v1.28.0 is why: the planner rewrote the reviewed entries, condensing
+them, dropping their code spans, and moving part of one Added entry into
+Changed. Unreleased may hold only the six headings a release section renders
+(`Breaking changes`, `Added`, `Changed`, `Fixed`, `Security`, `Compatibility`),
+each at most once and with no text outside them. Anything else fails the run
+before a model is called, and the repository test suite checks the current
+section on every pull request.
+
 Each DAG task has one task-level attempt; malformed structured output may use
 OMA's single in-run correction, but the whole role is not restarted. Per-role
 turn and output budgets bound model work, and the complete planning DAG aborts

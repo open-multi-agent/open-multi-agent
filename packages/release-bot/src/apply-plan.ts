@@ -78,27 +78,90 @@ export async function applyReleasePlan(
 
 export function insertReleaseEntry(changelog: string, plan: ReleasePlan): string {
   const section = findTopLevelSection(changelog, 'Unreleased')
-  // The planner's changelog is the single source of truth for the new release.
-  // `## Unreleased` content already fed the planner as reference evidence, so
-  // appending it again here would duplicate the same changes under two sets of
-  // Added/Changed/Fixed headings.
-  const generated = renderChangelogSections(plan.changelog)
+  // Entries already under `## Unreleased` were reviewed with the change that
+  // added them, so they move into the release byte for byte and the planner's
+  // entries are appended under the same headings. v1.28.0 let the planner
+  // rewrite them instead: it condensed the reviewed prose, dropped every code
+  // span, and moved half of one Added entry into Changed.
+  const unreleased = parseUnreleasedEntries(changelog.slice(section.bodyStart, section.end))
+  const generated = renderChangelogSections(plan.changelog, unreleased)
   const entry = `## Unreleased\n\n## ${plan.nextVersions.core} - ${plan.releaseDate}\n\n${generated}\n\n`
   return changelog.slice(0, section.start) + entry + changelog.slice(section.end)
 }
 
-export function renderChangelogSections(sections: ChangelogSections): string {
-  const groups: ReadonlyArray<readonly [string, readonly string[]]> = [
-    ['Breaking changes', sections.breakingChanges],
-    ['Added', sections.added],
-    ['Changed', sections.changed],
-    ['Fixed', sections.fixed],
-    ['Security', sections.security],
-    ['Compatibility', sections.compatibility],
-  ]
-  return groups
-    .filter(([, entries]) => entries.length > 0)
-    .map(([heading, entries]) => `### ${heading}\n\n${entries.map(entry => wrapBullet(entry)).join('\n')}`)
+/** The `###` groups a release section carries, in the order they render. */
+const CHANGELOG_GROUPS = [
+  ['breakingChanges', 'Breaking changes'],
+  ['added', 'Added'],
+  ['changed', 'Changed'],
+  ['fixed', 'Fixed'],
+  ['security', 'Security'],
+  ['compatibility', 'Compatibility'],
+] as const satisfies ReadonlyArray<readonly [keyof ChangelogSections, string]>
+
+/**
+ * Reviewed `## Unreleased` content keyed by group. Each value is the group's
+ * body exactly as written, without the blank lines around it; a group with no
+ * content is absent.
+ */
+export type UnreleasedEntries = Partial<Record<keyof ChangelogSections, string>>
+
+/**
+ * Split the body of `## Unreleased` into its `###` groups without touching
+ * their text.
+ *
+ * Anything that cannot be placed in a release section fails instead of being
+ * dropped or guessed at: text before the first heading, a heading other than
+ * the six a release section renders, and a heading that appears twice.
+ */
+export function parseUnreleasedEntries(body: string): UnreleasedEntries {
+  const supported = CHANGELOG_GROUPS.map(([, heading]) => heading).join(', ')
+  const groups = new Map<keyof ChangelogSections, string[]>()
+  let current: string[] | undefined
+  for (const line of body.split('\n')) {
+    const heading = /^### (.*?)[ \t]*$/.exec(line)?.[1]
+    if (heading !== undefined) {
+      const key = CHANGELOG_GROUPS.find(([, name]) => name === heading)?.[0]
+      if (key === undefined) {
+        throw new Error(`CHANGELOG.md "## Unreleased" has an unsupported heading "### ${heading}"; the release bot carries only ${supported}.`)
+      }
+      if (groups.has(key)) {
+        throw new Error(`CHANGELOG.md "## Unreleased" has more than one "### ${heading}" heading.`)
+      }
+      current = []
+      groups.set(key, current)
+    } else if (current) {
+      current.push(line)
+    } else if (line.trim() !== '') {
+      throw new Error(`CHANGELOG.md "## Unreleased" has text outside a "###" heading: "${line.trim()}".`)
+    }
+  }
+
+  const entries: UnreleasedEntries = {}
+  for (const [key, lines] of groups) {
+    // Drop only the blank lines around the group, never a character of its text.
+    const text = lines.join('\n').replace(/^(?:[ \t]*\n)+/, '').replace(/(?:\n[ \t]*)+$/, '')
+    if (text.trim() !== '') entries[key] = text
+  }
+  return entries
+}
+
+/**
+ * Render a release section: each group's reviewed `## Unreleased` text
+ * verbatim, then the planner's entries for that group.
+ */
+export function renderChangelogSections(
+  sections: ChangelogSections,
+  unreleased: UnreleasedEntries = {},
+): string {
+  return CHANGELOG_GROUPS
+    .map(([key, heading]) => {
+      const entries = sections[key].map(entry => wrapBullet(entry))
+      const reviewed = unreleased[key]
+      if (reviewed !== undefined) entries.unshift(reviewed)
+      return entries.length > 0 ? `### ${heading}\n\n${entries.join('\n')}` : ''
+    })
+    .filter(group => group !== '')
     .join('\n\n')
 }
 
@@ -270,7 +333,7 @@ ${packageRows.join('\n')}
 
 - Base tag: \`${plan.baseTag}\` (\`${plan.baseSha.slice(0, 12)}\`)
 - Reviewed HEAD: \`${plan.headSha}\`
-- Model output selected only bounded bump classes and changelog text.
+- Model output selected only bounded bump classes and changelog text. Entries that were already under \`## Unreleased\` moved into the release verbatim; the model's entries follow them under each heading.
 - Version calculation, template pins, manifest writes, lockfile generation, and publication order are deterministic.
 - Merging this PR is the human release approval. It does not bypass branch protection or CI.
 
