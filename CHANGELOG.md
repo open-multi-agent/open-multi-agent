@@ -6,73 +6,98 @@
 
 ### Added
 
-- AgentConfig.outputSchemaMode and CoordinatorConfig.outputSchemaMode; the
-  default 'prompt' preserves existing behavior, while 'auto' asks a supporting
-  provider to constrain replies to outputSchema.
-- LLMChatOptions.responseFormat and the optional
-  LLMAdapter.supportsNativeStructuredOutput(model) hook so custom adapters can
-  honor provider-side structured-output formatting.
-- Exports for StructuredOutputRejectedError, LLMResponseFormat, and
-  OutputSchemaMode.
+- `AgentConfig.outputSchemaMode` and `CoordinatorConfig.outputSchemaMode`. The
+  default, `'prompt'`, is today's behavior. `'auto'` also asks the provider to
+  constrain the reply to `outputSchema` when the adapter supports the model;
+  among built-in adapters that is the `openai` provider on OpenAI's own
+  endpoint with a supported model, for agents without tools. The reply is
+  still validated against `outputSchema`. When the provider refuses the
+  format, the call is sent once more without it and `onWarning` reports the
+  refusal.
+- `LLMChatOptions.responseFormat`, the optional
+  `LLMAdapter.supportsNativeStructuredOutput(model)` method, and
+  `StructuredOutputRejectedError`, so custom adapters can honor a response
+  format and fall back the same way. The `OutputSchemaMode` and
+  `LLMResponseFormat` types are exported as well.
 
 ### Changed
 
-- With outputSchemaMode 'auto', a provider refusal is resent once without the
-  response format and reported through onWarning; replies are still parsed and
-  validated against outputSchema.
-- TeamRunResult.agentResults keeps the coordinator's decomposition under
-  'coordinator:decompose' when synthesis ran, while 'coordinator' retains it for
-  plan-only, rejected-plan, and budget-stop cases.
+- When the coordinator synthesizes a final answer, `TeamRunResult.agentResults`
+  reports the decomposition call under `coordinator:decompose` and keeps only
+  the synthesized answer under `coordinator`. Both used to be folded into
+  `coordinator`. When synthesis does not run (`planOnly`, a rejected plan, or
+  an exhausted budget), the decomposition is still reported under
+  `coordinator`.
 
 ### Fixed
 
-- Agent.stream() with outputSchema now validates replies like run(): successful
-  results carry structured, mismatches get the single corrective retry, and two
-  failed attempts end with StructuredOutputValidationError.
-- Agent.stream() now reports runs cut short by timeoutMs or abortSignal as
-  failed instead of successful.
-- AISdkAdapter.stream() now ends in error when the AI SDK stream stops without a
-  finish part, and aborted streams carry the caller's abort reason.
-- extractJSON() now handles surrounding prose with braces and leading think
-  blocks, and returns a single-element object array as the array; replies with
-  two parseable objects or a malformed or cut-off JSON span still throw.
-- Bedrock sends topK only in the field accepted by each supported model family,
-  avoiding failures from an unknown top_k.
-- MiniMax-M4 preserves reasoning on tool-call turns and forwards max effort like
-  MiniMax-M3.1-Flash; disabling its thinking is rejected unless
-  extraBody.thinking overrides it.
-- Messages with a role other than user or assistant are rejected with
-  InvalidMessageError before reaching an adapter.
-- The coordinator synthesis prompt no longer reuses the task-array output
-  format, so the synthesized answer is not prefixed by the task plan.
-- Generated projects normalize an OLLAMA_HOST without a URL scheme, trim
-  trailing slashes, and fall back to the local default when the value is empty.
+- `Agent.stream()` with an `outputSchema` validates the reply the way `run()`
+  does: the `done` result carries `structured`, a reply that does not match
+  gets the single corrective retry, and one that fails both attempts ends the
+  stream with `done` and a `StructuredOutputValidationError`. Streaming used to
+  report success with `structured` unset whatever the reply was, which also
+  left `outputSchema` unenforced for `runTeam()` and `runTasks()` workers when
+  `onAgentStream` was set.
+- `Agent.stream()` reports a run cut short by `timeoutMs` or the caller's
+  `abortSignal` as failed, as `run()` does, instead of successful.
+- `AISdkAdapter.stream()` ends in `error` instead of `done` when the AI SDK
+  stream stops without a `finish` part, as an aborted call does. An aborted
+  stream's error carries the caller's abort reason.
+- `extractJSON()` finds the JSON object in a reply whose surrounding prose has
+  braces of its own, such as a verdict followed by "the `{name}` placeholder is
+  unused" or reasoning that quotes `if (x) { ... }`. Such replies used to throw,
+  so structured output retried, a judge scorer failed, and a consensus judge
+  counted an accepting verdict as dissent. A reply with two separate parseable
+  objects still throws, and so does one whose JSON-shaped part is malformed or
+  cut off, rather than returning an example object from the prose.
+- `extractJSON()` skips `<think>…</think>` blocks at the start of a reply
+  before looking for JSON, so reasoning that mentions braces or holds a draft
+  fenced block no longer breaks or replaces the answer.
+- `extractJSON()` returns a single-element array of objects, such as
+  `Here: [{"a":1}]`, as the array instead of the inner object, so an array
+  `outputSchema` no longer fails validation. A `[1]` citation or a `- [ ]`
+  checkbox before a JSON object still yields the object.
+- The coordinator's synthesis pass no longer reuses the decomposition system
+  prompt, which asks for a JSON task array only, so the final answer no longer
+  opens by restating the task array. The preamble or `systemPrompt` override,
+  `instructions`, the roster, and the synthesis guidance still apply.
+- Bedrock sends `topK` only in the field each model family accepts: `top_k`
+  for Claude ids, application inference profile ARNs, and the Mistral 7B and
+  Mixtral text-completion models, `inferenceConfig.topK` for Nova, and nothing
+  for other families. Llama, Titan, and Mistral Large requests that set `topK`
+  used to fail on the unknown `top_k` key.
+- `MiniMax-M4` is handled like `MiniMax-M3.1-Flash`: `chat()` and `stream()`
+  forward the selected reasoning effort, including `max`, reject disabled
+  thinking before the request unless `extraBody.thinking` overrides it, and
+  replay the model's own `reasoning_content` with its tool calls on the next
+  turn. An explicit M4 id used to drop `max` and strip the reasoning from
+  tool-call turns.
+- A message whose `role` is not `user` or `assistant` is rejected with
+  `InvalidMessageError`, naming the message index and the received role,
+  before any adapter receives it.
+- Projects generated by `create-oma-app` accept an `OLLAMA_HOST` without a URL
+  scheme, such as `localhost:11434`, drop trailing slashes, and fall back to
+  `http://localhost:11434` when the value is empty.
 
 ### Compatibility
 
-- No mandatory migration is required for the new core minor: the new
-  configuration fields and adapter hook are optional, and outputSchemaMode
-  defaults to the previous prompt-based behavior.
-- outputSchemaMode 'auto' adds provider-side schema enforcement only when the
-  adapter reports support; provider refusal falls back once to the prior request
-  shape and emits an onWarning.
-- Custom adapters should implement supportsNativeStructuredOutput(model), honor
-  LLMChatOptions.responseFormat, and throw StructuredOutputRejectedError on
-  refusal to receive the same one-shot fallback behavior.
-- Streaming callers must handle stricter outcomes: Agent.stream() can end with
-  done and StructuredOutputValidationError, aborted or timed-out runs report
-  failure, and AI SDK streams without a finish part end in error.
-- Messages must use role user or assistant; other roles now produce
-  InvalidMessageError naming the index and received value.
-- MiniMax-M4 callers that set thinking.enabled false must remove the setting or
-  provide an extraBody.thinking override; Bedrock callers that need topK on an
-  unsupported family must pass it through extraBody.
-- Callers that read TeamRunResult.agentResults after synthesis should read the
-  decomposition from coordinator:decompose.
-- create-oma-app templates must pin the new core release exactly and should be
-  regenerated to receive the OLLAMA_HOST normalization.
-- @open-multi-agent/otel is not republished with this release; its existing core
-  range is expected to admit the new core minor.
+- No breaking changes. `outputSchemaMode` defaults to `'prompt'`, and custom
+  adapters need neither `supportsNativeStructuredOutput()` nor
+  `responseFormat`.
+- `Agent.stream()` can now end in failure where it used to report success: a
+  reply that fails `outputSchema` twice, a run cut short by `timeoutMs` or
+  `abortSignal`, and an AI SDK stream without a `finish` part.
+- `LLMMessage` already typed `role` as `'user' | 'assistant'`, so only untyped
+  callers that pass another role see the new `InvalidMessageError`.
+- A `MiniMax-M4` call that disables thinking now throws before the request
+  unless `extraBody.thinking` overrides it. Bedrock omits `topK` for families
+  outside the list above; pass it through `extraBody` for a model that reads
+  it.
+- Code that read the decomposition from `agentResults.get('coordinator')` after
+  synthesis should read `coordinator:decompose`.
+- create-oma-app ships a patch release that repins its templates to core
+  1.28.0. `@open-multi-agent/otel` is not republished; its `^1.11.0` core range
+  admits 1.28.0.
 
 ## 1.27.0 - 2026-12-04
 
