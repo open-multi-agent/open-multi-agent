@@ -33,6 +33,8 @@ Opening your first PR gets you added here. See the [contribution guide](.github/
 - [@shaojian0514](https://github.com/shaojian0514) (non-Error tool throw handling, async callback and message subscriber failure isolation, process backend output limit, semaphore invariants, abortable tool call gates, journal draining after append failures, repeated MCP pagination cursor guard, tool-result grouping in context trimming, MessageBus read-state validation, create-oma-app demo guidance)
 - [@OsamaAnsar](https://github.com/OsamaAnsar) (nullable enum JSON Schema fix, text-tool-extractor unbalanced-quote fix)
 - [@goranai](https://github.com/goranai) (literal `file_edit` replacement text, Windows fsync for file-backed trace and eval stores)
+- [@pcbeingused33](https://github.com/pcbeingused33) (leading `<think>` blocks in `extractJSON`, `outputSchema` validation in `Agent.stream()`)
+- [@CHANGWOO-0725](https://github.com/CHANGWOO-0725) (`extractJSON` for replies whose prose has braces)
 
 ## Provider integrations
 
@@ -46,7 +48,7 @@ Opening your first PR gets you added here. See the [contribution guide](.github/
 - [@kidoom](https://github.com/kidoom) (MiMo, Doubao)
 - [@KaitlynFeng](https://github.com/KaitlynFeng) (Hunyuan)
 - [@octo-patch](https://github.com/octo-patch) (MiniMax-M3 model upgrade)
-- [@pcbeingused333](https://github.com/pcbeingused333) (OpenAI streaming fix for unindexed parallel tool calls, refusal and safety-stop mapping to `content_filter` across providers, provider-specific sampling parameter handling, GPT-5 and o-series `max_completion_tokens`, Gemini `baseURL` and thinking-token usage, current default models in `oma provider template`)
+- [@pcbeingused33](https://github.com/pcbeingused33) (OpenAI streaming fix for unindexed parallel tool calls, refusal and safety-stop mapping to `content_filter` across providers, provider-specific sampling parameter handling, GPT-5 and o-series `max_completion_tokens`, Gemini `baseURL` and thinking-token usage, current default models in `oma provider template`)
 - [@joshua-mo-143](https://github.com/joshua-mo-143) (Venice)
 
 ## Examples & cookbook
@@ -68,6 +70,7 @@ Opening your first PR gets you added here. See the [contribution guide](.github/
 - [@goodneamtakenbydogs](https://github.com/goodneamtakenbydogs) (Moonshot and Qwen provider examples)
 - [@suans4746-del](https://github.com/suans4746-del) (narrative puzzle hint arbitration)
 - [@gregkonush](https://github.com/gregkonush) (Bilig WorkPaper MCP integration)
+- [@id8882222](https://github.com/id8882222) (dependency CVE triage verify loop)
 
 ## Docs & tests
 
