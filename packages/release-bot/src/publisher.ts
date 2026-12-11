@@ -16,6 +16,25 @@ import { compareVersions } from './semver.js'
 const DEFAULT_EXCLUDED_CONTRIBUTORS: readonly string[] = ['Jack Chen', 'JackChen-me']
 
 /**
+ * Coding agents that sign commits as a co-author, which the Thanks section
+ * never credits: it thanks people, not the tools they used.
+ *
+ * Matched by address first, since each agent writes a fixed one. The name
+ * patterns cover only an agent's own naming, so a person whose name merely
+ * starts with Claude is still credited.
+ */
+const CODING_AGENT_ADDRESSES: readonly RegExp[] = [
+  /^noreply@anthropic\.com$/i,
+  /^cursoragent@cursor\.com$/i,
+  // Copilot signs under several display names but always as this account.
+  /^(?:\d+\+)?copilot@users\.noreply\.github\.com$/i,
+]
+const CODING_AGENT_NAMES: readonly RegExp[] = [
+  /^Claude(?:\s+(?:Code|Opus|Sonnet|Haiku|Fable)\b.*)?$/i,
+  /^(?:GitHub\s+)?Copilot\b/i,
+]
+
+/**
  * How long a freshly published version may take to resolve from the registry.
  *
  * npm accepts a publish before the version is readable. The previous window of
@@ -202,6 +221,11 @@ async function readParentVersions(
  * parent, not from HEAD: on an idempotent re-run this release's tag already
  * exists, and describing from HEAD would then report an empty range and drop
  * every contributor from the body.
+ *
+ * Each commit credits its author and every `Co-authored-by` trailer. When a
+ * maintainer takes over an outside pull request and squashes it, the
+ * maintainer is the commit's author and the person who wrote the change
+ * survives only as a co-author, as on #784.
  */
 export async function collectReleaseContributors(
   options: PublishReleaseOptions,
@@ -215,25 +239,46 @@ export async function collectReleaseContributors(
     throw new Error(`Cannot resolve a previous release tag from the release commit's parent; got "${previousTag}".`)
   }
 
+  // git parses the trailers itself, so a body line that merely mentions
+  // Co-authored-by is not mistaken for one.
   const log = await options.runner.run(
     'git',
-    ['log', '--format=%H%x1f%an%x1f%ae%x1f%s%x1e', `${previousTag}..${options.expectedSha}`],
+    [
+      'log',
+      '--format=%H%x1f%an%x1f%ae%x1f%s%x1f%(trailers:key=Co-authored-by,valueonly,unfold,separator=%x1d)%x1e',
+      `${previousTag}..${options.expectedSha}`,
+    ],
     { cwd: options.repoRoot },
   )
   const excluded = new Set(options.excludedContributors ?? DEFAULT_EXCLUDED_CONTRIBUTORS)
   const byName = new Map<string, { isLogin: boolean; contributions: string[] }>()
   const loginByEmail = new Map<string, string | null>()
+  const github = options.github
   for (const record of log.stdout.split('\u001e')) {
     const line = record.trim()
     if (line === '') continue
-    const [sha = '', author = '', email = '', subject = ''] = line.split('\u001f')
-    const { name, isLogin } = await resolveContributorName(sha, author, email, options.github, loginByEmail)
-    if (name === '' || name.endsWith('[bot]') || excluded.has(name)) continue
+    const [sha = '', author = '', email = '', subject = '', coAuthors = ''] = line.split('\u001f')
     const contribution = describeContribution(subject)
     if (contribution === '') continue
-    const existing = byName.get(name)
-    if (existing) existing.contributions.push(contribution)
-    else byName.set(name, { isLogin, contributions: [contribution] })
+    const people = [
+      { author, email, lookup: github && (() => github.getCommitAuthorLogin(sha)) },
+      ...parseCoAuthors(coAuthors).map(coAuthor => ({
+        ...coAuthor,
+        lookup: github && (() => github.getCommitCoAuthorLogin(sha, coAuthor.email)),
+      })),
+    ]
+    // A person listed as both author and co-author is credited once per commit.
+    const credited = new Set<string>()
+    for (const person of people) {
+      if (isCodingAgent(person.author, person.email)) continue
+      const lookup = sha === '' ? undefined : person.lookup
+      const { name, isLogin } = await resolveContributorName(person.author, person.email, lookup, loginByEmail)
+      if (name === '' || name.endsWith('[bot]') || excluded.has(name) || credited.has(name)) continue
+      credited.add(name)
+      const existing = byName.get(name)
+      if (existing) existing.contributions.push(contribution)
+      else byName.set(name, { isLogin, contributions: [contribution] })
+    }
   }
   return [...byName].map(([name, entry]) => ({ name, isLogin: entry.isLogin, contributions: entry.contributions }))
 }
@@ -246,7 +291,9 @@ export async function collectReleaseContributors(
  * other address leaves only a display name, which is not a handle and can
  * collide with an unrelated account: v1.17.0 credited `s4kura` for #549 when
  * the author was `Iams4kura`, an account someone else holds. Asking GitHub
- * which account claims the commit resolves that.
+ * which account claims the address resolves that: for the commit's author, the
+ * account GitHub links to the commit; for a co-author, the account GitHub links
+ * to that co-author's trailer address.
  *
  * The lookup is best-effort. An unlinked address, a missing client, or a
  * failed request degrades to the display name, which is the behavior this
@@ -259,23 +306,37 @@ export async function collectReleaseContributors(
  * text rather than used to notify whichever account happens to hold it.
  */
 async function resolveContributorName(
-  sha: string,
   author: string,
   email: string,
-  github: GitHubClient | undefined,
+  lookup: (() => Promise<string | null>) | undefined,
   loginByEmail: Map<string, string | null>,
 ): Promise<{ readonly name: string; readonly isLogin: boolean }> {
   const address = email.trim()
   const noreply = /^(?:\d+\+)?(.+)@users\.noreply\.github\.com$/.exec(address)
   if (noreply?.[1]) return { name: noreply[1].trim(), isLogin: true }
-  if (!github || sha === '') return { name: author.trim(), isLogin: false }
+  if (!lookup || address === '') return { name: author.trim(), isLogin: false }
 
   if (!loginByEmail.has(address)) {
-    loginByEmail.set(address, await github.getCommitAuthorLogin(sha).catch(() => null))
+    loginByEmail.set(address, await lookup().catch(() => null))
   }
   const login = loginByEmail.get(address)
   if (login) return { name: login.trim(), isLogin: true }
   return { name: author.trim(), isLogin: false }
+}
+
+/** `Ada Lovelace <ada@example.com>` trailer values, as git separates them. */
+function parseCoAuthors(field: string): { author: string; email: string }[] {
+  return field.split('\u001d').map(value => value.trim()).filter(value => value !== '').map(value => {
+    const match = /^(.*?)\s*<([^<>]*)>$/.exec(value)
+    return match ? { author: match[1] ?? '', email: match[2] ?? '' } : { author: value, email: '' }
+  })
+}
+
+function isCodingAgent(author: string, email: string): boolean {
+  const address = email.trim()
+  const name = author.trim()
+  return CODING_AGENT_ADDRESSES.some(pattern => pattern.test(address))
+    || CODING_AGENT_NAMES.some(pattern => pattern.test(name))
 }
 
 /** `feat(examples): add a thing (#12)` becomes `add a thing (#12)`. */
