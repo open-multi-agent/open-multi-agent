@@ -35,6 +35,11 @@ export interface GitHubClient {
   createRelease(input: CreateReleaseInput): Promise<GitHubRelease>
   /** The GitHub login linked to a commit, or null when no account claims it. */
   getCommitAuthorLogin(sha: string): Promise<string | null>
+  /**
+   * The GitHub login linked to one `Co-authored-by` address of a commit, or
+   * null when no account claims that address.
+   */
+  getCommitCoAuthorLogin(sha: string, email: string): Promise<string | null>
 }
 
 interface PullResponse {
@@ -59,8 +64,31 @@ interface CommitResponse {
   author: { login: string } | null
 }
 
+interface CommitAuthorsResponse {
+  data?: {
+    repository: {
+      object: {
+        authors?: { nodes: ({ email: string | null; user: { login: string } | null } | null)[] | null }
+      } | null
+    } | null
+  } | null
+  errors?: { message: string }[]
+}
+
+// REST has no view of Co-authored-by trailers. GraphQL's Commit.authors lists
+// the git author and every co-author, each with the account GitHub links to
+// that address, which is the same resolution GitHub uses for co-author avatars.
+const COMMIT_AUTHORS_QUERY = `query($owner: String!, $name: String!, $oid: GitObjectID!) {
+  repository(owner: $owner, name: $name) {
+    object(oid: $oid) {
+      ... on Commit { authors(first: 100) { nodes { email user { login } } } }
+    }
+  }
+}`
+
 export class GitHubApiClient implements GitHubClient {
   private readonly apiBase: string
+  private readonly graphqlUrl: string
 
   constructor(
     private readonly repository: string,
@@ -72,6 +100,8 @@ export class GitHubApiClient implements GitHubClient {
     }
     if (!token) throw new Error('GitHub token is required.')
     this.apiBase = apiBase.replace(/\/$/, '')
+    // GitHub Enterprise Server serves REST under /api/v3 and GraphQL at /api/graphql.
+    this.graphqlUrl = `${this.apiBase.replace(/\/api\/v3$/, '/api')}/graphql`
   }
 
   async listOpenPullRequests(base: string): Promise<readonly GitHubPullRequest[]> {
@@ -149,6 +179,23 @@ export class GitHubApiClient implements GitHubClient {
     return (await response.json() as CommitResponse).author?.login ?? null
   }
 
+  async getCommitCoAuthorLogin(sha: string, email: string): Promise<string | null> {
+    const [owner, name] = this.repository.split('/')
+    const response = await this.send(this.graphqlUrl, {
+      method: 'POST',
+      body: JSON.stringify({ query: COMMIT_AUTHORS_QUERY, variables: { owner, name, oid: sha } }),
+    })
+    if (!response.ok) await throwGitHubError(response)
+    const result = await response.json() as CommitAuthorsResponse
+    if (result.errors && result.errors.length > 0) {
+      throw new Error(`GitHub GraphQL: ${result.errors.map(error => error.message).join('; ')}`)
+    }
+    const address = email.trim().toLowerCase()
+    const match = result.data?.repository?.object?.authors?.nodes
+      ?.find(node => node?.email?.trim().toLowerCase() === address)
+    return match?.user?.login ?? null
+  }
+
   private async request<T>(path: string, init?: RequestInit): Promise<T> {
     const response = await this.rawRequest(path, init)
     if (!response.ok) await throwGitHubError(response)
@@ -156,7 +203,11 @@ export class GitHubApiClient implements GitHubClient {
   }
 
   private async rawRequest(path: string, init?: RequestInit): Promise<Response> {
-    return await fetch(`${this.apiBase}${path}`, {
+    return await this.send(`${this.apiBase}${path}`, init)
+  }
+
+  private async send(url: string, init?: RequestInit): Promise<Response> {
+    return await fetch(url, {
       ...init,
       headers: {
         accept: 'application/vnd.github+json',

@@ -198,6 +198,10 @@ class FakeGitHubClient implements GitHubClient {
   async getCommitAuthorLogin(): Promise<string | null> {
     throw new Error('not used')
   }
+
+  async getCommitCoAuthorLogin(): Promise<string | null> {
+    throw new Error('not used')
+  }
 }
 
 function scriptedRun(evidence: ReleaseEvidence): ReleaseBotRun {

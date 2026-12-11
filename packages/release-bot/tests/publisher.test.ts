@@ -2,7 +2,7 @@ import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import type { CommandResult, CommandRunner, RunCommandOptions } from '../src/command.js'
+import { NodeCommandRunner, type CommandResult, type CommandRunner, type RunCommandOptions } from '../src/command.js'
 import type { CreatePullRequestInput, CreateReleaseInput, GitHubClient, GitHubPullRequest, GitHubRelease } from '../src/github.js'
 import { collectReleaseContributors, publishRelease } from '../src/publisher.js'
 import type { RegistryClient, RegistryVersion } from '../src/registry.js'
@@ -62,6 +62,7 @@ describe('deterministic publisher', () => {
     // Outside contributors only: the maintainer and the bot are filtered out.
     expect(body).toContain('## Thanks')
     expect(body).toContain('- @green3sf: add a verify loop (#541)')
+    expect(body).toContain('- @CHANGWOO-0725: extractJSON finds the object (#784)')
     expect(body).not.toContain('Jack Chen')
     expect(body).not.toContain('oma-release-bot')
 
@@ -243,10 +244,12 @@ class PublishRunner implements CommandRunner {
       return success('v1.14.0\n')
     }
     if (args[0] === 'log' && args[2] === `v1.14.0..${this.sha}`) {
-      // One outside contributor, the maintainer, and the release bot itself.
+      // One outside contributor, the maintainer, a maintainer takeover whose
+      // outside author survives only as a co-author, and the release bot itself.
       return success([
         `${'1'.repeat(40)}\u001fgreen3sf\u001f222944370+green3sf@users.noreply.github.com\u001ffeat(examples): add a verify loop (#541)\u001e`,
         `${'2'.repeat(40)}\u001fJack Chen\u001fchenkaijie01@gmail.com\u001ffix(core): export public config types (#533)\u001e`,
+        `${'4'.repeat(40)}\u001fJack Chen\u001fjack@yuanasi.com\u001ffix(core): extractJSON finds the object (#784)\u001fchangyumeng <167682606+CHANGWOO-0725@users.noreply.github.com>\u001e`,
         `${'3'.repeat(40)}\u001foma-release-bot[bot]\u001f1+oma-release-bot[bot]@users.noreply.github.com\u001fchore: release core v1.15.0 (#543)\u001e`,
       ].join(''))
     }
@@ -277,6 +280,7 @@ class PublishGitHub implements GitHubClient {
   }
 
   async getCommitAuthorLogin(): Promise<string | null> { return null }
+  async getCommitCoAuthorLogin(): Promise<string | null> { return null }
 }
 
 function success(stdout = ''): CommandResult {
@@ -333,14 +337,26 @@ describe('release contributor collection', () => {
     },
   })
 
-  const record = (author: string, email: string, subject: string, sha = 'a'.repeat(40)) =>
-    `${sha}\u001f${author}\u001f${email}\u001f${subject}\u001e`
+  // Co-authors are joined the way git's %(trailers:...,separator=%x1d) prints them.
+  const record = (author: string, email: string, subject: string, sha = 'a'.repeat(40), coAuthors: readonly string[] = []) =>
+    `${sha}\u001f${author}\u001f${email}\u001f${subject}\u001f${coAuthors.join('\u001d')}\u001e`
 
-  const lookup = (result: string | null | Error, calls: string[] = []): GitHubClient => ({
+  const lookup = (
+    result: string | null | Error,
+    calls: string[] = [],
+    coAuthorLogins: Readonly<Record<string, string | null | Error>> = {},
+    coAuthorCalls: string[] = [],
+  ): GitHubClient => ({
     getCommitAuthorLogin: async (sha: string): Promise<string | null> => {
       calls.push(sha)
       if (result instanceof Error) throw result
       return result
+    },
+    getCommitCoAuthorLogin: async (sha: string, email: string): Promise<string | null> => {
+      coAuthorCalls.push(`${sha} ${email}`)
+      const login = coAuthorLogins[email] ?? null
+      if (login instanceof Error) throw login
+      return login
     },
   } as unknown as GitHubClient)
 
@@ -457,6 +473,156 @@ describe('release contributor collection', () => {
     } as Parameters<typeof collectReleaseContributors>[0])
 
     expect(contributors).toEqual([])
+  })
+
+  it('credits the outside author of a maintainer takeover through its co-author trailer', async () => {
+    // #784 landed CHANGWOO-0725's change from #779 under the maintainer's
+    // authorship. Their only trace on main is the Co-authored-by trailer.
+    const coAuthorCalls: string[] = []
+    const contributors = await collectReleaseContributors({
+      repoRoot: '/tmp/unused', expectedSha: 'c'.repeat(40),
+      github: lookup('JackChen-me', [], {}, coAuthorCalls),
+      runner: runner(record('Jack Chen', 'jack@yuanasi.com', 'fix(core): extractJSON finds the object (#784)', 'a'.repeat(40), [
+        'changyumeng <167682606+CHANGWOO-0725@users.noreply.github.com>',
+      ])),
+    } as Parameters<typeof collectReleaseContributors>[0])
+
+    expect(contributors).toEqual([
+      { name: 'CHANGWOO-0725', isLogin: true, contributions: ['extractJSON finds the object (#784)'] },
+    ])
+    // The noreply address already carries the login.
+    expect(coAuthorCalls).toEqual([])
+  })
+
+  it('resolves a co-author address through the co-author lookup, not the commit author', async () => {
+    // GitHub links msingh@dealmeridian.com to `bardrop`; the display name is
+    // not a handle. The commit-author lookup would answer for the maintainer.
+    const calls: string[] = []
+    const coAuthorCalls: string[] = []
+    const contributors = await collectReleaseContributors({
+      repoRoot: '/tmp/unused', expectedSha: 'c'.repeat(40),
+      github: lookup('JackChen-me', calls, { 'msingh@dealmeridian.com': 'bardrop' }, coAuthorCalls),
+      runner: runner(record('Jack Chen', 'jack@yuanasi.com', 'fix(create-oma-app): redact keys (#725)', 'a'.repeat(40), [
+        'Mradul Singh <msingh@dealmeridian.com>',
+      ])),
+    } as Parameters<typeof collectReleaseContributors>[0])
+
+    expect(contributors).toEqual([
+      { name: 'bardrop', isLogin: true, contributions: ['redact keys (#725)'] },
+    ])
+    expect(calls).toEqual(['a'.repeat(40)])
+    expect(coAuthorCalls).toEqual([`${'a'.repeat(40)} msingh@dealmeridian.com`])
+  })
+
+  it('credits an unresolved co-author by display name as plain text', async () => {
+    for (const github of [lookup(null), lookup(null, [], { 'ada@example.com': new Error('502 from GitHub') }), undefined]) {
+      const contributors = await collectReleaseContributors({
+        repoRoot: '/tmp/unused', expectedSha: 'c'.repeat(40),
+        github,
+        runner: runner(record('Jack Chen', 'jack@yuanasi.com', 'fix(core): tighten a guard (#12)', 'a'.repeat(40), [
+          'Ada Lovelace <ada@example.com>',
+        ])),
+      } as Parameters<typeof collectReleaseContributors>[0])
+
+      expect(contributors).toEqual([
+        { name: 'Ada Lovelace', isLogin: false, contributions: ['tighten a guard (#12)'] },
+      ])
+    }
+  })
+
+  it('skips coding agents and bots among co-authors without looking them up', async () => {
+    const coAuthorCalls: string[] = []
+    const contributors = await collectReleaseContributors({
+      repoRoot: '/tmp/unused', expectedSha: 'c'.repeat(40),
+      github: lookup(null, [], { 'claude@example.fr': null }, coAuthorCalls),
+      runner: runner(record('green3sf', '9+green3sf@users.noreply.github.com', 'fix(core): a fix (#1)', 'a'.repeat(40), [
+        'Claude Opus 5.5 <noreply@anthropic.com>',
+        'Claude <noreply@anthropic.com>',
+        'Claude Code <claude@example.com>',
+        'Copilot App <223556219+Copilot@users.noreply.github.com>',
+        'Copilot Autofix powered by AI <175728472+Copilot@users.noreply.github.com>',
+        'Cursor Agent <cursoragent@cursor.com>',
+        'dependabot[bot] <49699333+dependabot[bot]@users.noreply.github.com>',
+        // A person whose name starts with Claude is still a person.
+        'Claude Dupont <claude@example.fr>',
+      ])),
+    } as Parameters<typeof collectReleaseContributors>[0])
+
+    expect(contributors).toEqual([
+      { name: 'green3sf', isLogin: true, contributions: ['a fix (#1)'] },
+      { name: 'Claude Dupont', isLogin: false, contributions: ['a fix (#1)'] },
+    ])
+    expect(coAuthorCalls).toEqual([`${'a'.repeat(40)} claude@example.fr`])
+  })
+
+  it('applies the exclusion list to co-authors', async () => {
+    const contributors = await collectReleaseContributors({
+      repoRoot: '/tmp/unused', expectedSha: 'c'.repeat(40),
+      github: lookup(null, [], { 'chenkaijie01@gmail.com': 'JackChen-me' }),
+      runner: runner(record('Ada Lovelace', 'ada@example.com', 'fix(core): tighten a guard (#12)', 'a'.repeat(40), [
+        'Jack Chen <chenkaijie01@gmail.com>',
+      ])),
+    } as Parameters<typeof collectReleaseContributors>[0])
+
+    expect(contributors).toEqual([
+      { name: 'Ada Lovelace', isLogin: false, contributions: ['tighten a guard (#12)'] },
+    ])
+  })
+
+  it('credits a person once per commit and keeps first-appearance order across commits', async () => {
+    const contributors = await collectReleaseContributors({
+      repoRoot: '/tmp/unused', expectedSha: 'c'.repeat(40),
+      runner: runner([
+        record('green3sf', '9+green3sf@users.noreply.github.com', 'feat(core): newest (#3)', 'a'.repeat(40)),
+        // Listed as both author and co-author of the same commit.
+        record('octo-patch', '7+octo-patch@users.noreply.github.com', 'fix(core): middle (#2)', 'b'.repeat(40), [
+          'octo-patch <7+octo-patch@users.noreply.github.com>',
+          'green3sf <9+green3sf@users.noreply.github.com>',
+        ]),
+        record('Jack Chen', 'jack@yuanasi.com', 'fix(core): oldest (#1)', 'd'.repeat(40), [
+          'octo-patch <7+octo-patch@users.noreply.github.com>',
+        ]),
+      ].join('')),
+    } as Parameters<typeof collectReleaseContributors>[0])
+
+    expect(contributors).toEqual([
+      { name: 'green3sf', isLogin: true, contributions: ['newest (#3)', 'middle (#2)'] },
+      { name: 'octo-patch', isLogin: true, contributions: ['middle (#2)', 'oldest (#1)'] },
+    ])
+  })
+
+  it('reads co-authors from the commit trailers git parses, not from the body', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'oma-release-coauthors-'))
+    roots.push(root)
+    const git = new NodeCommandRunner()
+    const commit = async (author: string, message: string): Promise<void> => {
+      await git.run('git', ['commit', '--allow-empty', '--author', author, '-m', message], { cwd: root })
+    }
+    await git.run('git', ['init', '-b', 'main'], { cwd: root })
+    await git.run('git', ['config', 'user.name', 'OMA Test'], { cwd: root })
+    await git.run('git', ['config', 'user.email', 'oma-test@example.com'], { cwd: root })
+    await git.run('git', ['config', 'commit.gpgsign', 'false'], { cwd: root })
+    await commit('OMA Test <oma-test@example.com>', 'chore: baseline')
+    await git.run('git', ['tag', 'v1.0.0'], { cwd: root })
+    await commit('Jack Chen <jack@yuanasi.com>', [
+      'fix(core): extractJSON finds the object (#784)',
+      // Mid-body, so not a trailer: crediting it would credit a stranger.
+      'Co-authored-by: Not A Trailer <93+not-a-trailer@users.noreply.github.com>\nis quoted here.',
+      // git matches the key case-insensitively.
+      'co-authored-by: changyumeng <167682606+CHANGWOO-0725@users.noreply.github.com>\nCo-authored-by: Ada Lovelace <ada@example.com>\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>',
+    ].join('\n\n'))
+    await commit('OMA Test <oma-test@example.com>', 'chore: release core v1.1.0')
+    const head = (await git.run('git', ['rev-parse', 'HEAD'], { cwd: root })).stdout.trim()
+
+    const contributors = await collectReleaseContributors({
+      repoRoot: root, expectedSha: head, runner: git,
+      excludedContributors: ['Jack Chen', 'OMA Test'],
+    } as Parameters<typeof collectReleaseContributors>[0])
+
+    expect(contributors).toEqual([
+      { name: 'CHANGWOO-0725', isLogin: true, contributions: ['extractJSON finds the object (#784)'] },
+      { name: 'Ada Lovelace', isLogin: false, contributions: ['extractJSON finds the object (#784)'] },
+    ])
   })
 
   it('fails closed when no previous release tag resolves', async () => {

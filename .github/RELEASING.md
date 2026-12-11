@@ -271,11 +271,16 @@ the changelog does not carry. `## Packages` names every workspace version and
 says which ones were not republished. `## Thanks` credits contributors from
 outside the project, resolved from the commits between the previous release tag
 and the release commit, with the maintainer's own commits and bot commits
-excluded. Each contributor is credited by GitHub login: a noreply address
-carries it, and any other address is resolved by asking GitHub which account
-claims the commit, falling back to the commit's display name when no account
-does. `## Install` is copy-pasteable. All three are derived from the release
-commit and its own manifests, so no model output reaches them.
+excluded. Each commit credits its author and every `Co-authored-by` trailer, so
+a pull request the maintainer took over and squashed still credits the outside
+author it lists as co-author; coding-agent co-authors such as Claude, Copilot,
+and Cursor are skipped. Each contributor is credited by GitHub login: a noreply
+address carries it, and any other address is resolved by asking GitHub which
+account claims it (the commit for its author, the trailer address for a
+co-author), falling back to the display name as plain text, without an
+@-mention, when no account does. `## Install` is copy-pasteable. All three are
+derived from the release commit and its own manifests, so no model output
+reaches them.
 
 ## What CI proves
 
