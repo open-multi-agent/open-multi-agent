@@ -247,6 +247,32 @@ describe('published release body', () => {
     expect(body).not.toContain('@Ada Lovelace')
   })
 
+  it('sets only inline-HTML tokens in a contribution title as code', () => {
+    // A code span is already safe, and an autolink, a generic, or a bare
+    // comparison is not a tag, so GitHub shows each of them as written.
+    const body = composeReleaseBody({
+      notes: '### Added\n\n- Something.',
+      coreVersion: '1.15.0',
+      packages,
+      contributors: [{
+        name: 'Ada Lovelace',
+        isLogin: false,
+        contributions: [
+          'keep `<think>` blocks (#1)',
+          'close </think> and <br/> (#2)',
+          'drop <!-- notes --> (#3)',
+          'link <https://example.com> (#4)',
+          'type Map<string, number> when a < b (#5)',
+          'quote <a title="`x`"> (#6)',
+        ],
+      }],
+    })
+
+    expect(body.split('\n').filter(line => line.startsWith('- Ada Lovelace'))).toEqual([
+      '- Ada Lovelace: keep `<think>` blocks (#1); close `</think>` and `<br/>` (#2); drop `<!-- notes -->` (#3); link <https://example.com> (#4); type Map<string, number> when a < b (#5); quote ``<a title="`x`">`` (#6)',
+    ])
+  })
+
   it('refuses a package set that does not carry core', () => {
     expect(() => composeReleaseBody({
       notes: '### Added',

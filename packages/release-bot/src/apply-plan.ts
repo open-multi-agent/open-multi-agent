@@ -174,7 +174,7 @@ export function composeReleaseBody(input: ReleaseBodyInput): string {
     .filter(contributor => contributor.contributions.length > 0)
     .map(contributor => {
       const credit = contributor.isLogin ? `@${contributor.name}` : contributor.name
-      return `- ${credit}: ${contributor.contributions.join('; ')}`
+      return `- ${credit}: ${contributor.contributions.map(renderContribution).join('; ')}`
     })
   const thanksSection = thanks.length > 0 ? `\n## Thanks\n\n${thanks.join('\n')}\n` : ''
 
@@ -191,6 +191,31 @@ npm i ${CORE_PACKAGE_NAME}@${input.coreVersion}
 npm create oma-app@latest my-oma
 \`\`\`
 `
+}
+
+/**
+ * A code span, or a token GitHub would read as inline HTML. Whichever starts
+ * first wins, as in CommonMark, so a tag already inside a code span is left
+ * alone. The tag pattern follows CommonMark's tag names, so an autolink such as
+ * `<https://…>` or a generic such as `Map<string, number>` is not one.
+ */
+const CODE_SPAN_OR_INLINE_HTML = /(?<!`)(`+)(?!`)[\s\S]*?(?<!`)\1(?!`)|<!--[\s\S]*?-->|<\/?[A-Za-z][A-Za-z0-9-]*(?:\s[^<>]*)?\/?>/g
+
+/**
+ * A contribution title as the Thanks section renders it.
+ *
+ * Titles are commit subjects, which mention tags as plain words. GitHub drops
+ * an unknown tag from a rendered release body, so v1.28.0 credited #778 as
+ * "skip leading  blocks" for the subject "skip leading <think> blocks". Each
+ * such token is set as code, which shows it verbatim.
+ */
+function renderContribution(title: string): string {
+  return title.replace(CODE_SPAN_OR_INLINE_HTML, (match: string, ticks: string | undefined) => {
+    if (ticks !== undefined) return match
+    const longest = Math.max(0, ...(match.match(/`+/g) ?? []).map(run => run.length))
+    const fence = '`'.repeat(longest + 1)
+    return `${fence}${match}${fence}`
+  })
 }
 
 /**
