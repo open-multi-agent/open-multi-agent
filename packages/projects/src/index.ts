@@ -48,6 +48,7 @@ export { DEFAULT_STALL_AFTER_MS, WorklineInterjectError } from './drivers/sessio
 export type { StartWorklineOptions, WorklineResult, WorklineRun } from './drivers/session.js'
 export type {
   WorklineAgentId,
+  LocalWorklineAgentId,
   WorklineEvent,
   WorklineEventRecord,
   WorklineEventType,
@@ -70,3 +71,4 @@ export {
 export type { WorklineBackendOptions } from './drivers/backend.js'
 export * from './templates/index.js'
 export * from './runs/index.js'
+export * from './dsh/index.js'

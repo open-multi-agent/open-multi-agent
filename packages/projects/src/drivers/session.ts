@@ -27,6 +27,11 @@ export interface StartWorklineOptions {
   /** Working directory the agent reads and edits. */
   cwd: string
   /**
+   * The project folder. Worklines of one project share one DSH runtime
+   * (`agent: 'dsh'`); the other agents ignore it.
+   */
+  projectDir?: string
+  /**
    * Executable to start. Defaults to the command name (`claude`, `codex`),
    * looked up on `PATH`. Detecting where an agent is installed is the caller's job.
    */

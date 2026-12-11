@@ -18,7 +18,11 @@ Every agent with an `outputSchema` uses this path, in both modes:
 1. The schema is converted to JSON Schema and appended to the system prompt,
    with an instruction to reply with JSON only.
 2. The reply is parsed. A bare JSON value, a fenced code block, and a JSON
-   object or array embedded in prose are all accepted.
+   object or array embedded in prose are all accepted. When the reply is not
+   bare JSON, `<think>…</think>` blocks at its start, which some local
+   reasoning models leave in the message content, are skipped before the
+   search, so braces or a draft fenced block in the reasoning do not stand in
+   for the answer. A `<think>` block later in the reply is not skipped.
 3. The parsed value is validated against `outputSchema`, including its
    refinements and transforms.
 4. When parsing or validation fails, the agent asks once more with the error

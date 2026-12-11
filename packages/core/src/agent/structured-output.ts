@@ -39,6 +39,9 @@ export function buildStructuredOutputInstruction(schema: ZodSchema): string {
 /**
  * Attempt to extract and parse JSON from the agent's raw text output.
  *
+ * Leading `<think>…</think>` blocks, which some local reasoning models leave
+ * in the content, are skipped unless the whole output already parses.
+ *
  * Handles three cases in order:
  * 1. The output is already valid JSON (ideal case)
  * 2. The output contains a ` ```json ` fenced block
@@ -50,7 +53,7 @@ export function buildStructuredOutputInstruction(schema: ZodSchema): string {
  * @throws {Error} when no valid JSON can be extracted
  */
 export function extractJSON(raw: string): unknown {
-  const trimmed = raw.trim()
+  let trimmed = raw.trim()
 
   // Case 1: Direct parse
   try {
@@ -58,6 +61,10 @@ export function extractJSON(raw: string): unknown {
   } catch {
     // Continue to fallback strategies
   }
+
+  // Reasoning may hold braces or draft fences that would win over the answer.
+  // Only leading blocks go, so tags inside a JSON string value survive.
+  trimmed = trimmed.replace(/^(?:<think>[\s\S]*?<\/think>\s*)+/, '')
 
   // Case 2a: Prefer ```json tagged fence
   const jsonFenceMatch = trimmed.match(/```json\s*([\s\S]*?)```/)

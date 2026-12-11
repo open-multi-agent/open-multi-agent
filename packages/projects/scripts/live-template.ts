@@ -40,7 +40,7 @@ import {
   type ProjectTemplate,
   type ScriptCheck,
   type TemplateWorkline,
-  type WorklineAgentId,
+  type LocalWorklineAgentId,
 } from '../src/index.js'
 
 const { values } = parseArgs({
@@ -59,7 +59,7 @@ const { values } = parseArgs({
 })
 
 const WORKER_AGENTS = ['codex', 'claude-code'] as const
-const isWorker = (value: string): value is WorklineAgentId => (WORKER_AGENTS as readonly string[]).includes(value)
+const isWorker = (value: string): value is LocalWorklineAgentId => (WORKER_AGENTS as readonly string[]).includes(value)
 if (!values.goal?.trim()) throw new Error('--goal is required')
 if (values.coordinator !== 'codex' && values.coordinator !== 'claude') throw new Error('--coordinator must be codex or claude')
 if (!isWorker(values.agent!)) throw new Error('--agent must be codex or claude-code')
@@ -68,7 +68,7 @@ const template: ProjectTemplate = await loadTemplate(resolve(values.template!))
 const goal = values.goal.trim()
 const maxRedo = Number(values['max-redo'])
 const effort = values['worker-effort']
-const assign: Record<string, WorklineAgentId> = Object.fromEntries(template.worklines.map((w) => [w.id, values.agent as WorklineAgentId]))
+const assign: Record<string, LocalWorklineAgentId> = Object.fromEntries(template.worklines.map((w) => [w.id, values.agent as LocalWorklineAgentId]))
 for (const pair of values.assign!.split(',').filter(Boolean)) {
   const [id, agent] = pair.split('=')
   if (!id || !agent || !assign[id] || !isWorker(agent)) throw new Error(`--assign: bad entry "${pair}"`)
