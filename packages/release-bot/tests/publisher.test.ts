@@ -2,6 +2,7 @@ import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
+import { composeReleaseBody } from '../src/apply-plan.js'
 import { NodeCommandRunner, type CommandResult, type CommandRunner, type RunCommandOptions } from '../src/command.js'
 import type { CreatePullRequestInput, CreateReleaseInput, GitHubClient, GitHubPullRequest, GitHubRelease } from '../src/github.js'
 import { collectReleaseContributors, publishRelease } from '../src/publisher.js'
@@ -622,6 +623,28 @@ describe('release contributor collection', () => {
     expect(contributors).toEqual([
       { name: 'CHANGWOO-0725', isLogin: true, contributions: ['extractJSON finds the object (#784)'] },
       { name: 'Ada Lovelace', isLogin: false, contributions: ['extractJSON finds the object (#784)'] },
+    ])
+  })
+
+  it('keeps a tag named in a commit subject visible in the rendered Thanks line', async () => {
+    // GitHub dropped the bare tag from v1.28.0's body, crediting #778 as
+    // "skip leading  blocks when extracting JSON".
+    const contributors = await collectReleaseContributors({
+      repoRoot: '/tmp/unused', expectedSha: 'c'.repeat(40),
+      runner: runner([
+        record('pcbeingused33', '7+pcbeingused33@users.noreply.github.com', 'fix(core): validate outputSchema in Agent.stream() (#769)'),
+        record('pcbeingused33', '7+pcbeingused33@users.noreply.github.com', 'fix(core): skip leading <think> blocks when extracting JSON (#778)'),
+      ].join('')),
+    } as Parameters<typeof collectReleaseContributors>[0])
+    const body = composeReleaseBody({
+      notes: '### Fixed\n\n- Something.',
+      coreVersion: '1.15.0',
+      packages: [{ name: '@open-multi-agent/core', version: '1.15.0', changed: true }],
+      contributors,
+    })
+
+    expect(body.split('\n').filter(line => line.startsWith('- @pcbeingused33'))).toEqual([
+      '- @pcbeingused33: validate outputSchema in Agent.stream() (#769); skip leading `<think>` blocks when extracting JSON (#778)',
     ])
   })
 
