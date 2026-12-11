@@ -10,8 +10,8 @@ The [`Projects desktop`](../../../.github/workflows/projects-desktop.yml) workfl
 
 | Trigger | Version | Signing | Output |
 |---|---|---|---|
-| Pull request, push to `main`, manual run on a branch | `0.0.0-dev.<run number>` | Ad hoc, never notarized; no secrets reach the job | dmg files for arm64 and x64 as a workflow artifact, kept 14 days |
-| `projects-v*` tag, or a manual run on such a tag | From the tag | Developer ID and notarization when the secrets below exist; otherwise ad hoc with a warning | The same artifact, plus a **draft** GitHub release with both dmg files |
+| Pull request, push to `main`, manual run on a branch | `0.0.0-dev.<run number>` | Ad hoc, never notarized; no secrets reach the job | The arm64 dmg as a workflow artifact, kept 14 days |
+| `projects-v*` tag, or a manual run on such a tag | From the tag | Developer ID and notarization when the secrets below exist; otherwise ad hoc with a warning | The same artifact, plus a **draft** GitHub release with the dmg |
 
 A rerun on the same tag replaces the files of a release that is still a draft and refuses to touch one that is already published.
 
@@ -44,11 +44,11 @@ The certificate needs a paid Apple Developer Program membership; only the Accoun
    ```
 
 3. Wait for `Projects desktop` on the tag to finish. Check the log: the `signing:` lines say signed and notarized, and `Check the apps` ran `stapler validate` and `spctl --assess`.
-4. Download both dmg files from the draft release and check them on a Mac that has never run a development build: double-click opens the app without an "unidentified developer" or "damaged" warning, and the app creates a project. With the dmg mounted (as `/Volumes/OMA Projects <version>-<arch>`), `xcrun stapler validate` and `spctl --assess --type execute --verbose=2` both pass on the `OMA Projects.app` inside it. The dmg itself is not signed; the app inside it is signed, notarized, and stapled.
+4. Download the dmg from the draft release and check it on an Apple silicon Mac that has never run a development build: double-click opens the app without an "unidentified developer" or "damaged" warning, and the app creates a project. With the dmg mounted (as `/Volumes/OMA Projects <version>-<arch>`), `xcrun stapler validate` and `spctl --assess --type execute --verbose=2` both pass on the `OMA Projects.app` inside it. The dmg itself is not signed; the app inside it is signed, notarized, and stapled.
 5. Write the release notes on the draft, then publish it with `gh release edit projects-v0.1.0 --draft=false --latest=false`, or on the web page with "Set as the latest release" unticked: the Latest badge belongs to the npm packages' release. The app's update check then tells people on older versions.
 
 A broken release is never edited in place: delete the draft, or publish a new version.
 
 ## Build one locally
 
-`npm run pack:mac` in this folder builds a dmg for the current Mac in `out/`, after `npm run build -w @open-multi-agent/projects` at the repository root. Without the variables above it is signed ad hoc, which runs on the Mac that built it; another Mac shows a warning until the app is opened once from the context menu. Set `OMA_DESKTOP_UNSIGNED=1` to stay ad hoc even when signing variables are set in your shell.
+`npm run pack:mac` in this folder builds the Apple silicon dmg in `out/`, after `npm run build -w @open-multi-agent/projects` at the repository root. Without the variables above it is signed ad hoc, which runs on the Mac that built it; another Mac shows a warning until the app is opened once from the context menu. Set `OMA_DESKTOP_UNSIGNED=1` to stay ad hoc even when signing variables are set in your shell.

@@ -1,0 +1,12 @@
+{
+  "name": "oma-projects-dsh-runtime",
+  "version": "0.0.0",
+  "private": true,
+  "description": "The DSH runtime OMA Projects ships with, at one exact version. Installed on its own (npm ci in this folder) because it is large; see CONTRIBUTING.md.",
+  "type": "module",
+  "license": "MIT",
+  "dependencies": {
+    "@deepseek-ai/dsh": "0.2.3-alpha.4",
+    "@deepseek-ai/dsh-sdk-client": "0.2.3-alpha.4"
+  }
+}

@@ -22,7 +22,7 @@ import { open } from 'node:fs/promises'
 import path from 'node:path'
 import { parseArgs } from 'node:util'
 import { killGroupMembers, listProcessGroup } from '../proc.js'
-import type { WorklineAgentId } from './events.js'
+import type { LocalWorklineAgentId } from './events.js'
 import { startWorkline } from './index.js'
 
 const INBOX_POLL_MS = 250
@@ -67,7 +67,7 @@ for (const key of values['keep-env'] ?? []) {
 
 let finished = false
 const run = startWorkline({
-  agent: values.agent as WorklineAgentId,
+  agent: values.agent as LocalWorklineAgentId,
   prompt,
   cwd: process.cwd(),
   ...(values.executable ? { executable: values.executable } : {}),
