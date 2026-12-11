@@ -187,6 +187,17 @@
       "level": "advanced"
     },
     {
+      "id": "dependency-cve-triage-verify-loop",
+      "path": "cookbook/dependency-cve-triage-verify-loop.ts",
+      "title": "Dependency CVE Triage Verify Loop",
+      "description": "Challenge a provisional dependency-CVE triage report with call-site and dispatch judges before revising a reachable-but-uncallable CRITICAL to an accepted risk.",
+      "section": "goal",
+      "goal": "use-case-recipes",
+      "capabilities": ["run-tasks", "task-dependencies", "structured-output", "consensus", "conflict-detection"],
+      "format": "script",
+      "level": "advanced"
+    },
+    {
       "id": "translation-backtranslation",
       "path": "cookbook/translation-backtranslation.ts",
       "title": "Translation and Backtranslation",
