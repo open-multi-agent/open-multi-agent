@@ -35,6 +35,11 @@ Every agent with an `outputSchema` uses this path, in both modes:
    result with `StructuredOutputValidationError`; see
    [errors](errors.md#structuredoutputvalidationerror).
 
+`stream()` checks the reply the same way once the first attempt ends, but the
+corrective call is not streamed, so the `text` events a caller has seen may be
+the reply that failed. Take the answer from `structured` and `output` on the
+`done` event's result; see [streaming](streaming.md#with-outputschema).
+
 ## Enforcement modes
 
 `AgentConfig.outputSchemaMode` picks how much of the enforcement is asked of
