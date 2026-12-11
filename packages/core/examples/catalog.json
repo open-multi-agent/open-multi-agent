@@ -190,7 +190,7 @@
       "id": "dependency-cve-triage-verify-loop",
       "path": "cookbook/dependency-cve-triage-verify-loop.ts",
       "title": "Dependency CVE Triage Verify Loop",
-      "description": "Challenge a provisional dependency-CVE triage report with call-site and dispatch judges before revising a reachable-but-uncallable CRITICAL to an accepted risk.",
+      "description": "Challenge a provisional dependency-CVE triage report with call-site and dispatch judges before revising a reachable-but-not-exploitable CRITICAL to an accepted risk.",
       "section": "goal",
       "goal": "use-case-recipes",
       "capabilities": ["run-tasks", "task-dependencies", "structured-output", "consensus", "conflict-detection"],
