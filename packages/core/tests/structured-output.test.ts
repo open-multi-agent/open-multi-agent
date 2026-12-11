@@ -11,7 +11,7 @@ import { ToolRegistry } from '../src/tool/framework.js'
 import { ToolExecutor } from '../src/tool/executor.js'
 import { StructuredOutputValidationError } from '../src/errors.js'
 import { MAX_REPORTED_VALIDATION_ISSUES } from '../src/utils/validation-issues.js'
-import type { AgentConfig, AgentRunResult, ContentBlock, LLMAdapter, LLMResponse } from '../src/types.js'
+import type { AgentConfig, AgentRunResult, ContentBlock, LLMAdapter, LLMResponse, StreamEvent } from '../src/types.js'
 
 // ---------------------------------------------------------------------------
 // Mock LLM adapter factory
@@ -32,13 +32,7 @@ function mockAdapter(responses: string[]): LLMAdapter {
       } satisfies LLMResponse
     },
     async *stream() {
-      const text = responses[callIndex++] ?? ''
-      yield { type: 'text_delta' as const, text }
-      yield {
-        type: 'done' as const,
-        stop_reason: 'end_turn',
-        usage: { input_tokens: 10, output_tokens: 20 },
-      }
+      /* unused in these tests */
     },
   }
 }
@@ -541,15 +535,23 @@ describe('Agent.stream() structured output', () => {
     outputSchema: SentimentSchema,
   }
 
-  async function collectDoneResult(agent: Agent, input: string): Promise<AgentRunResult> {
-    let doneResult: AgentRunResult | undefined
-    for await (const event of agent.stream(input)) {
-      if (event.type === 'done') {
-        doneResult = event.data as AgentRunResult
-      }
+  async function collectStream(
+    agent: Agent,
+    input: string,
+    abortSignal?: AbortSignal,
+  ): Promise<{ events: StreamEvent[]; result: AgentRunResult }> {
+    const events: StreamEvent[] = []
+    for await (const event of agent.stream(input, abortSignal ? { abortSignal } : undefined)) {
+      events.push(event)
     }
-    expect(doneResult).toBeDefined()
-    return doneResult!
+    // A failed schema check still ends the stream with `done`, not `error`.
+    const last = events[events.length - 1]
+    expect(last?.type).toBe('done')
+    return { events, result: last!.data as AgentRunResult }
+  }
+
+  async function collectDoneResult(agent: Agent, input: string): Promise<AgentRunResult> {
+    return (await collectStream(agent, input)).result
   }
 
   it('validates streamed JSON and populates result.structured', async () => {
@@ -604,5 +606,108 @@ describe('Agent.stream() structured output', () => {
     expect(result.success).toBe(false)
     expect(result.structured).toBeUndefined()
     expect(result.error).toBeInstanceOf(StructuredOutputValidationError)
+    expect(result.errorInfo).toMatchObject({ kind: 'validation', retryable: false })
+  })
+
+  it('does not report structured success when the deadline fires during correction', async () => {
+    let call = 0
+    const adapter: LLMAdapter = {
+      name: 'mock',
+      async chat(_messages, options) {
+        call += 1
+        if (call === 2) {
+          // The corrective call answers only after the whole-run deadline fires.
+          await new Promise<void>((resolve) => {
+            if (options.abortSignal?.aborted) resolve()
+            else options.abortSignal?.addEventListener('abort', () => resolve(), { once: true })
+          })
+        }
+        return {
+          id: `late-${call}`,
+          content: [{
+            type: 'text',
+            text: call === 1
+              ? '{"summary":"invalid"}'
+              : '{"summary":"Late result","sentiment":"neutral","confidence":0.5}',
+          }],
+          model: 'mock-model',
+          stop_reason: 'end_turn',
+          usage: { input_tokens: 10, output_tokens: 20 },
+        }
+      },
+      async *stream() {
+        /* unused in these tests */
+      },
+    }
+    const agent = buildMockAgentWithAdapter({ ...baseConfig, timeoutMs: 20 }, adapter)
+
+    const { events, result } = await collectStream(agent, 'Analyze this review')
+
+    expect(call).toBe(2)
+    expect(events.map((event) => event.type)).toEqual(['text', 'done'])
+    expect(result.success).toBe(false)
+    expect(result.status?.code).toBe('timeout')
+    expect(result.errorInfo).toMatchObject({ kind: 'timeout', retryable: true })
+    expect(result.structured).toBeUndefined()
+    expect(result.error).toBeInstanceOf(Error)
+    expect(result.tokenUsage).toEqual({ input_tokens: 20, output_tokens: 40 })
+  })
+
+  it('does not report structured success when caller cancellation fires during correction', async () => {
+    const controller = new AbortController()
+    let call = 0
+    const adapter: LLMAdapter = {
+      name: 'mock',
+      async chat() {
+        call += 1
+        if (call === 2) controller.abort()
+        return {
+          id: `cancel-${call}`,
+          content: [{
+            type: 'text',
+            text: call === 1
+              ? '{"summary":"invalid"}'
+              : '{"summary":"ok","sentiment":"neutral","confidence":0.5}',
+          }],
+          model: 'mock-model',
+          stop_reason: 'end_turn',
+          usage: { input_tokens: 10, output_tokens: 20 },
+        }
+      },
+      async *stream() {
+        /* unused in these tests */
+      },
+    }
+    const agent = buildMockAgentWithAdapter(baseConfig, adapter)
+
+    const { events, result } = await collectStream(agent, 'Analyze', controller.signal)
+
+    // Only the first reply is streamed; the corrective call emits no events.
+    expect(events.map((event) => event.type)).toEqual(['text', 'done'])
+    expect(events[0]!.data).toBe('{"summary":"invalid"}')
+    expect(result.success).toBe(false)
+    expect(result.status?.code).toBe('cancelled')
+    expect(result.errorInfo).toMatchObject({ kind: 'cancellation', retryable: false })
+    expect(result.structured).toBeUndefined()
+    expect(result.tokenUsage).toEqual({ input_tokens: 20, output_tokens: 40 })
+  })
+
+  it('applies the token budget across both streamed structured-output attempts', async () => {
+    const agent = buildMockAgent(
+      { ...baseConfig, maxTokenBudget: 40 },
+      [
+        '{"summary":"invalid"}',
+        '{"summary":"ok","sentiment":"neutral","confidence":0.5}',
+      ],
+    )
+
+    const result = await collectDoneResult(agent, 'Analyze')
+
+    expect(result.success).toBe(false)
+    expect(result.status?.code).toBe('budget_exhausted')
+    expect(result.errorInfo).toMatchObject({ kind: 'budget', retryable: false })
+    expect(result.budgetExceeded).toBe(true)
+    expect(result.structured).toBeUndefined()
+    expect(result.tokenUsage).toEqual({ input_tokens: 20, output_tokens: 40 })
   })
 })

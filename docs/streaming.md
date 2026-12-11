@@ -86,8 +86,8 @@ interface StreamEvent {
 | `tool_result` | `ToolResultBlock` | Runner only | After each tool call commits, in request order. |
 | `loop_detected` | `LoopDetectionInfo` | Runner only | The loop detector matched this turn, before any `tool_use` for it. |
 | `budget_exceeded` | `TokenBudgetExceededError` | Runner only | The agent's cumulative tokens crossed `maxTokenBudget`. |
-| `done` | `AgentRunResult` / `RunResult` / `LLMResponse` | All | Exactly one, last, on success. |
-| `error` | `Error` | All | Exactly one, last, on failure. No `done` follows. |
+| `done` | `AgentRunResult` / `RunResult` / `LLMResponse` | All | Exactly one, last, when the run produces a result. From `Agent` that result can still be a failure, such as an `outputSchema` reply that failed validation twice, so check `success`. |
+| `error` | `Error` | All | Exactly one, last, when the run fails without a result, such as on a provider error. No `done` follows. |
 
 `errorInfo` is populated on `error` events that pass through `Agent`, which
 classifies the failure with `classifyRunFailure` before re-yielding. It tells a
@@ -125,6 +125,30 @@ Two consequences worth planning for:
   result content and round-trip according to the adapter's declared
   `echoesReasoning` capability; they are just not surfaced as stream events by
   the runner. See [context management](context-management.md#preserving-reasoning-across-providers).
+
+### With `outputSchema`
+
+When the agent has an `outputSchema`, `Agent.stream()` validates the reply
+after the runner's last turn and before it yields `done`. If parsing or
+validation fails, the single corrective retry runs as a non-streaming
+`backend.run()` call, so it emits no `text`, `tool_use`, `tool_result`, or
+other events. The caller sees the first attempt's events, whose `text` may be
+the very reply that failed, then nothing while the corrective call runs, then
+`done`:
+
+- `done.data.output` and `done.data.structured` come from the corrective
+  reply. `tokenUsage`, `toolCalls`, and `messages` cover both attempts, so a
+  budget overrun across the two is reported only on `done`, with
+  `budgetExceeded: true` and no `budget_exceeded` event.
+- When the retry also fails, the stream still ends with `done`, not `error`:
+  `success: false`, a `StructuredOutputValidationError` in `error`, and
+  `errorInfo.kind: 'validation'`.
+- If the corrective call throws, as on a provider error, the stream ends with
+  `error` instead, as it would during the first attempt.
+
+With an `outputSchema`, treat streamed `text` as progress and take the answer
+from `done.data.structured`, or `done.data.output`, after checking
+`done.data.success`. See [structured output](structured-output.md).
 
 ## Streaming from a team run
 
