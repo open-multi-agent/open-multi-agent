@@ -24,12 +24,15 @@ import type { AgentConfig, OrchestratorEvent } from '../../src/types.js'
 // ---------------------------------------------------------------------------
 
 /**
- * A custom tool that fetches live exchange rates from a public API.
+ * A custom tool that fetches live exchange rates from Frankfurter
+ * (https://frankfurter.dev), a free, open-source public API that needs no key.
+ * Frankfurter publishes daily reference rates, so the result carries the
+ * date the rate applies to.
  */
 const exchangeRateTool = defineTool({
   name: 'get_exchange_rate',
   description:
-    'Get the current exchange rate between two currencies. ' +
+    'Get the latest exchange rate between two currencies. ' +
     'Returns the rate as a decimal: 1 unit of `from` = N units of `to`.',
   inputSchema: z.object({
     from: z.string().describe('ISO 4217 currency code, e.g. "USD"'),
@@ -37,35 +40,29 @@ const exchangeRateTool = defineTool({
   }),
   execute: async ({ from, to }) => {
     try {
-      const url = `https://api.exchangerate.host/convert?from=${from}&to=${to}&amount=1`
+      const url = `https://api.frankfurter.dev/v2/rate/${encodeURIComponent(from)}/${encodeURIComponent(to)}`
       const resp = await fetch(url, { signal: AbortSignal.timeout(5000) })
 
-      if (!resp.ok) throw new Error(`HTTP ${resp.status}`)
-
-      interface ExchangeRateResponse {
-        result?: number
-        info?: { rate?: number }
+      interface FrankfurterRateResponse {
+        date?: string
+        rate?: number
+        message?: string
       }
-      const json = (await resp.json()) as ExchangeRateResponse
-      const rate: number | undefined = json?.result ?? json?.info?.rate
+      const json = (await resp.json().catch(() => ({}))) as FrankfurterRateResponse
 
-      if (typeof rate !== 'number') throw new Error('Unexpected API response shape')
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}${json.message ? `: ${json.message}` : ''}`)
+      if (typeof json.rate !== 'number') throw new Error('Unexpected API response shape')
 
       return {
-        data: JSON.stringify({ from, to, rate, timestamp: new Date().toISOString() }),
+        data: JSON.stringify({ from, to, rate: json.rate, date: json.date }),
         isError: false,
       }
     } catch (err) {
-      // Graceful degradation — return a stubbed rate so the team can still proceed
-      const stub = parseFloat((Math.random() * 0.5 + 0.8).toFixed(4))
+      // Report the failure instead of making up a rate, so the model cannot
+      // pass a fake number off as a live one.
       return {
-        data: JSON.stringify({
-          from,
-          to,
-          rate: stub,
-          note: `Live fetch failed (${err instanceof Error ? err.message : String(err)}). Using stub rate.`,
-        }),
-        isError: false,
+        data: `Could not fetch a live ${from}→${to} exchange rate: ${err instanceof Error ? err.message : String(err)}`,
+        isError: true,
       }
     }
   },
