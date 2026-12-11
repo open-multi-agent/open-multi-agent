@@ -2,43 +2,77 @@
 
 ## Unreleased
 
+## 1.28.0 - 2026-12-11
+
 ### Added
 
-- `AgentConfig.outputSchemaMode` and `CoordinatorConfig.outputSchemaMode`. The
-  default, `'prompt'`, is today's behavior. `'auto'` also asks the provider to
-  constrain the reply to `outputSchema` when the adapter supports the model;
-  among built-in adapters that is the `openai` provider on OpenAI's own
-  endpoint with a supported model, for agents without tools. The reply is
-  still validated against `outputSchema`. When the provider refuses the
-  format, the call is sent once more without it and `onWarning` reports the
-  refusal.
-- `LLMChatOptions.responseFormat`, the optional
-  `LLMAdapter.supportsNativeStructuredOutput(model)` method, and
-  `StructuredOutputRejectedError`, so custom adapters can honor a response
-  format and fall back the same way.
+- AgentConfig.outputSchemaMode and CoordinatorConfig.outputSchemaMode; the
+  default 'prompt' preserves existing behavior, while 'auto' asks a supporting
+  provider to constrain replies to outputSchema.
+- LLMChatOptions.responseFormat and the optional
+  LLMAdapter.supportsNativeStructuredOutput(model) hook so custom adapters can
+  honor provider-side structured-output formatting.
+- Exports for StructuredOutputRejectedError, LLMResponseFormat, and
+  OutputSchemaMode.
+
+### Changed
+
+- With outputSchemaMode 'auto', a provider refusal is resent once without the
+  response format and reported through onWarning; replies are still parsed and
+  validated against outputSchema.
+- TeamRunResult.agentResults keeps the coordinator's decomposition under
+  'coordinator:decompose' when synthesis ran, while 'coordinator' retains it for
+  plan-only, rejected-plan, and budget-stop cases.
 
 ### Fixed
 
-- `AISdkAdapter.stream()` ends in `error` instead of `done` when the AI SDK
-  stream stops without a `finish` part, as an aborted call does. An aborted
-  stream's error carries the caller's abort reason.
-- `extractJSON()` finds the JSON object in a reply whose surrounding prose has
-  braces of its own, such as a verdict followed by "the `{name}` placeholder is
-  unused" or reasoning that quotes `if (x) { ... }`. Such replies used to throw,
-  so structured output retried, a judge scorer failed, and a consensus judge
-  counted an accepting verdict as dissent. A reply with two separate parseable
-  objects still throws, and so does one whose JSON-shaped part is malformed or
-  cut off, rather than returning an example object from the prose.
-- `extractJSON()` skips `<think>…</think>` blocks at the start of a reply
-  before looking for JSON, so reasoning that mentions braces or holds a draft
-  fenced block no longer breaks or replaces the answer.
-- `Agent.stream()` with an `outputSchema` validates the reply the way `run()`
-  does: the `done` result carries `structured`, a reply that does not match
-  gets the single corrective retry, and one that fails both attempts ends the
-  stream with `done` and a `StructuredOutputValidationError`. Streaming used to
-  report success with `structured` unset whatever the reply was, which also
-  left `outputSchema` unenforced for `runTeam()` and `runTasks()` workers when
-  `onAgentStream` was set.
+- Agent.stream() with outputSchema now validates replies like run(): successful
+  results carry structured, mismatches get the single corrective retry, and two
+  failed attempts end with StructuredOutputValidationError.
+- Agent.stream() now reports runs cut short by timeoutMs or abortSignal as
+  failed instead of successful.
+- AISdkAdapter.stream() now ends in error when the AI SDK stream stops without a
+  finish part, and aborted streams carry the caller's abort reason.
+- extractJSON() now handles surrounding prose with braces and leading think
+  blocks, and returns a single-element object array as the array; replies with
+  two parseable objects or a malformed or cut-off JSON span still throw.
+- Bedrock sends topK only in the field accepted by each supported model family,
+  avoiding failures from an unknown top_k.
+- MiniMax-M4 preserves reasoning on tool-call turns and forwards max effort like
+  MiniMax-M3.1-Flash; disabling its thinking is rejected unless
+  extraBody.thinking overrides it.
+- Messages with a role other than user or assistant are rejected with
+  InvalidMessageError before reaching an adapter.
+- The coordinator synthesis prompt no longer reuses the task-array output
+  format, so the synthesized answer is not prefixed by the task plan.
+- Generated projects normalize an OLLAMA_HOST without a URL scheme, trim
+  trailing slashes, and fall back to the local default when the value is empty.
+
+### Compatibility
+
+- No mandatory migration is required for the new core minor: the new
+  configuration fields and adapter hook are optional, and outputSchemaMode
+  defaults to the previous prompt-based behavior.
+- outputSchemaMode 'auto' adds provider-side schema enforcement only when the
+  adapter reports support; provider refusal falls back once to the prior request
+  shape and emits an onWarning.
+- Custom adapters should implement supportsNativeStructuredOutput(model), honor
+  LLMChatOptions.responseFormat, and throw StructuredOutputRejectedError on
+  refusal to receive the same one-shot fallback behavior.
+- Streaming callers must handle stricter outcomes: Agent.stream() can end with
+  done and StructuredOutputValidationError, aborted or timed-out runs report
+  failure, and AI SDK streams without a finish part end in error.
+- Messages must use role user or assistant; other roles now produce
+  InvalidMessageError naming the index and received value.
+- MiniMax-M4 callers that set thinking.enabled false must remove the setting or
+  provide an extraBody.thinking override; Bedrock callers that need topK on an
+  unsupported family must pass it through extraBody.
+- Callers that read TeamRunResult.agentResults after synthesis should read the
+  decomposition from coordinator:decompose.
+- create-oma-app templates must pin the new core release exactly and should be
+  regenerated to receive the OLLAMA_HOST normalization.
+- @open-multi-agent/otel is not republished with this release; its existing core
+  range is expected to admit the new core minor.
 
 ## 1.27.0 - 2026-12-04
 
