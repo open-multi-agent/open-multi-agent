@@ -28,6 +28,20 @@ describe('redactSensitiveText', () => {
     })
   })
 
+  describe('passphrase names', () => {
+    it('redacts a passphrase assignment like a password', () => {
+      expect(redactSensitiveText('SSH_KEY_PASSPHRASE=correct horse')).toBe('SSH_KEY_PASSPHRASE=[redacted]')
+      expect(redactSensitiveText('pass-phrase: "correct horse"')).toBe('pass-phrase: "[redacted]"')
+    })
+
+    it('redacts a passphrase field of an object', () => {
+      expect(redactSensitiveObject({ passphrase: 'correct horse', user: 'alice' })).toEqual({
+        passphrase: '[redacted]',
+        user: 'alice',
+      })
+    })
+  })
+
   describe('multiple assignments on one line', () => {
     it('redacts each sensitive assignment, leaves non-sensitive', () => {
       expect(redactSensitiveText('password=hunter2, username=alice')).toBe(
