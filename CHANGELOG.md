@@ -26,8 +26,9 @@
   braces of its own, such as a verdict followed by "the `{name}` placeholder is
   unused" or reasoning that quotes `if (x) { ... }`. Such replies used to throw,
   so structured output retried, a judge scorer failed, and a consensus judge
-  counted an accepting verdict as dissent. A reply with two separate parsing
-  objects still throws.
+  counted an accepting verdict as dissent. A reply with two separate parseable
+  objects still throws, and so does one whose JSON-shaped part is malformed or
+  cut off, rather than returning an example object from the prose.
 
 ## 1.27.0 - 2026-12-04
 

@@ -153,6 +153,23 @@ describe('extractJSON', () => {
     expect(() => extractJSON('Draft: {"score": 0.2}. Final: {"score": 0.8}')).toThrow('Failed to extract JSON')
   })
 
+  it('throws instead of returning a prose object when the JSON-shaped answer is malformed', () => {
+    const vote = 'Expected format: {"accept": true, "critique": ""}. My verdict: {"accept": false, "critique": "wrong",}'
+    expect(() => extractJSON(vote)).toThrow('Failed to extract JSON')
+    expect(() => extractJSON('Note {"a": 1}\n```json\n{"b": 2,}\n```')).toThrow('Failed to extract JSON')
+    expect(() => extractJSON('Example {"a": 1}. Answer: [{"b": 2},]')).toThrow('Failed to extract JSON')
+  })
+
+  it('throws instead of returning an inner object when the answer is cut off', () => {
+    const truncated = '{"verdict": {"accept": true}, "critique": "The answer omits'
+    expect(() => extractJSON(truncated)).toThrow('Failed to extract JSON')
+  })
+
+  it('ignores braces inside the strings of the object it returns', () => {
+    const text = 'Use the {name} slot.\n{"template": "Hi {name}", "ok": true}'
+    expect(extractJSON(text)).toEqual({ template: 'Hi {name}', ok: true })
+  })
+
   it('throws on non-JSON text', () => {
     expect(() => extractJSON('just plain text')).toThrow('Failed to extract JSON')
   })
