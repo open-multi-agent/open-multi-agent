@@ -1,7 +1,7 @@
 const REDACTED = '[redacted]'
 
 const SENSITIVE_NAME_PATTERN =
-  /(?:api[_-]?key|apiKey|secret|password|passwd|pwd|private[_-]?key|privateKey|access[_-]?key|accessKey|accessToken|refreshToken|idToken|githubToken|authorization|auth[_-]?token|authToken|cookie|session|credential|bearer|^token$|[_-]token$|^token[_-])/i
+  /(?:api[_-]?key|apiKey|secret|password|passwd|pass[_-]?phrase|pwd|private[_-]?key|privateKey|access[_-]?key|accessKey|accessToken|refreshToken|idToken|githubToken|authorization|auth[_-]?token|authToken|cookie|session|credential|bearer|^token$|[_-]token$|^token[_-])/i
 
 // Quoted value: matches `key: "value with spaces"` or `key='value with spaces'`
 // (lazy `[^]*?` + back-referenced closing quote handles spaces and inner quotes
