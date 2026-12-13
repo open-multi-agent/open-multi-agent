@@ -99,6 +99,10 @@ as `sourceFile`, `supplierId`, or `documentId`:
 }
 ```
 
+Agent names are unique within a team: `Team` rejects a duplicate name at
+construction. When several workers should serve one logical role, give them
+distinct names such as `worker-1` and `worker-2` and share `role`/capabilities.
+
 Task metadata allows at most 16 entries. Keys are 1–64 characters, begin with a
 letter, and otherwise use letters, digits, `.`, `_`, or `-`; each string is at
 most 1024 characters and each homogeneous scalar array at most 16 values.
