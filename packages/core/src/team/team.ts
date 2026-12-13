@@ -117,8 +117,18 @@ export class Team {
     this.config = config
     this.name = config.name
 
-    // Index agents by name for O(1) lookup.
-    this.agentMap = new Map(config.agents.map((a) => [a.name, a]))
+    // Index agents by name for O(1) lookup. A duplicate name would silently
+    // drop one config and make every task for that name use the last one.
+    const agentsByName = new Map<string, AgentConfig>()
+    for (const agent of config.agents) {
+      if (agentsByName.has(agent.name)) {
+        throw new Error(
+          `Team "${config.name}" has more than one agent named "${agent.name}".`,
+        )
+      }
+      agentsByName.set(agent.name, agent)
+    }
+    this.agentMap = agentsByName
     this.bus = new MessageBus()
     this.queue = new TaskQueue()
     // Resolve shared memory:
