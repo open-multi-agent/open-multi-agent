@@ -183,13 +183,18 @@ entry with no `journalSeq` (written before the field existed) falls back to the
 snapshot-wide watermark, which is safe but folds less.
 
 The fold is deliberately narrow. It folds **only in-flight runner state**:
-assistant and user messages appended to a conversation, the turn counter from
-`turn/end`, pending calls from `tool/call`, and committed results from
+assistant and user messages appended to a conversation, the turn counter,
+pending calls from `tool/call`, and committed results from
 `tool/result`. It does **not** fold `task/status`, `memory/set`, or
 `approval/request` / `approval/decision` — the queue, the shared-memory store,
 and the durable approval ledger are each already the authority for those, and a
 second source of truth for them would be a way to disagree, not a way to
 recover.
+
+A replayed model response counts toward `maxTurns` even if the process stopped
+after a tool commit but before `turn/end`. A matching `turn/end` records the
+same turn number. Seed messages and requests that fail before returning a
+response do not consume a turn.
 
 Folding is defensive. An event has to name a task the snapshot is resuming
 (matched on task **and** assignee, so a delegated child's events never land in
