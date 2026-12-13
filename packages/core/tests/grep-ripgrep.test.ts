@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { EventEmitter } from 'events'
-import { mkdtemp, rm } from 'fs/promises'
+import { mkdtemp, rm, writeFile } from 'fs/promises'
 import { join } from 'path'
 import { tmpdir } from 'os'
 import type { ToolUseContext } from '../src/types.js'
@@ -15,7 +15,13 @@ function fakeRg(args: string[]): EventEmitter {
   child.stdout = new EventEmitter()
   child.stderr = new EventEmitter()
   setImmediate(() => {
-    if (!args.includes('--version')) {
+    const target = args[args.length - 1]!
+    if (target.endsWith('.txt')) {
+      // Like real rg, a single file target prints no file name unless
+      // --with-filename is passed.
+      const prefix = args.includes('--with-filename') ? `${target}:` : ''
+      child.stdout.emit('data', Buffer.from(`${prefix}1:hit\n`))
+    } else if (!args.includes('--version')) {
       const lines: string[] = []
       for (let f = 1; f <= 5; f++) {
         for (let n = 1; n <= 2; n++) lines.push(`f${f}.txt:${n}:hit`)
@@ -50,6 +56,15 @@ describe('grep (ripgrep path)', () => {
     const matchLines = result.data.split('\n').filter((line) => line.endsWith(':hit'))
     expect(matchLines).toEqual(['f1.txt:1:hit', 'f1.txt:2:hit', 'f2.txt:1:hit'])
     expect(result.data).toContain('results capped at 3')
+  })
+
+  it('names the file when path is a single file', async () => {
+    const file = join(tmpDir, 'only.txt')
+    await writeFile(file, 'hit\n')
+    const result = await grepTool.execute({ pattern: 'hit', path: file }, context)
+
+    expect(result.isError).toBe(false)
+    expect(result.data).toBe('only.txt:1:hit')
   })
 
   it('leaves output below the cap unchanged', async () => {
