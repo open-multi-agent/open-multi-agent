@@ -190,7 +190,8 @@ recover.
 
 A replayed model response counts toward `maxTurns` even if the process stopped
 after a tool commit but before `turn/end`. A matching `turn/end` records the
-same turn number. Seed messages do not consume a turn.
+same turn number. Seed messages and requests that fail before returning a
+response do not consume a turn.
 
 Folding is defensive. An event has to name a task the snapshot is resuming
 (matched on task **and** assignee, so a delegated child's events never land in

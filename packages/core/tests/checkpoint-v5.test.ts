@@ -358,15 +358,11 @@ describe('checkpoint v5', () => {
     expect(crashed.scripted.calls()).toBe(2)
   })
 
-  it('counts the last model response when the journal stops at its tool commit', async () => {
+  it.each(['tool commit', 'model error'])('restores the remaining turn budget after a %s', async stop => {
     const store = new CrashingStore()
     const journal = new InMemoryRunJournal()
     const commits: string[] = []
-    const scripted = sequencedAdapter([
-      toolUseResponse('tu-1', 'A'),
-      toolUseResponse('tu-2', 'B'),
-      textResponse('unexpected third turn'),
-    ])
+    const scripted = sequencedAdapter([toolUseResponse('tu-1', 'A'), toolUseResponse('tu-2', 'B')])
     const tool = defineTool({
       name: 'commit_effect',
       description: 'Append a label.',
@@ -376,33 +372,38 @@ describe('checkpoint v5', () => {
         return { data: label, isError: false }
       },
     })
-    const buildTeam = () => new Team({
+    const buildTeam = (adapter: LLMAdapter) => new Team({
       name: 'team',
-      agents: [{
-        name: 'worker', model: 'mock-model', maxTurns: 2, customTools: [tool],
-        adapter: {
-          ...scripted.adapter,
-          async chat(messages, options) {
-            // The checkpoint store stops at the boundary after turn one.
-            if (scripted.calls() === 1) store.crashed = true
-            return scripted.adapter.chat(messages, options)
-          },
-        },
-      }],
+      agents: [{ name: 'worker', model: 'mock-model', maxTurns: 2, customTools: [tool], adapter }],
       sharedMemoryStore: new InMemoryStore(),
     })
-    await new OpenMultiAgent().runTasks(buildTeam(), tasks, { checkpoint: { store }, journal })
-    expect(scripted.calls()).toBe(2)
+    const team = buildTeam({
+      ...scripted.adapter,
+      async chat(messages, options) {
+        // Only the journal advances past the first turn's checkpoint.
+        if (scripted.calls() === 1) {
+          store.crashed = true
+          if (stop === 'model error') throw new Error('model unavailable')
+        }
+        return scripted.adapter.chat(messages, options)
+      },
+    })
+    await new OpenMultiAgent().runTasks(team, tasks, { checkpoint: { store }, journal })
     const events = await journal.readFrom(1)
-    const lastCommit = events.findIndex(e => e.type === 'tool/result' && e.toolCallId === 'tu-2')
-    expect(lastCommit).toBeGreaterThan(0)
+    const boundary = events.findIndex(event => stop === 'tool commit'
+      ? event.type === 'tool/result' && event.toolCallId === 'tu-2'
+      : event.type === 'turn/end' && event.turn === 2 && event.outcome === 'error')
+    expect(boundary).toBeGreaterThan(0)
     const persisted = new InMemoryRunJournal()
-    await persisted.append(events.slice(0, lastCommit + 1))
+    await persisted.append(events.slice(0, boundary + 1))
     store.crashed = false
 
-    const result = await new OpenMultiAgent().restore(buildTeam(), { checkpoint: { store }, journal: persisted })
-    expect(commits).toEqual(['A', 'B'])
-    expect(scripted.calls()).toBe(2)
+    const resumed = sequencedAdapter([textResponse('recovered')])
+    const result = await new OpenMultiAgent().restore(buildTeam(resumed.adapter), {
+      checkpoint: { store }, journal: persisted,
+    })
+    expect(resumed.calls()).toBe(stop === 'tool commit' ? 0 : 1)
+    expect(commits).toEqual(stop === 'tool commit' ? ['A', 'B'] : ['A'])
     expect(result.tasks?.[0]?.status).toBe('completed')
   })
 
@@ -540,6 +541,18 @@ describe('journal tail fold', () => {
     expect(fold.discardReason).toBeUndefined()
     expect(fold.foldedEvents).toBe(0)
     expect(fold.tasks[0]!.pendingToolCalls?.[0]?.commit).toBeUndefined()
+  })
+
+  it('does not count assistant history as another model response', () => {
+    const events: RunEvent[] = [
+      { ...baseEvent(5), type: 'assistant/message', origin: 'seed',
+        message: { role: 'assistant', content: [{ type: 'text', text: 'history' }] } },
+      { ...baseEvent(6), type: 'user/message', origin: 'seed',
+        message: { role: 'user', content: [{ type: 'text', text: 'continue' }] } },
+    ]
+    const fold = foldJournalTail([staleInFlight()], events, 4)
+    expect(fold.discardReason).toBeUndefined()
+    expect(fold.tasks[0]!.turns).toBe(1)
   })
 
   it('rebuilds a whole round for an entry staler than the snapshot watermark', () => {

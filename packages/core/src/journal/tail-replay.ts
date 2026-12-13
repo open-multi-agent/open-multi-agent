@@ -333,7 +333,9 @@ function applyEvent(draft: TaskDraft, event: RunEvent): string | undefined {
       if (event.turn < draft.turns) {
         return `event ${event.seq} ends turn ${event.turn} below the snapshot's ${draft.turns}`
       }
-      if (event.turn > draft.turns) {
+      // A request that threw before returning a response also emits turn/end.
+      // Only a response consumes that turn, just as in the live runner.
+      if (event.turn > draft.turns && event.outcome !== 'error') {
         draft.turns = event.turn
         draft.changes++
       }
