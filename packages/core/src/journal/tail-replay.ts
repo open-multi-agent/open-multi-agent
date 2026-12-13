@@ -257,6 +257,10 @@ function applyEvent(draft: TaskDraft, event: RunEvent): string | undefined {
   switch (event.type) {
     case 'assistant/message': {
       appendMessage(draft, event.message, event.seq)
+      // The runner counts a response before tools execute. A crash can leave
+      // their commits in the journal without the matching turn/end. That
+      // event carries an absolute turn number, so it won't count this twice.
+      if (event.origin === 'response') draft.turns++
       if (event.usage !== undefined) {
         draft.tokenUsage = addUsage(draft.tokenUsage, event.usage)
       }

@@ -358,6 +358,54 @@ describe('checkpoint v5', () => {
     expect(crashed.scripted.calls()).toBe(2)
   })
 
+  it('counts the last model response when the journal stops at its tool commit', async () => {
+    const store = new CrashingStore()
+    const journal = new InMemoryRunJournal()
+    const commits: string[] = []
+    const scripted = sequencedAdapter([
+      toolUseResponse('tu-1', 'A'),
+      toolUseResponse('tu-2', 'B'),
+      textResponse('unexpected third turn'),
+    ])
+    const tool = defineTool({
+      name: 'commit_effect',
+      description: 'Append a label.',
+      inputSchema: z.object({ label: z.string() }),
+      execute: async ({ label }) => {
+        commits.push(label)
+        return { data: label, isError: false }
+      },
+    })
+    const buildTeam = () => new Team({
+      name: 'team',
+      agents: [{
+        name: 'worker', model: 'mock-model', maxTurns: 2, customTools: [tool],
+        adapter: {
+          ...scripted.adapter,
+          async chat(messages, options) {
+            // The checkpoint store stops at the boundary after turn one.
+            if (scripted.calls() === 1) store.crashed = true
+            return scripted.adapter.chat(messages, options)
+          },
+        },
+      }],
+      sharedMemoryStore: new InMemoryStore(),
+    })
+    await new OpenMultiAgent().runTasks(buildTeam(), tasks, { checkpoint: { store }, journal })
+    expect(scripted.calls()).toBe(2)
+    const events = await journal.readFrom(1)
+    const lastCommit = events.findIndex(e => e.type === 'tool/result' && e.toolCallId === 'tu-2')
+    expect(lastCommit).toBeGreaterThan(0)
+    const persisted = new InMemoryRunJournal()
+    await persisted.append(events.slice(0, lastCommit + 1))
+    store.crashed = false
+
+    const result = await new OpenMultiAgent().restore(buildTeam(), { checkpoint: { store }, journal: persisted })
+    expect(commits).toEqual(['A', 'B'])
+    expect(scripted.calls()).toBe(2)
+    expect(result.tasks?.[0]?.status).toBe('completed')
+  })
+
   it('re-executes the same tool when the journal is not supplied', async () => {
     const crashed = await crashAfterCommit()
 
