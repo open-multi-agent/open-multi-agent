@@ -115,6 +115,9 @@ At each safe in-flight runner boundary and after each successfully completed tas
   increments `attempt`, creates fresh trace/root IDs, and returns a
   `continued_from` link to the prior attempt.
 - **Task queue state** — every task and its status partition (pending / in-progress / completed / failed / blocked / skipped).
+  If a restored task still has runner state but is waiting for a worker slot,
+  the checkpoint keeps it in progress. A second restart can then resume it
+  with its committed tool results, even if the first restore reduced concurrency.
 - **Shared memory** — the turn counter is always recorded. The full entry snapshot is embedded **only when the checkpoint store differs from the team's shared-memory store**. When they are the same store (the default for `checkpoint: true`), the entries are already durable there, so re-embedding them at every safe boundary would be wasted write volume across a long run; resume reads them straight from the store instead. Either way, resume rehydrates shared memory correctly.
 - **Completed task results** — `taskId`, `assignee`, raw `result`, and the
   JSON-safe `AgentRunResult` for each finished task. This preserves per-task
