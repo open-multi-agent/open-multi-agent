@@ -23,6 +23,7 @@ import type {
   StructuredTraceError,
   Task,
   TaskExecutionMetrics,
+  TaskQueueSnapshot,
   TaskStatus,
   TaskVerificationOutcome,
   TeamInfo,
@@ -42,6 +43,7 @@ import {
   errorMessage,
   prependRevealCoordinatorContext,
   buildRevealCoordinatorLines,
+  type ActiveCheckpoint,
   type RunContext,
   type RevealCoordinatorContext,
 } from './run-context.js'
@@ -186,6 +188,26 @@ export function buildTaskAgentTeamInfo(
   }
 }
 
+// Restore makes interrupted tasks pending so the scheduler can dispatch them
+// again. Until a slot opens, their saved runner state still belongs to an
+// in-progress task. Keep that distinction out of the live scheduler queue.
+function checkpointQueueSnapshot(queue: TaskQueue, active: ActiveCheckpoint): TaskQueueSnapshot {
+  const snapshot = queue.snapshot()
+  const waiting = snapshot.pending.filter(id => active.inFlightTasks.has(id))
+  if (waiting.length === 0) return snapshot
+
+  return {
+    ...snapshot,
+    tasks: snapshot.tasks.map(task =>
+      task.status === 'pending' && active.inFlightTasks.has(task.id)
+        ? { ...task, status: 'in_progress' as const }
+        : task,
+    ),
+    pending: snapshot.pending.filter(id => !active.inFlightTasks.has(id)),
+    inProgress: [...snapshot.inProgress, ...waiting],
+  }
+}
+
 export async function saveRunCheckpoint(queue: TaskQueue, ctx: RunContext): Promise<boolean> {
   const active = ctx.checkpoint
   if (!active) return true
@@ -244,7 +266,8 @@ export async function saveRunCheckpoint(queue: TaskQueue, ctx: RunContext): Prom
         lastRootSpanId: ctx.identity.rootSpanId,
       },
       ...(active.goal !== undefined ? { goal: active.goal } : {}),
-      queue: queue.snapshot(),
+      queue: checkpointQueueSnapshot(queue, active),
+      inFlightTasks: [...active.inFlightTasks.values()],
       // When the checkpoint store IS the shared-memory store, the entries are
       // already durable there — embedding a full snapshot at every boundary would
       // be ~O(N^2) write volume. Persist only the turn counter (cheap) so TTL
@@ -255,7 +278,6 @@ export async function saveRunCheckpoint(queue: TaskQueue, ctx: RunContext): Prom
       messageBus: ctx.team.snapshotMessageBus(),
       ...(sharedMem ? { turnCount: sharedMem.getTurnCount() } : {}),
       completedTaskResults,
-      inFlightTasks: [...active.inFlightTasks.values()],
       pendingApprovals: [...pendingApprovals.values()],
       approvalDecisions: [...active.approvalDecisions.values()],
     }
