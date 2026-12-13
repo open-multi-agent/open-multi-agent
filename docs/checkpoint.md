@@ -115,6 +115,9 @@ At each safe in-flight runner boundary and after each successfully completed tas
   increments `attempt`, creates fresh trace/root IDs, and returns a
   `continued_from` link to the prior attempt.
 - **Task queue state** — every task and its status partition (pending / in-progress / completed / failed / blocked / skipped).
+  If a restored task still has runner state but is waiting for a worker slot,
+  the checkpoint keeps it in progress. A second restart can then resume it
+  with its committed tool results, even if the first restore reduced concurrency.
 - **Shared memory** — the turn counter is always recorded. The full entry snapshot is embedded **only when the checkpoint store differs from the team's shared-memory store**. When they are the same store (the default for `checkpoint: true`), the entries are already durable there, so re-embedding them at every safe boundary would be wasted write volume across a long run; resume reads them straight from the store instead. Either way, resume rehydrates shared memory correctly.
 - **Completed task results** — `taskId`, `assignee`, raw `result`, and the
   JSON-safe `AgentRunResult` for each finished task. This preserves per-task
@@ -180,13 +183,18 @@ entry with no `journalSeq` (written before the field existed) falls back to the
 snapshot-wide watermark, which is safe but folds less.
 
 The fold is deliberately narrow. It folds **only in-flight runner state**:
-assistant and user messages appended to a conversation, the turn counter from
-`turn/end`, pending calls from `tool/call`, and committed results from
+assistant and user messages appended to a conversation, the turn counter,
+pending calls from `tool/call`, and committed results from
 `tool/result`. It does **not** fold `task/status`, `memory/set`, or
 `approval/request` / `approval/decision` — the queue, the shared-memory store,
 and the durable approval ledger are each already the authority for those, and a
 second source of truth for them would be a way to disagree, not a way to
 recover.
+
+A replayed model response counts toward `maxTurns` even if the process stopped
+after a tool commit but before `turn/end`. A matching `turn/end` records the
+same turn number. Seed messages and requests that fail before returning a
+response do not consume a turn.
 
 Folding is defensive. An event has to name a task the snapshot is resuming
 (matched on task **and** assignee, so a delegated child's events never land in

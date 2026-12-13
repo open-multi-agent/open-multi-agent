@@ -4,6 +4,7 @@ import { AgentRunner } from '../src/agent/runner.js'
 import { Checkpoint, CHECKPOINT_KEY_PREFIX, isCheckpointKey } from '../src/memory/checkpoint.js'
 import { defineTool, ToolRegistry } from '../src/tool/framework.js'
 import { ToolExecutor } from '../src/tool/executor.js'
+import { InMemoryRunJournal } from '../src/journal/journal.js'
 import { InMemoryStore } from '../src/memory/store.js'
 import { RedactingStore } from '../src/memory/redacting-store.js'
 import { SharedMemory } from '../src/memory/shared.js'
@@ -13,6 +14,7 @@ import { createTask } from '../src/task/task.js'
 import { Team } from '../src/team/team.js'
 import type {
   AgentConfig,
+  CheckpointSnapshot,
   LLMAdapter,
   LLMChatOptions,
   LLMMessage,
@@ -1077,6 +1079,74 @@ describe('mid-task recovery conformance (#312)', () => {
     expect(JSON.stringify(scripted.messageInputs().at(-1))).toContain('committed:B')
     expect(result.tasks?.find(record => record.title === 'second')?.metrics?.tokenUsage)
       .toEqual({ input_tokens: 2, output_tokens: 2 })
+  })
+
+  it.each([4, 5])('can restore twice with a committed task waiting for a slot (v%i)', async version => {
+    const store = new InMemoryStore()
+    const firstStop = new AbortController()
+    const world = externalWorld((_label, count) => {
+      if (count === 2) firstStop.abort()
+    })
+    const makeTeam = (a: LLMAdapter, b: LLMAdapter) => new Team({
+      name: 'team',
+      agents: [toolWorker('alice', a, world.tool), toolWorker('bob', b, world.tool)],
+      sharedMemoryStore: store,
+    })
+    const start = (label: string) => sequencedAdapter([
+      toolUseResponse('commit_effect', { label }),
+      textResponse('unexpected extra turn', 'mock-model'),
+    ]).adapter
+    const options = {
+      checkpoint: { store },
+      ...(version === 5 ? { journal: new InMemoryRunJournal() } : {}),
+    }
+    await new OpenMultiAgent({ maxConcurrency: 2 }).runTasks(makeTeam(start('A'), start('B')), [
+      { title: 'first', description: 'do first', assignee: 'alice' },
+      { title: 'second', description: 'do second', assignee: 'bob' },
+      { title: 'follow', description: 'follow second', assignee: 'bob', dependsOn: ['second'] },
+      { title: 'join', description: 'combine', assignee: 'alice', dependsOn: ['first', 'second'] },
+    ], { ...options, abortSignal: firstStop.signal })
+    expect([...world.commits].sort()).toEqual(['A', 'B'])
+    const initial = await new Checkpoint(store).loadLatest()
+    expect(initial?.version).toBe(version)
+    expect(initial?.queue.inProgress).toHaveLength(2)
+
+    // Resume with just one slot, then stop after one worker finishes. The
+    // other still owns its tool result even though it hasn't been dispatched.
+    // Dependency-first scheduling selects the second task ahead of the first.
+    const writes = vi.spyOn(store, 'set')
+    const secondStop = new AbortController()
+    const resumed = sequencedAdapter([textResponse('one done', 'mock-model')])
+    await new OpenMultiAgent({
+      maxConcurrency: 1, schedulingStrategy: 'dependency-first',
+      onProgress(event) {
+        if (event.type === 'task_complete') secondStop.abort()
+      },
+    }).restore(makeTeam(resumed.adapter, resumed.adapter), { ...options, abortSignal: secondStop.signal })
+    expect(resumed.calls()).toBe(1)
+    expect(JSON.stringify(resumed.messageInputs()[0])).toContain('committed:B')
+    const saved = await new Checkpoint(store).loadLatest()
+    if (saved?.version !== 4 && saved?.version !== 5) throw new Error('expected checkpoint v4 or v5')
+    expect(saved.inFlightTasks).toHaveLength(1)
+    const waiting = saved.inFlightTasks[0]!
+    expect(saved.queue.inProgress).toEqual([waiting.taskId])
+    expect(waiting.assignee).toBe('alice')
+    expect(saved.queue.pending).toEqual([saved.queue.tasks.find(t => t.title === 'follow')!.id])
+    expect(saved.queue.blocked).toEqual([saved.queue.tasks.find(t => t.title === 'join')!.id])
+    // Even the intermediate saves must agree with the serialized tasks, in queue order.
+    for (const [, value, metadata] of writes.mock.calls) {
+      if (metadata?.namespace !== 'checkpoint') continue
+      const { queue } = JSON.parse(value) as CheckpointSnapshot
+      expect(queue.inProgress).toEqual(queue.tasks.filter(t => t.status === 'in_progress').map(t => t.id))
+    }
+
+    const final = sequencedAdapter([textResponse('done', 'mock-model')])
+    const result = await new OpenMultiAgent().restore(makeTeam(final.adapter, final.adapter), options)
+    expect(result.tasks).toHaveLength(4)
+    expect(result.tasks?.every(record => record.status === 'completed')).toBe(true)
+    expect(final.calls()).toBe(3)
+    expect(JSON.stringify(final.messageInputs())).toContain('committed:A')
+    expect([...world.commits].sort()).toEqual(['A', 'B'])
   })
 
   it('case 3 - missing result: an in-flight call that never committed is safely re-run', async () => {

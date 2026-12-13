@@ -2,6 +2,8 @@
 
 An OMA Projects template is a replayable project plan. It fixes which worklines a project has, which ones wait for which, what each one delivers, and how the result is accepted; the coordinator only writes each workline's goal-specific brief. Loading a template produces an ordinary [`PlanArtifact`](plan-replay.md), so a project started from a template runs, stores, and replays like any other OMA plan.
 
+OMA Projects is under active development and not ready for use yet: `@open-multi-agent/projects` is not published to npm, so the code on this page runs only inside this repository, and the template format may change without notice.
+
 This page is the format reference. The [sample template](../packages/projects/sample-template/) uses every part of it and is the place to start a new one.
 
 ## Folder layout

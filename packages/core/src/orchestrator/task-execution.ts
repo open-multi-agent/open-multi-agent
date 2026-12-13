@@ -17,12 +17,14 @@ import type {
   ApprovalRequest,
   ApprovalRequestContent,
   CheckpointSnapshot,
+  InFlightTaskCheckpoint,
   OrchestratorEvent,
   RunStatus,
   StreamEvent,
   StructuredTraceError,
   Task,
   TaskExecutionMetrics,
+  TaskQueueSnapshot,
   TaskStatus,
   TaskVerificationOutcome,
   TeamInfo,
@@ -186,6 +188,32 @@ export function buildTaskAgentTeamInfo(
   }
 }
 
+// Restore makes interrupted tasks pending so the scheduler can dispatch them
+// again. Until a slot opens, their saved runner state still belongs to an
+// in-progress task. Keep that distinction out of the live scheduler queue.
+function checkpointQueueSnapshot(
+  queue: TaskQueue,
+  runners: readonly InFlightTaskCheckpoint[],
+): TaskQueueSnapshot {
+  const snapshot = queue.snapshot()
+  // Check the runners rather than scanning a potentially large pending queue
+  // at every tool boundary. Only a restore can leave a runner waiting.
+  if (!runners.some(state => queue.get(state.taskId)?.status === 'pending')) return snapshot
+
+  const running = new Set(runners.map(state => state.taskId))
+  const tasks = snapshot.tasks.map(task =>
+    task.status === 'pending' && running.has(task.id)
+      ? { ...task, status: 'in_progress' as const }
+      : task,
+  )
+  return {
+    ...snapshot,
+    tasks,
+    pending: tasks.filter(task => task.status === 'pending').map(task => task.id),
+    inProgress: tasks.filter(task => task.status === 'in_progress').map(task => task.id),
+  }
+}
+
 export async function saveRunCheckpoint(queue: TaskQueue, ctx: RunContext): Promise<boolean> {
   const active = ctx.checkpoint
   if (!active) return true
@@ -224,8 +252,9 @@ export async function saveRunCheckpoint(queue: TaskQueue, ctx: RunContext): Prom
       }
     })
 
+    const inFlightTasks = [...active.inFlightTasks.values()]
     const pendingApprovals = new Map(active.pendingApprovals)
-    for (const state of active.inFlightTasks.values()) {
+    for (const state of inFlightTasks) {
       for (const pending of state.pendingToolCalls ?? []) {
         if (pending.approvalRequest && !pending.commit) {
           pendingApprovals.set(pending.approvalRequest.id, pending.approvalRequest)
@@ -244,7 +273,8 @@ export async function saveRunCheckpoint(queue: TaskQueue, ctx: RunContext): Prom
         lastRootSpanId: ctx.identity.rootSpanId,
       },
       ...(active.goal !== undefined ? { goal: active.goal } : {}),
-      queue: queue.snapshot(),
+      queue: checkpointQueueSnapshot(queue, inFlightTasks),
+      inFlightTasks,
       // When the checkpoint store IS the shared-memory store, the entries are
       // already durable there — embedding a full snapshot at every boundary would
       // be ~O(N^2) write volume. Persist only the turn counter (cheap) so TTL
@@ -255,7 +285,6 @@ export async function saveRunCheckpoint(queue: TaskQueue, ctx: RunContext): Prom
       messageBus: ctx.team.snapshotMessageBus(),
       ...(sharedMem ? { turnCount: sharedMem.getTurnCount() } : {}),
       completedTaskResults,
-      inFlightTasks: [...active.inFlightTasks.values()],
       pendingApprovals: [...pendingApprovals.values()],
       approvalDecisions: [...active.approvalDecisions.values()],
     }
