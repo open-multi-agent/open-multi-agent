@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+### Added
+
+- `serveMCP()` and `createMCPServer()` in `@open-multi-agent/core/mcp` publish
+  an `Agent`, an `AgentConfig`, or a `Team` as MCP tools, so MCP clients such as
+  Claude Desktop and Cursor can call them. `serveMCP()` listens over stdio or
+  Streamable HTTP. Agent tools take `{ prompt }` and team tools take `{ goal }`.
+  A failed run returns `isError`, MCP cancellation aborts the run, and a client
+  that sends a progress token gets progress notifications. Like
+  `connectMCPTools()`, it loads the optional `@modelcontextprotocol/sdk` peer
+  lazily. See [docs/mcp.md](docs/mcp.md#serving-agents-and-teams-over-mcp).
+
 ## 1.28.0 - 2026-12-11
 
 ### Added
