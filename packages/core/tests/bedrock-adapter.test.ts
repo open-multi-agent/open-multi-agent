@@ -443,6 +443,60 @@ describe('BedrockAdapter', () => {
       ])
     })
 
+    it('coalesces text deltas per contentBlockIndex into one TextBlock in done payload', async () => {
+      mockSend.mockResolvedValue(makeStreamResponse([
+        { contentBlockDelta: { contentBlockIndex: 0, delta: { text: 'Hello' } } },
+        { contentBlockDelta: { contentBlockIndex: 0, delta: { text: ' ' } } },
+        { contentBlockDelta: { contentBlockIndex: 0, delta: { text: 'world' } } },
+        { contentBlockStop: { contentBlockIndex: 0 } },
+        { messageStop: { stopReason: 'end_turn' } },
+        { metadata: { usage: { inputTokens: 5, outputTokens: 3 } } },
+      ]))
+
+      const events = await collectEvents(adapter.stream([textMsg('user', 'Hi')], chatOpts()))
+      const done = events.find(e => e.type === 'done')
+      expect(done).toBeDefined()
+      const response = done!.data as LLMResponse
+      expect(response.content).toEqual([{ type: 'text', text: 'Hello world' }])
+    })
+
+    it('flushes buffered text into done payload even when contentBlockStop is missing', async () => {
+      mockSend.mockResolvedValue(makeStreamResponse([
+        { contentBlockDelta: { contentBlockIndex: 0, delta: { text: 'Part 1' } } },
+        { contentBlockDelta: { contentBlockIndex: 0, delta: { text: ' Part 2' } } },
+        { messageStop: { stopReason: 'end_turn' } },
+        { metadata: { usage: { inputTokens: 4, outputTokens: 2 } } },
+      ]))
+
+      const events = await collectEvents(adapter.stream([textMsg('user', 'Hi')], chatOpts()))
+      const done = events.find(e => e.type === 'done')
+      expect(done).toBeDefined()
+      const response = done!.data as LLMResponse
+      expect(response.content).toEqual([{ type: 'text', text: 'Part 1 Part 2' }])
+    })
+
+    it('preserves block order when text and tool_use blocks are interleaved', async () => {
+      mockSend.mockResolvedValue(makeStreamResponse([
+        { contentBlockDelta: { contentBlockIndex: 0, delta: { text: 'Let me ' } } },
+        { contentBlockDelta: { contentBlockIndex: 0, delta: { text: 'check.' } } },
+        { contentBlockStop: { contentBlockIndex: 0 } },
+        { contentBlockStart: { contentBlockIndex: 1, start: { toolUse: { toolUseId: 'c1', name: 'search' } } } },
+        { contentBlockDelta: { contentBlockIndex: 1, delta: { toolUse: { input: '{"q":"a"}' } } } },
+        { contentBlockStop: { contentBlockIndex: 1 } },
+        { messageStop: { stopReason: 'tool_use' } },
+        { metadata: { usage: { inputTokens: 8, outputTokens: 6 } } },
+      ]))
+
+      const events = await collectEvents(adapter.stream([textMsg('user', 'Hi')], chatOpts()))
+      const done = events.find(e => e.type === 'done')
+      expect(done).toBeDefined()
+      const response = done!.data as LLMResponse
+      expect(response.content).toEqual([
+        { type: 'text', text: 'Let me check.' },
+        { type: 'tool_use', id: 'c1', name: 'search', input: { q: 'a' } },
+      ])
+    })
+
     it('accumulates split tool-input JSON across deltas and emits one tool_use event', async () => {
       mockSend.mockResolvedValue(makeStreamResponse([
         { contentBlockStart: { contentBlockIndex: 0, start: { toolUse: { toolUseId: 'c1', name: 'search' } } } },

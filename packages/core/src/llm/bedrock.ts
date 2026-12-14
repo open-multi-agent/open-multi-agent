@@ -489,6 +489,10 @@ export class BedrockAdapter implements LLMAdapter {
     // final `done` payload, matching what `chat()` produces for the same
     // response shape.
     const reasoningBuffers = new Map<number, { text: string; signature?: string; redactedContent?: Uint8Array }>()
+    // Accumulate text deltas; keyed by content block index. Each index becomes
+    // one TextBlock in the final `done` payload, matching what `chat()` produces
+    // for the same response shape.
+    const textBuffers = new Map<number, string>()
     // Accumulated content blocks for the done event.
     const accumulatedContent: ContentBlock[] = []
     let stopReason = 'end_turn'
@@ -516,7 +520,7 @@ export class BedrockAdapter implements LLMAdapter {
           if (delta.text !== undefined) {
             const textEvent: StreamEvent = { type: 'text', data: delta.text }
             yield textEvent
-            accumulatedContent.push({ type: 'text', text: delta.text })
+            textBuffers.set(index, (textBuffers.get(index) ?? '') + delta.text)
           } else if (delta.toolUse?.input !== undefined) {
             const buf = toolBuffers.get(index)
             if (buf) buf.json += delta.toolUse.input
@@ -542,6 +546,11 @@ export class BedrockAdapter implements LLMAdapter {
 
         if (event.contentBlockStop !== undefined) {
           const index = event.contentBlockStop.contentBlockIndex ?? 0
+          const textBuf = textBuffers.get(index)
+          if (textBuf !== undefined) {
+            accumulatedContent.push({ type: 'text', text: textBuf })
+            textBuffers.delete(index)
+          }
           const reasoningBuf = reasoningBuffers.get(index)
           if (reasoningBuf) {
             const reasoningBlock: ReasoningBlock = {
@@ -613,6 +622,10 @@ export class BedrockAdapter implements LLMAdapter {
         })
       }
       reasoningBuffers.clear()
+      for (const [, text] of textBuffers) {
+        accumulatedContent.push({ type: 'text', text })
+      }
+      textBuffers.clear()
 
       const finalResponse: LLMResponse = {
         id: requestId,
