@@ -86,17 +86,23 @@ export interface SchedulerOptions {
 // ---------------------------------------------------------------------------
 
 /**
- * Count how many tasks in `allTasks` are (transitively) blocked waiting for
- * `taskId` to complete. Used by the `dependency-first` strategy to compute
- * the "criticality" of each pending task.
+ * Compute, for every task in `targets`, how many tasks in `allTasks` are
+ * (transitively) blocked waiting for it — the "criticality" the
+ * `dependency-first` and `composite` strategies rank by.
  *
- * The algorithm is a forward BFS over the dependency graph: for each task
- * whose `dependsOn` includes `taskId`, we add it to the result set and
- * recurse — without revisiting nodes.
+ * The reverse-dependency adjacency is built once for the whole batch and
+ * shared across every task's forward BFS, rather than rebuilt per task inside
+ * a sort comparator. This mirrors the map-reuse already applied to
+ * {@link isTaskReady} and `TaskQueue.unblockDependents`, and lets call sites
+ * rank by an O(1) lookup instead of recomputing the graph O(n log n) times.
+ *
+ * Each BFS starts from the seed task but never counts it, so the result is the
+ * number of distinct transitive dependents (the seed is only revisited under a
+ * cycle, which `validateTaskDependencies` rejects before scheduling).
  */
-function countBlockedDependents(taskId: string, allTasks: Task[]): number {
+function criticalityByTask(targets: Task[], allTasks: Task[]): Map<string, number> {
   const idToTask = new Map<string, Task>(allTasks.map((t) => [t.id, t]))
-  // Build reverse adjacency: dependencyId -> tasks that depend on it
+  // Build reverse adjacency once: dependencyId -> tasks that depend on it.
   const dependents = new Map<string, string[]>()
   for (const t of allTasks) {
     for (const depId of t.dependsOn ?? []) {
@@ -106,19 +112,22 @@ function countBlockedDependents(taskId: string, allTasks: Task[]): number {
     }
   }
 
-  const visited = new Set<string>()
-  const queue: string[] = [taskId]
-  while (queue.length > 0) {
-    const current = queue.shift()!
-    for (const depId of dependents.get(current) ?? []) {
-      if (!visited.has(depId) && idToTask.has(depId)) {
-        visited.add(depId)
-        queue.push(depId)
+  const criticality = new Map<string, number>()
+  for (const target of targets) {
+    const visited = new Set<string>()
+    const queue: string[] = [target.id]
+    while (queue.length > 0) {
+      const current = queue.shift()!
+      for (const depId of dependents.get(current) ?? []) {
+        if (!visited.has(depId) && idToTask.has(depId)) {
+          visited.add(depId)
+          queue.push(depId)
+        }
       }
     }
+    criticality.set(target.id, visited.size)
   }
-  // Exclude the seed task itself from the count
-  return visited.size
+  return criticality
 }
 
 // ---------------------------------------------------------------------------
@@ -262,9 +271,9 @@ export class Scheduler {
     if (this.strategy !== 'dependency-first' && this.strategy !== 'composite') {
       return ready
     }
+    const criticality = criticalityByTask(ready, allTasks)
     return [...ready].sort((left, right) =>
-      countBlockedDependents(right.id, allTasks)
-      - countBlockedDependents(left.id, allTasks))
+      (criticality.get(right.id) ?? 0) - (criticality.get(left.id) ?? 0))
   }
 
   /**
@@ -427,11 +436,9 @@ export class Scheduler {
   ): Map<string, string> {
     // Sort by descending blocked-dependent count so high-criticality tasks
     // get first choice of agents.
-    const ranked = [...unassigned].sort((a, b) => {
-      const critA = countBlockedDependents(a.id, allTasks)
-      const critB = countBlockedDependents(b.id, allTasks)
-      return critB - critA
-    })
+    const criticality = criticalityByTask(unassigned, allTasks)
+    const ranked = [...unassigned].sort((a, b) =>
+      (criticality.get(b.id) ?? 0) - (criticality.get(a.id) ?? 0))
 
     const result = new Map<string, string>()
     let cursor = this.roundRobinCursor
@@ -465,9 +472,9 @@ export class Scheduler {
     agents: AgentConfig[],
     allTasks: Task[],
   ): Map<string, string> {
+    const criticality = criticalityByTask(unassigned, allTasks)
     const ranked = [...unassigned].sort((a, b) =>
-      countBlockedDependents(b.id, allTasks)
-      - countBlockedDependents(a.id, allTasks))
+      (criticality.get(b.id) ?? 0) - (criticality.get(a.id) ?? 0))
     const loads = new Map<string, number>(agents.map((agent) => [agent.name, 0]))
     for (const task of allTasks) {
       if (task.status === 'in_progress' && task.assignee && loads.has(task.assignee)) {
