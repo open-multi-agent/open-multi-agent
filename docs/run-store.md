@@ -136,8 +136,12 @@ write and stops rather than finishing a cancelled run.
   same token before the result is returned.
 
 `restore()` is itself the resume command: it makes a suspended record eligible
-and takes the lease before it reconciles the approval ledger, so two workers
-restoring the same checkpoint cannot both advance it.
+and takes the lease before restoring shared memory, the turn counter, or the
+message bus and before reconciling approval decisions. A worker refused the
+lease leaves that state untouched. If restore throws during setup, the worker
+stops renewing and tries to release the lease so another worker can retry
+without waiting for expiry. This does not roll back writes already made by
+the lease holder.
 
 ### The one residual window
 
