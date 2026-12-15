@@ -423,6 +423,8 @@ Agent and team targets convert non-string input with `String(input)` and use it 
 If the read fails, scoring continues with `trace` absent and the report
 records a warning for the affected case and repeat.
 
+A team result's primary output is its final answer. When the coordinator synthesized one, that answer is scored; this includes a successful run resumed with `restore()`. When synthesis did not run (for example after a budget stop), worker output is scored instead of the coordinator's task plan: a single worker's output as is, or several workers' non-empty outputs joined under `## <agent name>` headings. A run with no worker output, such as a plan-only run, scores the coordinator output. Online evaluation of team runs uses the same rule.
+
 Record metadata merges in this order, with later values winning: case metadata, `runEvalSet()` metadata, then metadata echoed by a convenience target (including its configuration fingerprint).
 
 ## Load EvalSets and write reports

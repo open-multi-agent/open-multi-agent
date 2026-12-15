@@ -20,6 +20,7 @@ import {
   type ScorerContext,
 } from './scorer.js'
 import type { EvalStore } from './store.js'
+import { teamFinalOutput } from './team-output.js'
 
 const DEFAULT_MAX_CONCURRENT = 1
 const DEFAULT_MAX_QUEUE_LENGTH = 100
@@ -223,12 +224,7 @@ function scorerInput(
 function resultOutput(result: OnlineRunResult): unknown {
   if ('output' in result) return result.output
   if ('answer' in result) return result.answer
-  const coordinator = result.agentResults.get('coordinator')?.output
-  if (coordinator !== undefined) return coordinator
-  return [...result.agentResults.values()]
-    .map((agentResult) => agentResult.output)
-    .filter(Boolean)
-    .join('\n\n---\n\n')
+  return teamFinalOutput(result)
 }
 
 function resultTokens(result: OnlineRunResult): TokenUsage {
