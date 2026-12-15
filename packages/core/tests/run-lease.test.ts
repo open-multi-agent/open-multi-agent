@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import {
   InMemoryStore,
   MemoryStoreRunStore,
@@ -325,10 +325,39 @@ describe('orchestrator run leases', () => {
     expect(finished.fencingToken).toBeGreaterThan(record.fencingToken)
   })
 
-  it('lets only one of two workers restore the same checkpoint', async () => {
+  it.each(['memory', 'approval'])('releases the lease if %s restoration fails before dispatch', async (failure) => {
+    const runStore = new MemoryStoreRunStore(new InMemoryStore())
+    const store = new InMemoryStore()
+    const shared = new InMemoryStore()
+    const options = { runId: 'run-retry', checkpoint: { store, runId: 'run-retry' } }
+    const scripted = scriptedAdapter()
+    const suspended = await new OpenMultiAgent({
+      runStore,
+      onTaskDispatch: () => ({ action: 'suspend', reason: 'needs review' }),
+    }).runTasks(team(scripted.adapter, shared), TASKS, options)
+    expect(suspended.status?.code).toBe('suspended')
+
+    const error = new Error('store unavailable')
+    if (failure === 'memory') vi.spyOn(shared, 'list').mockRejectedValueOnce(error)
+    else vi.spyOn(store, 'compareAndSet').mockRejectedValueOnce(error)
+    await expect(new OpenMultiAgent({ runStore: { store: runStore, owner: 'worker-a' } })
+      .restore(team(scripted.adapter, shared), options)).rejects.toBe(error)
+
+    const released = await readRecord(runStore, options.runId)
+    expect(released.status).toBe('queued')
+    expect(released.lease).toBeUndefined()
+    // A new worker can retry immediately, without losing or bypassing the pending decision.
+    const retry = await new OpenMultiAgent({ runStore: { store: runStore, owner: 'worker-b' } })
+      .restore(team(scripted.adapter, shared), options)
+    expect(retry.status?.code).toBe('suspended')
+    expect(retry.pendingApprovals).toEqual(suspended.pendingApprovals)
+    expect(scripted.calls()).toBe(0)
+  })
+
+  it.each(['separate', 'reused'])('leaves team state untouched when denied a restore lease (%s store)', async (layout) => {
     const runStore = new MemoryStoreRunStore(new InMemoryStore())
     const checkpointStore = new InMemoryStore()
-    const sharedStore = new InMemoryStore()
+    const sharedStore = layout === 'reused' ? checkpointStore : new InMemoryStore()
     const abort = new AbortController()
 
     const first = scriptedAdapter()
@@ -350,13 +379,23 @@ describe('orchestrator run leases', () => {
     const fresh = new MemoryStoreRunStore(new InMemoryStore())
     await new RunLedger(fresh, { owner: 'worker-a' }).acquire('run-restore', { heartbeat: false })
 
+    // These changes are newer than the snapshot. Even a rejected restore
+    // used to replace the owner's data before it discovered the live lease.
+    await sharedStore.set('progress', 'newer')
     const second = scriptedAdapter()
+    const contender = team(second.adapter, sharedStore)
+    contender.getSharedMemoryInstance()!.setTurnCount(42)
+    contender.sendMessage('worker', 'worker', 'new message')
+    const messages = contender.snapshotMessageBus()
     await expect(new OpenMultiAgent({
       runStore: { store: fresh, owner: 'worker-b', heartbeat: false },
-    }).restore(team(second.adapter, sharedStore), {
+    }).restore(contender, {
       runId: 'run-restore',
       checkpoint: { store: checkpointStore, runId: 'run-restore' },
     })).rejects.toMatchObject({ code: 'RUN_LEASE_HELD' })
     expect(second.calls()).toBe(0)
+    expect((await sharedStore.get('progress'))?.value).toBe('newer')
+    expect(contender.getSharedMemoryInstance()!.getTurnCount()).toBe(42)
+    expect(contender.snapshotMessageBus()).toEqual(messages)
   })
 })

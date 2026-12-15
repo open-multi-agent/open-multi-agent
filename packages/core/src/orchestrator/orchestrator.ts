@@ -2482,18 +2482,6 @@ export class OpenMultiAgent {
       throw new Error('restore of a runFromPlan checkpoint requires fixed recovery so the plan remains exact.')
     }
 
-    const sharedMem = team.getSharedMemoryInstance()
-    if (sharedMem && snapshot.sharedMemory) {
-      await sharedMem.restore(snapshot.sharedMemory)
-    } else if (sharedMem && snapshot.turnCount !== undefined) {
-      // Reused-store checkpoint: entries are already in the store; only the
-      // turn counter needs restoring so TTL expiry resumes correctly.
-      sharedMem.setTurnCount(snapshot.turnCount)
-    }
-    if (snapshot.messageBus) {
-      team.restoreMessageBus(snapshot.messageBus)
-    }
-
     const restoreIdentityOptions = identityOptionsForRun(options)
     const restoreMetadata = resolveRestoreMetadata(snapshot, restoreIdentityOptions)
     const identity = createRestoreIdentity(snapshot, restoreIdentityOptions)
@@ -2547,7 +2535,8 @@ export class OpenMultiAgent {
     const restoreLease = await this.acquireRunLease(identity.runId, options, true)
     if (checkpointForResume && restoreLease) checkpointForResume.runLease = restoreLease
 
-    if ((snapshot.version === 4 || snapshot.version === 5) && checkpointForResume) {
+    const reconcileApprovals = async (): Promise<TeamRunResult | undefined> => {
+      if (!checkpointForResume || (snapshot.version !== 4 && snapshot.version !== 5)) return undefined
       const hasTerminalRejection = snapshot.approvalDecisions.some(
         (decision) => decision.scope !== 'tool_call' && decision.decision === 'rejected',
       )
@@ -2725,26 +2714,51 @@ export class OpenMultiAgent {
           queue,
         ))
       }
+      return undefined
     }
 
-    return this.executeExplicitTaskQueue(
-      team,
-      queue,
-      options,
-      snapshot.goal ?? options?.goal,
-      agentResults,
-      checkpointForResume,
-      options?.coordinator,
-      identity,
-      restoreMetadata,
-      evaluationStartedAtMs === undefined ? undefined : {
-        input: { kind: 'restore', goal: snapshot.goal ?? options?.goal },
-        startedAtMs: evaluationStartedAtMs,
-      },
-      undefined,
-      undefined,
-      'restore',
-    )
+    try {
+      // Restoring an embedded snapshot replaces entries in the backing store.
+      // A contender refused the lease must not roll back the owner's writes.
+      const sharedMem = team.getSharedMemoryInstance()
+      if (sharedMem && snapshot.sharedMemory) {
+        await sharedMem.restore(snapshot.sharedMemory)
+      } else if (sharedMem && snapshot.turnCount !== undefined) {
+        // Reused-store checkpoint: entries are already in the store; only the
+        // turn counter needs restoring so TTL expiry resumes correctly.
+        sharedMem.setTurnCount(snapshot.turnCount)
+      }
+      if (snapshot.messageBus) {
+        team.restoreMessageBus(snapshot.messageBus)
+      }
+
+      const boundary = await reconcileApprovals()
+      if (boundary) return boundary
+
+      return await this.executeExplicitTaskQueue(
+        team,
+        queue,
+        options,
+        snapshot.goal ?? options?.goal,
+        agentResults,
+        checkpointForResume,
+        options?.coordinator,
+        identity,
+        restoreMetadata,
+        evaluationStartedAtMs === undefined ? undefined : {
+          input: { kind: 'restore', goal: snapshot.goal ?? options?.goal },
+          startedAtMs: evaluationStartedAtMs,
+        },
+        undefined,
+        undefined,
+        'restore',
+      )
+    } catch (error) {
+      // Queue execution may already have released the lease. Setup failures,
+      // including a failed ledger read, must not leave a heartbeat running.
+      if (restoreLease?.record.status === 'running') await this.abandonRunLease(restoreLease)
+      throw error
+    }
   }
 
   /**
