@@ -213,6 +213,29 @@ describe('Scheduler: dependency-first', () => {
     expect(entries[0]![0]).toBe(t1.id)
   })
 
+  it('ranks by transitive dependents, not only direct ones', () => {
+    const s = new Scheduler('dependency-first')
+    const agents = [agent('a')]
+
+    // deep -> d1 -> d2: `deep` transitively unblocks two tasks.
+    // shallow -> s1:    `shallow` unblocks one.
+    const deep = pendingTask('deep')
+    const d1 = { ...pendingTask('d1'), dependsOn: [deep.id] }
+    const d2 = { ...pendingTask('d2'), dependsOn: [d1.id] }
+    const shallow = pendingTask('shallow')
+    const s1 = { ...pendingTask('s1'), dependsOn: [shallow.id] }
+
+    // `shallow` is first in input order, yet `deep` must rank ahead of it.
+    const allTasks = [shallow, s1, deep, d1, d2]
+
+    const ranked = [...s.schedule(allTasks, agents).keys()]
+    expect(ranked[0]).toBe(deep.id)
+    expect(ranked.indexOf(deep.id)).toBeLessThan(ranked.indexOf(shallow.id))
+
+    const order = s.orderReadyTasks(allTasks, allTasks).map((task) => task.id)
+    expect(order.indexOf(deep.id)).toBeLessThan(order.indexOf(shallow.id))
+  })
+
   it('returns empty map for empty task list', () => {
     const s = new Scheduler('dependency-first')
     const assignments = s.schedule([], [agent('a')])
