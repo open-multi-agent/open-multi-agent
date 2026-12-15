@@ -5,10 +5,11 @@ export type {
 export { connectMCPTools } from './tool/mcp.js'
 export type {
   CreateMCPServerOptions,
-  MCPHttpTransportOptions,
   MCPServedTool,
-  MCPServeTarget,
+  MCPServer,
   MCPServerHandle,
+  MCPServerTransport,
+  MCPServeTarget,
   ServeMCPOptions,
 } from './server/mcp-server.js'
 export { createMCPServer, serveMCP } from './server/mcp-server.js'

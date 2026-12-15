@@ -10,19 +10,17 @@
  * a dynamic `import()` on first use.
  */
 
-import { createServer } from 'node:http'
-import type { IncomingMessage, Server as HttpServer, ServerResponse } from 'node:http'
-import type { AddressInfo } from 'node:net'
-import { z } from 'zod'
-import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
-import type { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
-import type { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js'
-import type { Agent } from '../agent/agent.js'
+import { z } from 'zod/v3'
+import { Agent } from '../agent/agent.js'
 import type { OpenMultiAgent } from '../orchestrator/orchestrator.js'
 import type { Team } from '../team/team.js'
+import type { ToolExecutor } from '../tool/executor.js'
+import type { ToolRegistry } from '../tool/framework.js'
 import type {
   AgentConfig,
   AgentRunResult,
+  RunOutcomeFields,
+  RunStatusCode,
   TeamRunResult,
   TokenUsage,
 } from '../types.js'
@@ -39,10 +37,13 @@ export interface MCPServedTool {
   /**
    * What the tool runs:
    *
-   * - an {@link Agent} instance: each call is `agent.run(prompt)`, a fresh
-   *   conversation that never touches the agent's persistent history;
+   * - an {@link Agent} instance: each call builds a fresh agent from its
+   *   `config`, tool registry and tool executor, and runs the prompt on it, so
+   *   no conversation or state carries over between calls;
    * - an {@link AgentConfig}: each call is `orchestrator.runAgent(config, prompt)`;
-   * - a {@link Team}: each call is `orchestrator.runTeam(team, goal)`.
+   * - a {@link Team}: each call is `orchestrator.runTeam(team, goal)`. A team
+   *   with shared memory is refused, because one caller's results would reach
+   *   the next caller.
    *
    * `AgentConfig` and `Team` targets need {@link CreateMCPServerOptions.orchestrator}.
    */
@@ -93,39 +94,37 @@ export interface CreateMCPServerOptions {
   readonly progressIntervalMs?: number
 }
 
-/** Streamable HTTP transport settings for {@link serveMCP}. */
-export interface MCPHttpTransportOptions {
-  readonly type: 'http'
-  /** TCP port. Default `3000`; `0` picks a free port (read it from {@link MCPServerHandle.url}). */
-  readonly port?: number
-  /** Interface to bind. Default `'127.0.0.1'`. */
-  readonly host?: string
-  /** URL path the MCP endpoint answers on. Default `'/mcp'`. */
-  readonly path?: string
-  /**
-   * Hostnames accepted in the `Host` header (port ignored), a guard against DNS
-   * rebinding. Defaults to `localhost`, `127.0.0.1` and `[::1]` when `host` is
-   * a loopback address; with any other `host` and no list, every `Host` is
-   * accepted, so put the endpoint behind your own proxy and authentication.
-   */
-  readonly allowedHosts?: readonly string[]
-}
-
 /** Options for {@link serveMCP}. */
-export interface ServeMCPOptions extends CreateMCPServerOptions {
-  /** `'stdio'` (default) or a Streamable HTTP endpoint. */
-  readonly transport?: 'stdio' | MCPHttpTransportOptions
+export type ServeMCPOptions = CreateMCPServerOptions
+
+/**
+ * The transport side of an MCP connection, such as the SDK's
+ * `StdioServerTransport`, `StreamableHTTPServerTransport` or one half of an
+ * `InMemoryTransport` pair. Declared structurally so `@modelcontextprotocol/sdk`
+ * types never appear in this package's declarations.
+ */
+export interface MCPServerTransport {
+  start(): Promise<void>
+  send(message: unknown, options?: unknown): Promise<void>
+  close(): Promise<void>
 }
 
-/** A running server returned by {@link serveMCP}. */
+/**
+ * The MCP server returned by {@link createMCPServer}, with no transport
+ * attached. At runtime it is the SDK's `McpServer`.
+ */
+export interface MCPServer {
+  /** Attach a transport and start serving. One server takes one transport. */
+  connect(transport: MCPServerTransport): Promise<void>
+  /** Close the server and its transport. */
+  close(): Promise<void>
+}
+
+/** A running stdio server returned by {@link serveMCP}. */
 export interface MCPServerHandle {
-  /** The `'stdio'` or `'http'` transport in use. */
-  readonly transport: 'stdio' | 'http'
-  /** Endpoint URL for the HTTP transport, e.g. `http://127.0.0.1:3000/mcp`. */
-  readonly url?: string
   /** Names of the MCP tools the server publishes, in registration order. */
   readonly tools: readonly string[]
-  /** Stop accepting requests and close open connections. Safe to call twice. */
+  /** Stop serving and close the transport. Safe to call twice. */
   close(): Promise<void>
 }
 
@@ -133,21 +132,40 @@ export interface MCPServerHandle {
 // SDK loading
 // ---------------------------------------------------------------------------
 
+// Structural views of the SDK classes this module uses, so the SDK's types stay
+// out of the emitted declarations (as in tool/mcp.ts).
+type ToolHandler = (args: Record<string, string>, extra: unknown) => Promise<ToolCallResult>
+
+interface McpServerLike extends MCPServer {
+  registerTool(
+    name: string,
+    config: { title?: string; description?: string; inputSchema: Record<string, z.ZodTypeAny> },
+    handler: ToolHandler,
+  ): unknown
+}
+
+type McpServerConstructor = new (
+  info: { name: string; version: string },
+  options: { capabilities: { tools: Record<string, never> }; instructions?: string },
+) => McpServerLike
+
+type StdioServerTransportConstructor = new () => MCPServerTransport
+
 interface MCPServerModules {
-  McpServer: typeof McpServer
-  StdioServerTransport: typeof StdioServerTransport
-  StreamableHTTPServerTransport: typeof StreamableHTTPServerTransport
+  McpServer: McpServerConstructor
+  StdioServerTransport: StdioServerTransportConstructor
 }
 
 async function loadMCPServerModules(): Promise<MCPServerModules> {
   try {
-    const [{ McpServer }, { StdioServerTransport }, { StreamableHTTPServerTransport }] =
-      await Promise.all([
-        import('@modelcontextprotocol/sdk/server/mcp.js'),
-        import('@modelcontextprotocol/sdk/server/stdio.js'),
-        import('@modelcontextprotocol/sdk/server/streamableHttp.js'),
-      ])
-    return { McpServer, StdioServerTransport, StreamableHTTPServerTransport }
+    const [{ McpServer }, { StdioServerTransport }] = await Promise.all([
+      import('@modelcontextprotocol/sdk/server/mcp.js') as Promise<{ McpServer: unknown }>,
+      import('@modelcontextprotocol/sdk/server/stdio.js') as Promise<{ StdioServerTransport: unknown }>,
+    ])
+    return {
+      McpServer: McpServer as McpServerConstructor,
+      StdioServerTransport: StdioServerTransport as StdioServerTransportConstructor,
+    }
   } catch (error) {
     throw new Error(
       'Serving OMA over MCP requires the optional peer dependency ' +
@@ -245,6 +263,12 @@ function resolveTarget(input: MCPServeTarget, hasOrchestrator: boolean): Resolve
         `Team "${target.name}" needs an orchestrator to run: pass { orchestrator } to serveMCP()/createMCPServer().`,
       )
     }
+    if (typeof target.getSharedMemory === 'function' && target.getSharedMemory() !== undefined) {
+      throw new Error(
+        `Team "${target.name}" uses shared memory, so one MCP caller's results would reach the next ` +
+          `caller's run. Serve a team without sharedMemory or sharedMemoryStore.`,
+      )
+    }
     return { kind: 'team', team: target, meta: meta(target.name, defaultTeamDescription(target)) }
   }
   if (isAgent(target)) {
@@ -316,17 +340,55 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return isObject(value) && !Array.isArray(value)
 }
 
-function failureText(output: string, errorInfoMessage: string | undefined, fallback: string): string {
-  if (output.trim() !== '') return output
-  return errorInfoMessage ?? fallback
+const STATUS_REASONS: Record<RunStatusCode, string> = {
+  ok: 'failed',
+  error: 'failed',
+  cancelled: 'was cancelled',
+  timeout: 'timed out',
+  budget_exhausted: 'stopped because its token or cost budget ran out',
+  rejected: 'was rejected',
+  suspended: 'is paused and waiting for approval',
+  skipped: 'was skipped',
 }
 
-function agentResultToMCP(result: AgentRunResult, agentName: string): ToolCallResult {
-  if (!result.success) {
-    return textResult(
-      failureText(result.output, result.errorInfo?.message ?? errorMessageOf(result.error), `Agent "${agentName}" failed.`),
-      true,
+/** Run outcome fields shared by agent and team results. */
+type RunOutcome = Pick<RunOutcomeFields, 'status' | 'errorInfo' | 'confirmationRequired' | 'pendingApprovals'> & {
+  readonly success: boolean
+}
+
+function isFailure(result: RunOutcome): boolean {
+  return !result.success || (result.status !== undefined && result.status.code !== 'ok')
+}
+
+/**
+ * Error text for a run that did not succeed. It leads with why the run stopped
+ * (from `result.status`), so a caller can tell a cancelled or paused run from
+ * a failure, then the detail message and any partial output.
+ */
+function failureText(label: string, result: RunOutcome, output: string, thrown?: unknown): string {
+  const code: RunStatusCode = result.status !== undefined && result.status.code !== 'ok'
+    ? result.status.code
+    : 'error'
+  const reason = result.confirmationRequired
+    ? 'stopped because a consequential tool call needs approval and no approval gate is set'
+    : STATUS_REASONS[code]
+  const lines = [`${label} ${reason} (status: ${code}).`]
+  const detail = result.status?.message ?? result.errorInfo?.message ?? errorMessageOf(thrown)
+  if (detail !== undefined && detail.trim() !== '') lines.push(`Reason: ${detail}`)
+  const pending = result.pendingApprovals?.length ?? 0
+  if (pending > 0) {
+    lines.push(
+      `${pending} approval request${pending === 1 ? ' is' : 's are'} pending. ` +
+        'Record the decisions, then resume the run with OpenMultiAgent.restore().',
     )
+  }
+  if (output.trim() !== '') lines.push('', 'Partial output:', '', output)
+  return lines.join('\n')
+}
+
+function agentResultToMCP(result: AgentRunResult, label: string): ToolCallResult {
+  if (isFailure(result)) {
+    return textResult(failureText(label, result, result.output, result.error), true)
   }
   const mcp = textResult(result.output, false)
   if (isPlainRecord(result.structured)) mcp.structuredContent = result.structured
@@ -358,11 +420,9 @@ function teamOutput(result: TeamRunResult): string {
   return workers.map(([name, agentResult]) => `## ${name}\n\n${agentResult.output}`).join('\n\n')
 }
 
-function teamResultToMCP(result: TeamRunResult, teamName: string): ToolCallResult {
+function teamResultToMCP(result: TeamRunResult, label: string): ToolCallResult {
   const output = teamOutput(result)
-  if (!result.success) {
-    return textResult(failureText(output, result.errorInfo?.message, `Team "${teamName}" failed.`), true)
-  }
+  if (isFailure(result)) return textResult(failureText(label, result, output), true)
   return textResult(output, false)
 }
 
@@ -428,35 +488,52 @@ async function runTool(
   progressIntervalMs: number,
 ): Promise<ToolCallResult> {
   const label = tool.kind === 'team' ? `team "${tool.meta.name}"` : `agent "${tool.meta.name}"`
+  const Label = tool.kind === 'team' ? `Team "${tool.meta.name}"` : `Agent "${tool.meta.name}"`
   const progress = new ProgressReporter(extra, label, progressIntervalMs)
   const abortSignal = extra.signal
   try {
     switch (tool.kind) {
       case 'agent': {
-        const result = await tool.agent.run(input, {
+        const result = await freshAgent(tool.agent).run(input, {
           abortSignal,
           onToolCall: (name) => progress.report(`Calling tool ${name}`),
           onToolResult: (name, toolResult) =>
             progress.report(`Tool ${name} ${toolResult.isError ? 'failed' : 'finished'}`),
         })
-        return withUsage(agentResultToMCP(result, tool.agent.name), result.tokenUsage)
+        return withUsage(agentResultToMCP(result, Label), result.tokenUsage)
       }
       case 'agent-config': {
         const result = await orchestrator!.runAgent(tool.config, input, { abortSignal })
-        return withUsage(agentResultToMCP(result, tool.config.name), result.tokenUsage)
+        return withUsage(agentResultToMCP(result, Label), result.tokenUsage)
       }
       case 'team': {
         const result = await orchestrator!.runTeam(tool.team, input, { abortSignal })
-        return withUsage(teamResultToMCP(result, tool.team.name), result.totalTokenUsage)
+        return withUsage(teamResultToMCP(result, Label), result.totalTokenUsage)
       }
     }
   } catch (error) {
     // Surface run failures as tool errors so the calling model can react,
     // mirroring how connectMCPTools() treats a rejected callTool.
-    return textResult(`${label} failed: ${errorMessage(error)}`, true)
+    const status = abortSignal.aborted ? { code: 'cancelled' as const } : undefined
+    return textResult(failureText(Label, { success: false, ...(status ? { status } : {}) }, '', error), true)
   } finally {
     progress.stop()
   }
+}
+
+/**
+ * A new {@link Agent} for one call, built from the served agent's config and
+ * sharing its tool registry and executor, the same way `runAgent()` builds a
+ * fresh agent from a config. The served instance itself never runs, so no
+ * conversation, `state.messages` or token totals carry over between callers.
+ */
+function freshAgent(agent: Agent): Agent {
+  const registry: ToolRegistry | undefined = agent['_toolRegistry']
+  const executor: ToolExecutor | undefined = agent['_toolExecutor']
+  if (registry === undefined || executor === undefined) {
+    throw new TypeError(`Agent "${agent.name}" has no tool registry; serve an Agent instance or an AgentConfig.`)
+  }
+  return new Agent(agent.config, registry, executor)
 }
 
 function withUsage(result: ToolCallResult, usage: TokenUsage | undefined): ToolCallResult {
@@ -468,6 +545,9 @@ function withUsage(result: ToolCallResult, usage: TokenUsage | undefined): ToolC
 // Server construction
 // ---------------------------------------------------------------------------
 
+// Input shapes use the Zod 3 API from `zod/v3`, which both supported zod lines
+// (3.25+ and 4.x) ship. Older SDK releases (1.18 among them) read only Zod 3
+// schemas and current ones read both, so one shape works across the peer range.
 const agentInputShape = {
   prompt: z.string().min(1).describe('The task or question for the agent.'),
 }
@@ -480,7 +560,7 @@ function buildServer(
   modules: MCPServerModules,
   tools: readonly ResolvedTool[],
   options: CreateMCPServerOptions,
-): McpServer {
+): McpServerLike {
   const server = new modules.McpServer(
     { name: options.name ?? 'open-multi-agent', version: options.version ?? '0.0.0' },
     {
@@ -500,14 +580,14 @@ function buildServer(
         tool.meta.name,
         { ...config, inputSchema: teamInputShape },
         (args, extra) =>
-          runTool(tool, args.goal, extra as unknown as CallExtra, options.orchestrator, progressIntervalMs),
+          runTool(tool, args.goal!, extra as CallExtra, options.orchestrator, progressIntervalMs),
       )
     } else {
       server.registerTool(
         tool.meta.name,
         { ...config, inputSchema: agentInputShape },
         (args, extra) =>
-          runTool(tool, args.prompt, extra as unknown as CallExtra, options.orchestrator, progressIntervalMs),
+          runTool(tool, args.prompt!, extra as CallExtra, options.orchestrator, progressIntervalMs),
       )
     }
   }
@@ -516,9 +596,9 @@ function buildServer(
 
 /**
  * Build an MCP server that exposes each target as one tool, without connecting
- * a transport. Use it to attach OMA to a transport you own (an Express route
- * with your own auth, an in-memory pair in tests, a custom stream); otherwise
- * prefer {@link serveMCP}.
+ * a transport. Use it to serve over a transport you own: Streamable HTTP
+ * mounted behind your own authentication, a custom stream, or an in-memory
+ * pair in tests. For stdio, prefer {@link serveMCP}.
  *
  * Agent tools take `{ prompt: string }` and team tools take `{ goal: string }`.
  * The result's text content is the agent's output or the team's final answer;
@@ -529,30 +609,24 @@ function buildServer(
 export async function createMCPServer(
   targets: MCPServeTarget | readonly MCPServeTarget[],
   options: CreateMCPServerOptions = {},
-): Promise<McpServer> {
+): Promise<MCPServer> {
   const tools = resolveTargets(targets, options.orchestrator !== undefined)
   const modules = await loadMCPServerModules()
   return buildServer(modules, tools, options)
 }
 
 /**
- * Serve agents and teams over MCP, so MCP clients can call them as tools.
+ * Serve agents and teams over MCP on stdio, so MCP clients that spawn the
+ * process (Claude Desktop, Cursor, IDEs) can call them as tools.
  *
  * ```ts
  * import { serveMCP } from '@open-multi-agent/core/mcp'
  *
- * // stdio, for Claude Desktop, Cursor, and other clients that spawn the server:
- * await serveMCP(team, { orchestrator })
- *
- * // Streamable HTTP:
- * const server = await serveMCP([researcher, team], {
- *   orchestrator,
- *   transport: { type: 'http', port: 3000 },
- * })
- * console.error(`MCP endpoint: ${server.url}`)
+ * await serveMCP([team, editorConfig], { orchestrator })
  * ```
  *
- * With the stdio transport, stdout carries the protocol: log to stderr only.
+ * stdout carries the protocol: log to stderr only. To serve over HTTP, mount
+ * {@link createMCPServer} behind your own authentication.
  */
 export async function serveMCP(
   targets: MCPServeTarget | readonly MCPServeTarget[],
@@ -560,128 +634,15 @@ export async function serveMCP(
 ): Promise<MCPServerHandle> {
   const tools = resolveTargets(targets, options.orchestrator !== undefined)
   const modules = await loadMCPServerModules()
-  const toolNames = tools.map((tool) => tool.meta.name)
-  const transport = options.transport ?? 'stdio'
-
-  if (transport === 'stdio') {
-    const server = buildServer(modules, tools, options)
-    await server.connect(new modules.StdioServerTransport())
-    let closed = false
-    return {
-      transport: 'stdio',
-      tools: toolNames,
-      async close() {
-        if (closed) return
-        closed = true
-        await server.close()
-      },
-    }
-  }
-
-  if (transport.type !== 'http') {
-    throw new TypeError(`Unsupported MCP transport: ${JSON.stringify(transport)}`)
-  }
-  return serveHttp(modules, tools, toolNames, options, transport)
-}
-
-// ---------------------------------------------------------------------------
-// Streamable HTTP
-// ---------------------------------------------------------------------------
-
-const LOOPBACK_HOSTS = ['localhost', '127.0.0.1', '::1', '[::1]']
-
-function isLoopback(host: string): boolean {
-  return LOOPBACK_HOSTS.includes(host.toLowerCase())
-}
-
-/** Hostname part of a `Host` header, without the port. */
-function hostnameOf(hostHeader: string): string {
-  const header = hostHeader.trim().toLowerCase()
-  if (header.startsWith('[')) {
-    const end = header.indexOf(']')
-    return end === -1 ? header : header.slice(0, end + 1)
-  }
-  const colon = header.indexOf(':')
-  return colon === -1 ? header : header.slice(0, colon)
-}
-
-function sendJsonRpcError(res: ServerResponse, status: number, message: string, headers: Record<string, string> = {}): void {
-  if (res.headersSent) {
-    res.end()
-    return
-  }
-  res.writeHead(status, { 'content-type': 'application/json', ...headers })
-  res.end(JSON.stringify({ jsonrpc: '2.0', error: { code: -32000, message }, id: null }))
-}
-
-async function serveHttp(
-  modules: MCPServerModules,
-  tools: readonly ResolvedTool[],
-  toolNames: readonly string[],
-  options: ServeMCPOptions,
-  http: MCPHttpTransportOptions,
-): Promise<MCPServerHandle> {
-  const host = http.host ?? '127.0.0.1'
-  const path = http.path ?? '/mcp'
-  const allowedHosts = http.allowedHosts?.map((entry) => entry.toLowerCase())
-    ?? (isLoopback(host) ? LOOPBACK_HOSTS : undefined)
-
-  // Stateless mode: every POST gets its own server and transport, so no
-  // session state lives in this process and concurrent clients never share a
-  // transport. Progress notifications still stream back on the POST response.
-  const handle = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
-    const url = new URL(req.url ?? '/', 'http://localhost')
-    if (url.pathname !== path) {
-      sendJsonRpcError(res, 404, 'Not found')
-      return
-    }
-    if (allowedHosts !== undefined && !allowedHosts.includes(hostnameOf(req.headers.host ?? ''))) {
-      sendJsonRpcError(res, 403, 'Host not allowed')
-      return
-    }
-    if (req.method !== 'POST') {
-      sendJsonRpcError(res, 405, 'Method not allowed', { allow: 'POST' })
-      return
-    }
-
-    const server = buildServer(modules, tools, options)
-    const transport = new modules.StreamableHTTPServerTransport({ sessionIdGenerator: undefined })
-    res.on('close', () => {
-      void transport.close().catch(() => {})
-      void server.close().catch(() => {})
-    })
-    await server.connect(transport)
-    await transport.handleRequest(req, res)
-  }
-
-  const httpServer: HttpServer = createServer((req, res) => {
-    handle(req, res).catch((error: unknown) => {
-      sendJsonRpcError(res, 500, `Internal server error: ${errorMessage(error)}`)
-    })
-  })
-
-  await new Promise<void>((resolve, reject) => {
-    httpServer.once('error', reject)
-    httpServer.listen(http.port ?? 3000, host, () => {
-      httpServer.off('error', reject)
-      resolve()
-    })
-  })
-
-  const address = httpServer.address() as AddressInfo
-  const urlHost = address.family === 'IPv6' ? `[${address.address}]` : address.address
-  let closing: Promise<void> | undefined
-
+  const server = buildServer(modules, tools, options)
+  await server.connect(new modules.StdioServerTransport())
+  let closed = false
   return {
-    transport: 'http',
-    url: `http://${urlHost}:${address.port}${path}`,
-    tools: toolNames,
-    close() {
-      closing ??= new Promise<void>((resolve, reject) => {
-        httpServer.close((error) => (error ? reject(error) : resolve()))
-        httpServer.closeAllConnections()
-      })
-      return closing
+    tools: tools.map((tool) => tool.meta.name),
+    async close() {
+      if (closed) return
+      closed = true
+      await server.close()
     },
   }
 }

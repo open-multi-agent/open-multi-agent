@@ -203,8 +203,7 @@ so the historical model-visible value is preserved.
 ## Transport and dependency
 
 - **stdio only.** `connectMCPTools()` constructs `StdioClientTransport`. HTTP
-  and SSE MCP client transports are not wired up. (The server side,
-  `serveMCP()`, also speaks Streamable HTTP.)
+  and SSE MCP transports are not wired up.
 - **`@modelcontextprotocol/sdk` is an optional peer dependency.** It is loaded
   through dynamic `import()` on the first `connectMCPTools()` call, so an
   installation that never uses MCP never resolves it. Install it yourself when
@@ -232,8 +231,10 @@ offline.
 
 ## Serving agents and teams over MCP
 
-`serveMCP()` publishes OMA runnables as MCP tools, so Claude Desktop, Cursor,
-IDEs, and agents built on other frameworks can call an OMA agent or team.
+`serveMCP()` publishes OMA runnables as MCP tools over stdio, so Claude
+Desktop, Cursor, IDEs, and agents built on other frameworks can call an OMA
+agent or team. `createMCPServer()` builds the same server with no transport,
+so you can serve it over HTTP behind your own authentication.
 
 ```typescript
 import { OpenMultiAgent } from '@open-multi-agent/core'
@@ -242,29 +243,32 @@ import { serveMCP } from '@open-multi-agent/core/mcp'
 const orchestrator = new OpenMultiAgent({ defaultModel: 'gpt-5.4' })
 const team = orchestrator.createTeam('research', { name: 'research', agents: [researcher, writer] })
 
-// stdio (default): the client spawns this process.
+// stdio: the client spawns this process.
 const server = await serveMCP([team, editorConfig], { orchestrator })
-
-// Streamable HTTP: http://127.0.0.1:3000/mcp
-const httpServer = await serveMCP(team, {
-  orchestrator,
-  transport: { type: 'http', port: 3000 },
-})
 ```
 
 Each target becomes one tool:
 
 | Target | Each call runs | Tool input |
 |---|---|---|
-| `Agent` instance | `agent.run(prompt)`, a fresh conversation that never reads or writes the agent's persistent history | `{ prompt: string }` |
+| `Agent` instance | A fresh agent built from the instance's `config`, tool registry, and tool executor, then `run(prompt)` on it | `{ prompt: string }` |
 | `AgentConfig` | `orchestrator.runAgent(config, prompt)` | `{ prompt: string }` |
 | `Team` | `orchestrator.runTeam(team, goal)` | `{ goal: string }` |
 
 `AgentConfig` and `Team` targets need the `orchestrator` option, and
-`serveMCP()` throws at startup without it. Wrap a target as
+`serveMCP()` throws at startup without it.
+
+**No state carries over between calls.** A served `Agent` instance never runs
+itself. Each call builds a new agent from it, the same way `runAgent()` builds
+one from a config, so no conversation, `state.messages`, or token totals pass
+from one caller to the next. A team with `sharedMemory` or `sharedMemoryStore`
+is refused at startup, because a later caller's synthesis would read an
+earlier caller's results. Tools added with `agent.addTool()` stay available,
+because the fresh agent shares the instance's tool registry. Wrap a target as
 `{ target, name?, title?, description? }` to override its tool metadata.
 Inputs must be non-empty strings. The SDK validates them, and an invalid call
-returns an `isError` result without running anything.
+fails without running anything. Current SDK releases return an `isError`
+result. Older ones, such as 1.18, answer with a JSON-RPC `-32602` error.
 
 **Names and descriptions.** The tool name defaults to the agent or team name.
 Characters outside `[A-Za-z0-9_.-]` become `_`, and two targets that resolve to
@@ -281,9 +285,14 @@ the same name make `serveMCP()` throw. The description defaults to
   `structuredContent` when it is a JSON object. The tool declares no MCP
   `outputSchema`.
 - Token usage is attached as `_meta["open-multi-agent/tokenUsage"]`.
-- A failed run (`success: false`) or a thrown error becomes `isError: true` with
-  the failure message. This is the same contract `connectMCPTools()` applies in
-  the other direction.
+- A run that did not succeed becomes `isError: true`. That is a result with
+  `success: false`, a result whose `status.code` is not `ok`, or a thrown
+  error. The text starts with why the run stopped, from `result.status`, for
+  example `Team "research" is paused and waiting for approval (status:
+  suspended).` or `Agent "editor" was cancelled (status: cancelled).` Then come
+  the reason message, the number of pending approvals for a suspended run, and
+  any partial output. This is the same `isError` contract `connectMCPTools()`
+  applies in the other direction.
 
 **Progress and cancellation.** When the client sends a `progressToken`, the
 server sends `notifications/progress`:
@@ -300,7 +309,7 @@ orchestrator and not per call.
 
 ### Options
 
-`ServeMCPOptions` (`CreateMCPServerOptions` plus `transport`):
+`CreateMCPServerOptions` (`ServeMCPOptions` is the same type):
 
 | Field | Type | Default | Meaning |
 |---|---|---|---|
@@ -309,43 +318,39 @@ orchestrator and not per call.
 | `version` | `string` | `'0.0.0'` | Server version in the `initialize` result. |
 | `instructions` | `string` | none | Server instructions sent on `initialize`. |
 | `progressIntervalMs` | `number` | `10000` | Heartbeat interval while a call runs; `0` disables it. |
-| `transport` | `'stdio' \| MCPHttpTransportOptions` | `'stdio'` | Where the server listens. |
 
-`MCPHttpTransportOptions`:
-
-| Field | Type | Default | Meaning |
-|---|---|---|---|
-| `type` | `'http'` | required | Selects Streamable HTTP. |
-| `port` | `number` | `3000` | TCP port; `0` picks a free one. |
-| `host` | `string` | `'127.0.0.1'` | Interface to bind. |
-| `path` | `string` | `'/mcp'` | Endpoint path; other paths return 404. |
-| `allowedHosts` | `string[]` | loopback names | Hostnames accepted in the `Host` header. |
-
-`serveMCP()` resolves to an `MCPServerHandle` with `transport`, `tools` (the
-published names), `url` (HTTP only), and `close()`.
+`serveMCP()` resolves to an `MCPServerHandle` with `tools` (the published
+names) and `close()`. `createMCPServer()` resolves to an `MCPServer` with
+`connect(transport)` and `close()`. At runtime it is the SDK's `McpServer`,
+but its type is declared by OMA, so SDK types do not appear in OMA's
+declarations.
 
 ### Transports
 
-- **stdio.** stdout carries the protocol. Anything your agents, hooks, or
-  `onProgress` print to stdout corrupts the stream, so log to stderr.
-- **Streamable HTTP** runs stateless. Each POST gets its own MCP server and
-  transport, so no session state lives in the process and concurrent clients
-  never share one. Progress streams back on that POST's response. `GET` and
-  `DELETE` return 405.
-- **Host check.** On a loopback `host`, a request whose `Host` header is not
-  `localhost`, `127.0.0.1`, or `[::1]` gets 403. This guards against DNS
-  rebinding. Bind a non-loopback interface only behind your own proxy and
-  authentication, and set `allowedHosts` to the names that proxy forwards.
-  `serveMCP()` does no authentication of its own.
-- **Your own transport.** `createMCPServer(targets, options)` returns the SDK
-  `McpServer` with the same tools and no transport. Connect it to an Express
-  route with your own auth middleware, a custom stream, or an in-memory pair in
-  tests.
+- **stdio.** `serveMCP()` serves over stdio only. stdout carries the protocol.
+  Anything your agents, hooks, or `onProgress` print to stdout corrupts the
+  stream, so log to stderr.
+- **HTTP and other transports.** OMA ships no HTTP server. Mount
+  `createMCPServer()` behind your own authentication instead. An endpoint with
+  no auth and no `Origin` check lets any web page open in the user's browser
+  call the tools. For stateless Streamable HTTP, build one server and transport
+  per request:
 
-An `Agent` instance served over HTTP can receive concurrent calls. Each
-`run()` is a fresh conversation, but the instance's aggregate state
-(`getState()` status and token totals) is shared across them. Serve an
-`AgentConfig` through an orchestrator when calls must stay fully independent.
+  ```typescript
+  import { createMCPServer } from '@open-multi-agent/core/mcp'
+  import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js'
+
+  app.post('/mcp', requireAuth, async (req, res) => {
+    const server = await createMCPServer(team, { orchestrator })
+    const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined })
+    res.on('close', () => void server.close())
+    await server.connect(transport)
+    await transport.handleRequest(req, res, req.body)
+  })
+  ```
+
+  `createMCPServer()` also connects to a custom stream, or to one half of an
+  `InMemoryTransport` pair in tests.
 
 Everything about the served agents still applies unchanged: tool grants, the
 `onToolCall` gate, sandboxing, budgets, egress policy, and tracing. MCP is only

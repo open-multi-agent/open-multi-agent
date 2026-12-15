@@ -1,15 +1,16 @@
-import { request } from 'node:http'
+import { fileURLToPath } from 'node:url'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { z } from 'zod'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
-import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
+import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
 import { Agent } from '../src/agent/agent.js'
 import { OpenMultiAgent } from '../src/orchestrator/orchestrator.js'
 import { ToolExecutor } from '../src/tool/executor.js'
 import { ToolRegistry, defineTool } from '../src/tool/framework.js'
-import { createMCPServer, serveMCP } from '../src/mcp.js'
-import type { MCPServeTarget, MCPServerHandle, CreateMCPServerOptions } from '../src/mcp.js'
+import { createMCPServer } from '../src/mcp.js'
+import type { MCPServeTarget, CreateMCPServerOptions } from '../src/mcp.js'
+import { tsxCli } from './helpers/tsx-cli.js'
 import type {
   AgentConfig,
   AgentRunResult,
@@ -24,7 +25,10 @@ import type {
 // echoing the last user text so tests can see what reached the model.
 // ---------------------------------------------------------------------------
 
-type Scripted = (messages: LLMMessage[], options: LLMChatOptions) => LLMResponse | Error
+type Scripted = (
+  messages: LLMMessage[],
+  options: LLMChatOptions,
+) => LLMResponse | Error | Promise<LLMResponse | Error>
 
 let script: Scripted[] = []
 
@@ -51,7 +55,7 @@ vi.mock('../src/llm/adapter.js', () => ({
     name: 'mock',
     async chat(messages: LLMMessage[], options: LLMChatOptions): Promise<LLMResponse> {
       const next = script.shift()
-      const response = next ? next(messages, options) : textResponse(`echo: ${lastUserText(messages)}`, options)
+      const response = next ? await next(messages, options) : textResponse(`echo: ${lastUserText(messages)}`, options)
       if (response instanceof Error) throw response
       return response
     },
@@ -75,7 +79,6 @@ function makeAgent(name: string, extra: Partial<AgentConfig> = {}): Agent {
 }
 
 const clients: Client[] = []
-const handles: MCPServerHandle[] = []
 
 async function connect(
   targets: MCPServeTarget | readonly MCPServeTarget[],
@@ -95,6 +98,22 @@ function textOf(result: Awaited<ReturnType<Client['callTool']>>): string {
   return content.map((block) => block.text ?? '').join('\n')
 }
 
+/**
+ * Text of a call the SDK refuses before any run starts. Older SDK releases
+ * (1.18 among them) answer with a JSON-RPC error (-32602); current ones return
+ * an isError result. Both are accepted so the suite runs across the peer range.
+ */
+async function refusedCallText(client: Client, params: Parameters<Client['callTool']>[0]): Promise<string> {
+  try {
+    const result = await client.callTool(params)
+    expect(result.isError).toBe(true)
+    return textOf(result)
+  } catch (error) {
+    expect(error).toMatchObject({ code: -32602 })
+    return (error as Error).message
+  }
+}
+
 function agentResult(output: string, success = true): AgentRunResult {
   return {
     success,
@@ -105,8 +124,8 @@ function agentResult(output: string, success = true): AgentRunResult {
   }
 }
 
-/** Minimal orchestrator stand-in for asserting how team results are mapped. */
-function fakeOrchestrator(result: Partial<TeamRunResult>): OpenMultiAgent {
+/** Minimal orchestrator stand-in for asserting how run results are mapped. */
+function fakeOrchestrator(result: Partial<TeamRunResult>, agentRun?: Partial<AgentRunResult>): OpenMultiAgent {
   return {
     runTeam: vi.fn(async () => ({
       success: true,
@@ -114,6 +133,7 @@ function fakeOrchestrator(result: Partial<TeamRunResult>): OpenMultiAgent {
       totalTokenUsage: { input_tokens: 0, output_tokens: 0 },
       ...result,
     })),
+    runAgent: vi.fn(async () => ({ ...agentResult(''), ...agentRun })),
   } as unknown as OpenMultiAgent
 }
 
@@ -123,7 +143,7 @@ beforeEach(() => {
 
 afterEach(async () => {
   await Promise.all(clients.splice(0).map((client) => client.close()))
-  await Promise.all(handles.splice(0).map((handle) => handle.close()))
+  vi.restoreAllMocks()
 })
 
 // ---------------------------------------------------------------------------
@@ -201,6 +221,15 @@ describe('createMCPServer configuration errors', () => {
     await expect(createMCPServer(agentConfig('cfg'))).rejects.toThrow(/Agent config "cfg" needs an orchestrator/)
   })
 
+  it('refuses a team with shared memory', async () => {
+    const oma = new OpenMultiAgent({ defaultModel: 'mock-model' })
+    const team = oma.createTeam('mem', { name: 'mem', agents: [agentConfig('a')], sharedMemory: true })
+
+    await expect(createMCPServer(team, { orchestrator: oma })).rejects.toThrow(
+      /Team "mem" uses shared memory/,
+    )
+  })
+
   it('rejects duplicate tool names and an empty target list', async () => {
     await expect(createMCPServer([makeAgent('same'), makeAgent('same')])).rejects.toThrow(
       /Duplicate MCP tool name "same"/,
@@ -229,8 +258,27 @@ describe('createMCPServer tool calls', () => {
     expect(result._meta).toEqual({
       'open-multi-agent/tokenUsage': { input_tokens: 10, output_tokens: 20 },
     })
-    // agent.run() never writes the agent's persistent history.
     expect(agent.getHistory()).toEqual([])
+  })
+
+  it('builds a fresh agent per call so no state carries over between callers', async () => {
+    const agent = makeAgent('stateless')
+    const seen: number[] = []
+    const record: Scripted = (messages, options) => {
+      seen.push(messages.length)
+      return textResponse(`echo: ${lastUserText(messages)}`, options)
+    }
+    script = [record, record]
+    const client = await connect(agent)
+
+    await client.callTool({ name: 'stateless', arguments: { prompt: 'first caller' } })
+    const second = await client.callTool({ name: 'stateless', arguments: { prompt: 'second caller' } })
+
+    expect(textOf(second)).toBe('echo: second caller')
+    expect(seen).toEqual([1, 1])
+    // The served instance never runs: its messages and token totals stay empty.
+    expect(agent.getState().messages).toEqual([])
+    expect(agent.getState().tokenUsage).toEqual({ input_tokens: 0, output_tokens: 0 })
   })
 
   it('runs an AgentConfig through orchestrator.runAgent()', async () => {
@@ -293,10 +341,11 @@ describe('createMCPServer tool calls', () => {
     expect(textOf(result)).toBe('## a\n\nalpha\n\n## b\n\nbeta')
   })
 
-  it('marks a failed team run as a tool error', async () => {
+  it('marks a failed team run as a tool error with the status and reason', async () => {
     const oma = fakeOrchestrator({
       success: false,
-      agentResults: new Map(),
+      agentResults: new Map([['a', agentResult('half done', false)]]),
+      status: { code: 'error' },
       errorInfo: { kind: 'provider', message: 'rate limited' },
     })
     const team = new OpenMultiAgent().createTeam('t', { name: 't', agents: [agentConfig('a')] })
@@ -305,7 +354,57 @@ describe('createMCPServer tool calls', () => {
     const result = await client.callTool({ name: 't', arguments: { goal: 'g' } })
 
     expect(result.isError).toBe(true)
-    expect(textOf(result)).toBe('rate limited')
+    expect(textOf(result)).toBe(
+      'Team "t" failed (status: error).\nReason: rate limited\n\nPartial output:\n\nhalf done',
+    )
+  })
+
+  it('says a team run is paused for approval', async () => {
+    const oma = fakeOrchestrator({
+      success: false,
+      agentResults: new Map(),
+      status: { code: 'suspended', message: 'Waiting for plan approval' },
+      pendingApprovals: [{} as never, {} as never],
+    })
+    const team = new OpenMultiAgent().createTeam('t', { name: 't', agents: [agentConfig('a')] })
+    const client = await connect(team, { orchestrator: oma })
+
+    const result = await client.callTool({ name: 't', arguments: { goal: 'g' } })
+
+    expect(result.isError).toBe(true)
+    expect(textOf(result)).toBe(
+      'Team "t" is paused and waiting for approval (status: suspended).\n' +
+        'Reason: Waiting for plan approval\n' +
+        '2 approval requests are pending. Record the decisions, then resume the run with OpenMultiAgent.restore().',
+    )
+  })
+
+  it('says an agent run was cancelled and respects a non-ok status', async () => {
+    const oma = fakeOrchestrator({}, { success: false, output: 'partial', status: { code: 'cancelled' } })
+    const client = await connect(agentConfig('cfg'), { orchestrator: oma })
+
+    const cancelled = await client.callTool({ name: 'cfg', arguments: { prompt: 'x' } })
+
+    expect(cancelled.isError).toBe(true)
+    expect(textOf(cancelled)).toBe('Agent "cfg" was cancelled (status: cancelled).\n\nPartial output:\n\npartial')
+
+    const timedOut = fakeOrchestrator({}, { success: true, output: 'late', status: { code: 'timeout', message: 'LLM call timed out' } })
+    const second = await connect(agentConfig('cfg'), { orchestrator: timedOut })
+    const result = await second.callTool({ name: 'cfg', arguments: { prompt: 'x' } })
+
+    expect(result.isError).toBe(true)
+    expect(textOf(result)).toMatch(/^Agent "cfg" timed out \(status: timeout\)\.\nReason: LLM call timed out/)
+  })
+
+  it('says why a consequential tool call stopped the run', async () => {
+    const oma = fakeOrchestrator({}, { success: false, confirmationRequired: true, status: { code: 'rejected' } })
+    const client = await connect(agentConfig('cfg'), { orchestrator: oma })
+
+    const result = await client.callTool({ name: 'cfg', arguments: { prompt: 'x' } })
+
+    expect(textOf(result)).toBe(
+      'Agent "cfg" stopped because a consequential tool call needs approval and no approval gate is set (status: rejected).',
+    )
   })
 
   it('turns a failing agent run into an isError result instead of a protocol error', async () => {
@@ -319,20 +418,13 @@ describe('createMCPServer tool calls', () => {
   })
 
   it('turns a thrown run into an isError result naming the tool', async () => {
-    const throwing = {
-      name: 'thrower',
-      config: agentConfig('thrower'),
-      prompt: async () => agentResult(''),
-      run: async () => {
-        throw new Error('backend unavailable')
-      },
-    } as unknown as Agent
-    const client = await connect(throwing)
+    vi.spyOn(Agent.prototype, 'run').mockRejectedValueOnce(new Error('backend unavailable'))
+    const client = await connect(makeAgent('thrower'))
 
     const result = await client.callTool({ name: 'thrower', arguments: { prompt: 'go' } })
 
     expect(result.isError).toBe(true)
-    expect(textOf(result)).toBe('agent "thrower" failed: backend unavailable')
+    expect(textOf(result)).toBe('Agent "thrower" failed (status: error).\nReason: backend unavailable')
   })
 
   it('returns structured output as structuredContent', async () => {
@@ -348,26 +440,23 @@ describe('createMCPServer tool calls', () => {
   })
 
   it('rejects arguments that do not match the input schema', async () => {
-    const run = vi.fn()
-    const agent = { name: 'strict', config: agentConfig('strict'), prompt: vi.fn(), run } as unknown as Agent
-    const client = await connect(agent)
+    const run = vi.spyOn(Agent.prototype, 'run')
+    const client = await connect(makeAgent('strict'))
 
-    const missing = await client.callTool({ name: 'strict', arguments: {} })
-    const empty = await client.callTool({ name: 'strict', arguments: { prompt: '' } })
+    const missing = await refusedCallText(client, { name: 'strict', arguments: {} })
+    const empty = await refusedCallText(client, { name: 'strict', arguments: { prompt: '' } })
 
-    expect(missing.isError).toBe(true)
-    expect(textOf(missing)).toMatch(/Invalid arguments/)
-    expect(empty.isError).toBe(true)
+    expect(missing).toMatch(/Invalid arguments/)
+    expect(empty).toMatch(/Invalid arguments/)
     expect(run).not.toHaveBeenCalled()
   })
 
   it('reports an unknown tool as an error', async () => {
     const client = await connect(makeAgent('known'))
 
-    const result = await client.callTool({ name: 'unknown', arguments: { prompt: 'x' } })
+    const text = await refusedCallText(client, { name: 'unknown', arguments: { prompt: 'x' } })
 
-    expect(result.isError).toBe(true)
-    expect(textOf(result)).toMatch(/Tool unknown not found/)
+    expect(text).toMatch(/Tool unknown not found/)
   })
 })
 
@@ -424,16 +513,11 @@ describe('createMCPServer progress and cancellation', () => {
     const gate = new Promise<void>((resolve) => {
       release = resolve
     })
-    const slow = {
-      name: 'slow',
-      config: agentConfig('slow'),
-      prompt: vi.fn(),
-      run: async () => {
-        await gate
-        return agentResult('finally')
-      },
-    } as unknown as Agent
-    const client = await connect(slow, { progressIntervalMs: 5 })
+    script = [async (_messages, options) => {
+      await gate
+      return textResponse('finally', options)
+    }]
+    const client = await connect(makeAgent('slow'), { progressIntervalMs: 5 })
     const messages: string[] = []
 
     const pending = client.callTool({ name: 'slow', arguments: { prompt: 'wait' } }, undefined, {
@@ -465,19 +549,14 @@ describe('createMCPServer progress and cancellation', () => {
     const started = new Promise<void>((resolve) => {
       markStarted = resolve
     })
-    const blocking = {
-      name: 'blocking',
-      config: agentConfig('blocking'),
-      prompt: vi.fn(),
-      run: (_input: string, options: { abortSignal: AbortSignal }) => {
-        runSignal = options.abortSignal
-        markStarted()
-        return new Promise((_, reject) => {
-          options.abortSignal.addEventListener('abort', () => reject(new Error('aborted')))
-        })
-      },
-    } as unknown as Agent
-    const client = await connect(blocking)
+    script = [(_messages, options) => {
+      runSignal = options.abortSignal
+      markStarted()
+      return new Promise((_, reject) => {
+        options.abortSignal?.addEventListener('abort', () => reject(new Error('aborted')))
+      })
+    }]
+    const client = await connect(makeAgent('blocking'))
     const controller = new AbortController()
 
     const pending = client.callTool({ name: 'blocking', arguments: { prompt: 'x' } }, undefined, {
@@ -492,68 +571,23 @@ describe('createMCPServer progress and cancellation', () => {
 })
 
 // ---------------------------------------------------------------------------
-// serveMCP over Streamable HTTP
+// serveMCP over stdio
 // ---------------------------------------------------------------------------
 
-describe('serveMCP over Streamable HTTP', () => {
-  async function serveHttp(targets: MCPServeTarget | readonly MCPServeTarget[]): Promise<MCPServerHandle> {
-    const handle = await serveMCP(targets, { transport: { type: 'http', port: 0 } })
-    handles.push(handle)
-    return handle
-  }
-
-  it('serves tools to a Streamable HTTP client', async () => {
-    const handle = await serveHttp([makeAgent('alpha'), makeAgent('beta')])
-    expect(handle.transport).toBe('http')
-    expect(handle.tools).toEqual(['alpha', 'beta'])
-    expect(handle.url).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/mcp$/)
-
-    const client = new Client({ name: 'http-client', version: '1.0.0' })
-    await client.connect(new StreamableHTTPClientTransport(new URL(handle.url!)))
+describe('serveMCP over stdio', () => {
+  it('serves the tools to a client that spawns the process', async () => {
+    const fixture = fileURLToPath(new URL('./fixtures/mcp-serve-stdio.ts', import.meta.url))
+    const client = new Client({ name: 'stdio-client', version: '1.0.0' })
+    await client.connect(new StdioClientTransport({
+      command: process.execPath,
+      args: [tsxCli, fixture],
+      stderr: 'pipe',
+    }))
     clients.push(client)
 
     const { tools } = await client.listTools()
-    const [first, second] = await Promise.all([
-      client.callTool({ name: 'alpha', arguments: { prompt: 'one' } }),
-      client.callTool({ name: 'beta', arguments: { prompt: 'two' } }),
-    ])
 
-    expect(tools.map((tool) => tool.name)).toEqual(['alpha', 'beta'])
-    expect(textOf(first)).toBe('echo: one')
-    expect(textOf(second)).toBe('echo: two')
-  })
-
-  it('rejects a foreign Host header, other methods, and other paths', async () => {
-    const handle = await serveHttp(makeAgent('guarded'))
-    const url = new URL(handle.url!)
-    const init = { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' }
-
-    // fetch() cannot override Host, so send the rebinding probe with node:http.
-    const foreignHost = await new Promise<{ status: number }>((resolve, reject) => {
-      const req = request(
-        { host: url.hostname, port: url.port, path: url.pathname, method: 'POST', headers: { host: 'evil.example:80', 'content-type': 'application/json' } },
-        (res) => {
-          res.resume()
-          resolve({ status: res.statusCode ?? 0 })
-        },
-      )
-      req.on('error', reject)
-      req.end('{}')
-    })
-    const get = await fetch(url, { method: 'GET' })
-    const otherPath = await fetch(new URL('/other', url), init)
-
-    expect(foreignHost.status).toBe(403)
-    expect(get.status).toBe(405)
-    expect(get.headers.get('allow')).toBe('POST')
-    expect(otherPath.status).toBe(404)
-  })
-
-  it('stops listening after close()', async () => {
-    const handle = await serveHttp(makeAgent('closable'))
-    await handle.close()
-    await handle.close()
-
-    await expect(fetch(handle.url!, { method: 'POST' })).rejects.toThrow()
-  })
+    expect(client.getServerVersion()?.name).toBe('stdio-fixture')
+    expect(tools.map((tool) => tool.name)).toEqual(['helper', 'crew'])
+  }, 20_000)
 })
