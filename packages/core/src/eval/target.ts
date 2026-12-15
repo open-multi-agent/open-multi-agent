@@ -8,6 +8,7 @@ import type {
   TeamRunResult,
   TraceAttributeValue,
 } from '../types.js'
+import { teamFinalOutput } from './team-output.js'
 
 /** Per-sample context passed to an EvalTarget. */
 export interface EvalTargetContext {
@@ -72,15 +73,6 @@ function runMetadata(
   }
 }
 
-function teamOutput(result: TeamRunResult): string {
-  const synthesis = result.agentResults.get('coordinator')?.output
-  if (synthesis !== undefined) return synthesis
-  return [...result.agentResults.values()]
-    .map((agentResult) => agentResult.output)
-    .filter((output) => output.length > 0)
-    .join('\n\n---\n\n')
-}
-
 /** Wrap one OMA agent as an EvalTarget. */
 export function targetFromAgent(
   agent: AgentConfig,
@@ -111,7 +103,7 @@ export function targetFromTeam(
         ? { executionRouting: options.executionRouting }
         : {}),
     })
-    return { output: teamOutput(result), result }
+    return { output: teamFinalOutput(result), result }
   }
 }
 
@@ -127,6 +119,6 @@ export function targetFromPlan(
       abortSignal: context.signal,
       metadata: runMetadata(context, options, teamFingerprint(team)),
     })
-    return { output: teamOutput(result), result }
+    return { output: teamFinalOutput(result), result }
   }
 }
