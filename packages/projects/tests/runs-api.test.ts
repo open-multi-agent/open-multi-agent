@@ -148,6 +148,13 @@ describe('run routes', () => {
     expect(bad.status).toBe(400)
     expect((await json(bad)).error.code).toBe('invalid_input')
     expect((await patch({ materials: ['relative/path'] })).status).toBe(400)
+    for (const path of ['/data/a\r\nb.md', '/data/a\nb.md', '/data/a\rb.md', '/data/a\0b.md']) {
+      const refused = await patch({ materials: [path] })
+      expect(refused.status).toBe(400)
+      expect((await json(refused)).error.message).toMatch(/without line breaks/)
+      expect((await patch({ workspace: { kind: 'git', repo: path } })).status).toBe(400)
+    }
+    expect(await json(await fetch(`${service.url}${base}/run/settings`))).toEqual({ maxParallel: 1, workspace: { kind: 'folder' }, materials: ['/data/notes.md'] })
   })
 
   it('adds, lists, and deletes project memory', async () => {

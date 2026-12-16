@@ -31,8 +31,15 @@
  *   DSH's workspace registry, `end` falls back to cancelling the root turn
  *   and interrupting the subagents.
  */
+import { createHash, timingSafeEqual } from 'node:crypto'
 import { rmSync } from 'node:fs'
 import { createServer } from 'node:net'
+
+/** A connection that sends more than this without a line break is closed; real requests are a few hundred bytes. */
+const MAX_LINE_LENGTH = 1024 * 1024
+
+/** @param {string} value */
+const digest = (value) => createHash('sha256').update(value).digest()
 
 /**
  * @param {any} ctx DSH's plugin context.
@@ -44,6 +51,10 @@ export function applyControl(ctx, config) {
   if (typeof address !== 'string' || typeof token !== 'string' || token.length < 32) {
     throw new Error('oma-projects: control.address and a control.token of at least 32 characters are required')
   }
+  // Digests have a fixed length, so the comparison takes the same time whatever the caller sent.
+  const tokenDigest = digest(token)
+  /** @param {unknown} candidate */
+  const isToken = (candidate) => typeof candidate === 'string' && timingSafeEqual(digest(candidate), tokenDigest)
   const unlink = () => {
     if (process.platform === 'win32') return
     try {
@@ -62,7 +73,7 @@ export function applyControl(ctx, config) {
       return { ok: false, error: 'not JSON' }
     }
     const id = request?.id
-    if (!request || request.token !== token) return { id, ok: false, error: 'unauthorized' }
+    if (!request || !isToken(request.token)) return { id, ok: false, error: 'unauthorized' }
     try {
       switch (request.op) {
         case 'ping':
@@ -94,6 +105,10 @@ export function applyControl(ctx, config) {
         void handle(line).then((reply) => {
           if (!socket.destroyed) socket.write(`${JSON.stringify(reply)}\n`)
         })
+      }
+      if (buffer.length > MAX_LINE_LENGTH) {
+        buffer = ''
+        socket.destroy()
       }
     })
   })

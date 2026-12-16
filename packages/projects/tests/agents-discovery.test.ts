@@ -155,6 +155,22 @@ describe('agentInvocation', () => {
     })
   })
 
+  it('refuses a line break or NUL in a Windows .cmd shim argument, which cmd.exe would treat as the end of the command', () => {
+    for (const arg of ['C:\\data\r\nwhoami', 'C:\\data\nwhoami', 'C:\\data\rwhoami', 'C:\\data\0']) {
+      let error: NodeJS.ErrnoException | undefined
+      try {
+        agentInvocation({ path: 'C:\\npm\\claude.cmd' }, ['--add-dir', arg], {}, 'win32')
+      } catch (e) {
+        error = e as NodeJS.ErrnoException
+      }
+      expect(error?.code).toBe('ERR_INVALID_ARG_VALUE')
+      expect(error?.message).toMatch(/cannot contain a line break or NUL/)
+    }
+    expect(() => agentInvocation({ path: 'C:\\npm\\claude\r\n.cmd' }, [], {}, 'win32')).toThrow(/line break or NUL/)
+    // Without cmd.exe in between, the argument reaches the program as one argument.
+    expect(agentInvocation({ path: 'C:\\tools\\claude.exe' }, ['a\nb'], {}, 'win32')).toEqual({ command: 'C:\\tools\\claude.exe', args: ['a\nb'] })
+  })
+
   it('passes executables straight through elsewhere', () => {
     expect(agentInvocation({ path: 'C:\\tools\\codex.exe' }, ['exec'], {}, 'win32')).toEqual({ command: 'C:\\tools\\codex.exe', args: ['exec'] })
     expect(agentInvocation({ path: '/opt/homebrew/bin/codex.cmd' }, ['exec'], {}, 'darwin')).toEqual({ command: '/opt/homebrew/bin/codex.cmd', args: ['exec'] })

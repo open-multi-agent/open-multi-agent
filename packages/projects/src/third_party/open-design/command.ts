@@ -1,6 +1,6 @@
 // Ported from nexu-io/open-design packages/platform/src/command.ts at de4359c6ee6b4f36f9585b7d6c146e26ccb7f2bf.
 // Copyright 2026 Open Design contributors. Licensed under the Apache License, Version 2.0; see LICENSE in this folder.
-// Modified by the OMA Projects authors: kept createCommandInvocation only, with an injectable platform for tests; an empty argument is quoted so it is not dropped.
+// Modified by the OMA Projects authors: kept createCommandInvocation only, with an injectable platform for tests; an empty argument is quoted so it is not dropped; an argument with a line break or NUL is refused.
 /**
  * @module command
  *
@@ -43,7 +43,14 @@ export type CommandInvocationRequest = {
 // into one literal arg with the `%` preserved. The two layers cancel, so the
 // child receives the original arg byte-for-byte while cmd never has a chance
 // to expand anything inside it.
+//
+// A line break has no such escape: cmd.exe ends the command at a CR or LF even
+// inside `"..."`, so whatever follows would run as a command of its own. Such
+// an argument, and one with a NUL, is refused rather than quoted.
 export function quoteWindowsCommandArg(value: string): string {
+  if (/[\r\n\0]/.test(value)) {
+    throw Object.assign(new Error('An argument for a Windows .cmd or .bat file cannot contain a line break or NUL character.'), { code: 'ERR_INVALID_ARG_VALUE' })
+  }
   // An empty argument (`--tools ''`) would vanish from the command line unquoted.
   if (value === '') return '""'
   if (!/[\s"&<>|^%]/.test(value)) return value
@@ -82,6 +89,7 @@ function buildCmdShimInvocation(command: string, args: readonly string[], env: N
  *
  * @param request - The command, optional args, env, and platform to base the invocation on.
  * @returns The `{ command, args }` (plus `windowsVerbatimArguments` when a shim is used) to spawn.
+ * @throws An error with code `ERR_INVALID_ARG_VALUE` when a `.bat` / `.cmd` target or one of its args contains a CR, LF, or NUL.
  */
 export function createCommandInvocation({
   args = [],

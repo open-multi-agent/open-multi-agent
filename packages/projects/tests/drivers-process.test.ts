@@ -2,6 +2,7 @@
 // that replay recorded output over stdio. The stand-ins start the way an
 // installed CLI does: through a shell script on POSIX and an npm-style `.cmd`
 // shim on Windows, from a folder whose path has a space in it.
+import { existsSync } from 'node:fs'
 import { chmod, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -350,8 +351,19 @@ describe('Claude Code driver over stream-json', () => {
     const run = await claude({ model: 'bad\u0000model' })
     const result = await run.done
     expect(result).toMatchObject({ ok: false, reason: 'failed' })
-    expect(result.error).toMatch(/null bytes|ERR_INVALID_ARG_VALUE/)
+    // Node's own spawn check words it "null bytes"; a Windows .cmd shim is refused before that.
+    expect(result.error).toMatch(/null bytes|line break or NUL/)
     await expect(run.interject('x')).rejects.toBeInstanceOf(WorklineInterjectError)
+  })
+
+  it.runIf(IS_WINDOWS)('refuses a line break in a .cmd shim argument, so cmd.exe never runs what follows it', async () => {
+    const marker = join(dir, 'injected.txt')
+    const run = await claude({ model: `m\r\necho injected> "${marker}"` })
+    const result = await run.done
+    expect(result).toMatchObject({ ok: false, reason: 'failed' })
+    expect(result.error).toMatch(/line break or NUL/)
+    expect(existsSync(marker)).toBe(false)
+    expect((await agentLog()).some((m) => m.argv)).toBe(false)
   })
 
   it('stops a running session', async () => {

@@ -80,8 +80,8 @@ export function mergeRunSettings(current: RunSettings, change: unknown): RunSett
   if (input.workspace !== undefined) workspace = parseWorkspace(input.workspace)
   if (input.materials !== undefined) {
     const list = input.materials
-    if (!Array.isArray(list) || list.length > MAX_MATERIALS || !list.every((p) => typeof p === 'string' && isAbsolute(p) && !p.includes('\0'))) {
-      throw new RunInputError(`"materials" must be a list of up to ${MAX_MATERIALS} absolute paths.`)
+    if (!Array.isArray(list) || list.length > MAX_MATERIALS || !list.every(isPlainAbsolutePath)) {
+      throw new RunInputError(`"materials" must be a list of up to ${MAX_MATERIALS} absolute paths without line breaks.`)
     }
     materials = [...new Set(list as string[])]
   }
@@ -97,10 +97,19 @@ export function mergeRunSettings(current: RunSettings, change: unknown): RunSett
 function parseWorkspace(value: unknown): WorkspaceSettings {
   const w = value as Record<string, unknown> | null
   if (typeof w === 'object' && w !== null && w.kind === 'folder') return { kind: 'folder' }
-  if (typeof w === 'object' && w !== null && w.kind === 'git' && typeof w.repo === 'string' && isAbsolute(w.repo) && !w.repo.includes('\0')) {
+  if (typeof w === 'object' && w !== null && w.kind === 'git' && isPlainAbsolutePath(w.repo)) {
     return { kind: 'git', repo: w.repo }
   }
   throw new RunInputError('"workspace" must be { "kind": "folder" } or { "kind": "git", "repo": <absolute path> }.')
+}
+
+/**
+ * An absolute path with no line break or NUL. Paths reach agent command lines
+ * (`--add-dir`), where Windows `cmd.exe` cannot carry a line break, and the
+ * coordinator's prompt, one path per line.
+ */
+function isPlainAbsolutePath(p: unknown): p is string {
+  return typeof p === 'string' && isAbsolute(p) && !/[\r\n\0]/.test(p)
 }
 
 export async function readRunSettings(projectDir: string): Promise<RunSettings> {
