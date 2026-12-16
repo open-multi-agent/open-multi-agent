@@ -73,7 +73,9 @@ export function resolveCommand(
  * platform. Windows `.cmd` and `.bat` shims run through `cmd.exe /d /s /c`
  * with every argument quoted so that neither spaces nor `%VAR%` in a prompt
  * or a path are reinterpreted; pass `windowsVerbatimArguments` on to `spawn`.
- * This is the one place agent commands are prepared for Windows.
+ * An argument with a line break or NUL, which `cmd.exe` cannot keep inside
+ * one argument, throws instead. This is the one place agent commands are
+ * prepared for Windows.
  */
 export function commandInvocation(
   command: string,
@@ -100,7 +102,11 @@ const tracked = new Map<number, Tracked>()
 /** A tracked process that exited is forgotten after this long even if nobody clears it. */
 const FORGET_AFTER_EXIT_MS = 60_000
 
-/** Start `command args` with piped stdio. Spawn failures arrive as the child's `error` event. */
+/**
+ * Start `command args` with piped stdio. Spawn failures arrive as the child's
+ * `error` event; arguments that cannot be passed at all (see
+ * `commandInvocation`) throw here, before anything starts.
+ */
 export function startProcess(
   command: string,
   args: readonly string[],

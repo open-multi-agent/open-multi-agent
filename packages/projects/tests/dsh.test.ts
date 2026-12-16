@@ -7,6 +7,7 @@
  */
 import { existsSync } from 'node:fs'
 import { mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises'
+import { createConnection } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -356,6 +357,25 @@ describe('the OMA Projects plugin', () => {
     await expect(pingControl(endpoint, 1_000)).rejects.toThrow(/Cannot reach the DSH runtime/)
   })
 
+  it('refuses a token that is not a string, and closes a connection whose line never ends', async () => {
+    const endpoint = newControlEndpoint()
+    const ctx = new FakeDshContext()
+    ;(await loadPlugin()).apply(ctx, { control: endpoint })
+    await reachable(endpoint)
+
+    for (const token of [123, null, [endpoint.token], { token: endpoint.token }, endpoint.token.slice(1)]) {
+      expect(await controlReply(endpoint.address, { token, id: 1, op: 'ping' })).toEqual({ id: 1, ok: false, error: 'unauthorized' })
+    }
+
+    const socket = createConnection(endpoint.address)
+    socket.on('error', () => {})
+    const closed = new Promise<void>((resolve) => socket.once('close', () => resolve()))
+    socket.write('x'.repeat(1024 * 1024 + 1))
+    await closed
+    expect(await controlReply(endpoint.address, { token: endpoint.token, id: 2, op: 'ping' })).toEqual({ id: 2, ok: true })
+    for (const cleanup of ctx.cleanups) cleanup()
+  })
+
   it('cancels the turn and interrupts subagents when DSH has no workspace registry', async () => {
     const endpoint = newControlEndpoint()
     const ctx = new FakeDshContext()
@@ -379,6 +399,24 @@ async function reachable(endpoint: { address: string; token: string }): Promise<
     if (Date.now() - start > 3_000) throw error
     await new Promise((r) => setTimeout(r, 10))
   }
+}
+
+/** Send one raw request line to the plugin's control channel and return its reply. */
+function controlReply(address: string, request: unknown): Promise<unknown> {
+  return new Promise((resolve, reject) => {
+    const socket = createConnection(address)
+    let received = ''
+    socket.setEncoding('utf8')
+    socket.on('error', reject)
+    socket.on('data', (chunk: string) => {
+      received += chunk
+      const end = received.indexOf('\n')
+      if (end < 0) return
+      socket.destroy()
+      resolve(JSON.parse(received.slice(0, end)))
+    })
+    socket.write(`${JSON.stringify(request)}\n`)
+  })
 }
 
 /** Let the runtime's notification loop deliver what was sent so far. */
