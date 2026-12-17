@@ -51,6 +51,14 @@ const SAFE_OMA_ATTRIBUTES = new Set([
   'oma.cost.price_version',
   'oma.cost.source',
   'oma.environment',
+  'oma.image.attempt',
+  'oma.image.model_attempt',
+  'oma.image.status',
+  'oma.image.error_type',
+  'oma.image.output.format',
+  'oma.image.output.width',
+  'oma.image.output.height',
+  'oma.image.output.bytes',
   'oma.llm.model',
   'oma.llm.provider',
   'oma.llm.response_model',
@@ -169,7 +177,7 @@ export function addGenAiAttributes(kind: SpanKind, attributes: Attributes): void
 }
 
 export function mapSpanKind(kind: SpanKind): OTelSpanKind {
-  return kind === 'llm' ? OTelSpanKind.CLIENT : OTelSpanKind.INTERNAL
+  return kind === 'llm' || kind === 'image_attempt' ? OTelSpanKind.CLIENT : OTelSpanKind.INTERNAL
 }
 
 /** Keep successful OMA instrumentation spans Unset, per the OTel Trace API guidance. */

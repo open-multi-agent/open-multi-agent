@@ -306,6 +306,7 @@ export type {
   ImageModelOutput,
   ImageOutput,
   ImageRequest,
+  ImageTraceOptions,
   ImageValidationResult,
   RunImageOptions,
   RunImageResult,
