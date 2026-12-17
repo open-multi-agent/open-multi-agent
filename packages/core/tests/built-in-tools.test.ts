@@ -1064,6 +1064,51 @@ describe('glob', () => {
     expect(result.data).toContain('deep.ts')
   })
 
+  it('matches a glob with a directory part against the path from the working directory', async () => {
+    await mkdir(join(tmpDir, 'src', 'lib'), { recursive: true })
+    await writeFile(join(tmpDir, 'src', 'index.ts'), '')
+    await writeFile(join(tmpDir, 'src', 'lib', 'util.ts'), '')
+    await writeFile(join(tmpDir, 'top.ts'), '')
+
+    const nested = await globTool.execute({ path: tmpDir, pattern: 'src/**/*.ts' }, defaultContext)
+    expect(nested.isError).toBe(false)
+    expect(String(nested.data).split('\n')).toEqual([
+      join('src', 'index.ts'),
+      join('src', 'lib', 'util.ts'),
+    ])
+
+    const direct = await globTool.execute({ path: tmpDir, pattern: 'src/*.ts' }, defaultContext)
+    expect(String(direct.data).split('\n')).toEqual([join('src', 'index.ts')])
+
+    // Anchored at the working directory even when listing a subdirectory, as
+    // ripgrep resolves `--glob` for the grep tool.
+    const fromSubdir = await globTool.execute(
+      { path: join(tmpDir, 'src'), pattern: 'src/lib/*.ts' },
+      defaultContext,
+    )
+    expect(String(fromSubdir.data).split('\n')).toEqual([join('src', 'lib', 'util.ts')])
+  })
+
+  it('matches either alternative of a brace glob', async () => {
+    await writeFile(join(tmpDir, 'a.ts'), '')
+    await writeFile(join(tmpDir, 'b.tsx'), '')
+    await writeFile(join(tmpDir, 'c.js'), '')
+
+    const result = await globTool.execute({ path: tmpDir, pattern: '*.{ts,tsx}' }, defaultContext)
+
+    expect(result.isError).toBe(false)
+    expect(String(result.data).split('\n')).toEqual(['a.ts', 'b.tsx'])
+  })
+
+  it('keeps a single * within one directory level', async () => {
+    await mkdir(join(tmpDir, 'src', 'lib'), { recursive: true })
+    await writeFile(join(tmpDir, 'src', 'lib', 'util.ts'), '')
+
+    const result = await globTool.execute({ path: tmpDir, pattern: 'src/*' }, defaultContext)
+
+    expect(result.data).toContain('No files matched')
+  })
+
   it.skipIf(!symlinksSupported)('does not follow symlinked directories outside the sandbox root', async () => {
     const root = join(tmpDir, 'root')
     const outside = join(tmpDir, 'outside')
