@@ -214,6 +214,20 @@ describe('BedrockAdapter', () => {
       expect(result.usage).toEqual({ input_tokens: 42, output_tokens: 17 })
     })
 
+    it('includes cacheReadInputTokens and cacheWriteInputTokens in usage.input_tokens', async () => {
+      mockSend.mockResolvedValue(makeConverseResponse({
+        usage: {
+          inputTokens: 42,
+          outputTokens: 17,
+          cacheReadInputTokens: 100,
+          cacheWriteInputTokens: 25,
+        },
+      }))
+
+      const result = await adapter.chat([textMsg('user', 'Hi')], chatOpts())
+      expect(result.usage).toEqual({ input_tokens: 167, output_tokens: 17 })
+    })
+
     it('forwards abortSignal to client.send', async () => {
       mockSend.mockResolvedValue(makeConverseResponse())
       const controller = new AbortController()
@@ -570,6 +584,27 @@ describe('BedrockAdapter', () => {
       const response = doneEvents[0].data as LLMResponse
       expect(response.stop_reason).toBe('end_turn')
       expect(response.usage).toEqual({ input_tokens: 10, output_tokens: 5 })
+    })
+
+    it('includes cacheReadInputTokens and cacheWriteInputTokens in done usage.input_tokens', async () => {
+      mockSend.mockResolvedValue(makeStreamResponse([
+        { contentBlockDelta: { contentBlockIndex: 0, delta: { text: 'Cached' } } },
+        { messageStop: { stopReason: 'end_turn' } },
+        {
+          metadata: {
+            usage: {
+              inputTokens: 10,
+              outputTokens: 5,
+              cacheReadInputTokens: 200,
+              cacheWriteInputTokens: 50,
+            },
+          },
+        },
+      ]))
+
+      const events = await collectEvents(adapter.stream([textMsg('user', 'Hi')], chatOpts()))
+      const response = events.find(e => e.type === 'done')?.data as LLMResponse
+      expect(response.usage).toEqual({ input_tokens: 260, output_tokens: 5 })
     })
 
     it.each(['guardrail_intervened', 'content_filtered'])(
