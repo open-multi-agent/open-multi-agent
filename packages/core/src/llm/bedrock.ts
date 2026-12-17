@@ -34,6 +34,7 @@ import type {
   ContentBlock as BedrockContentBlock,
   ConversationRole,
   Message as BedrockMessage,
+  TokenUsage,
   ToolResultContentBlock as BedrockToolResultContentBlock,
   ToolConfiguration,
   InferenceConfiguration,
@@ -383,6 +384,16 @@ const BEDROCK_CONTENT_FILTER_REASONS = new Set([
   'content_filtered',
 ])
 
+/**
+ * Bedrock Converse reports cached prompt tokens separately from `inputTokens`.
+ * Add them back so `input_tokens` stays the total prompt size, matching AnthropicAdapter.
+ */
+function totalBedrockInputTokens(usage: TokenUsage | undefined): number {
+  return (usage?.inputTokens ?? 0)
+    + (usage?.cacheReadInputTokens ?? 0)
+    + (usage?.cacheWriteInputTokens ?? 0)
+}
+
 function mapBedrockStopReason(reason: string | undefined): string {
   const raw = reason ?? 'end_turn'
   return BEDROCK_CONTENT_FILTER_REASONS.has(raw) ? 'content_filter' : raw
@@ -451,7 +462,7 @@ export class BedrockAdapter implements LLMAdapter {
       model: options.model,
       stop_reason: mapBedrockStopReason(response.stopReason),
       usage: {
-        input_tokens: response.usage?.inputTokens ?? 0,
+        input_tokens: totalBedrockInputTokens(response.usage),
         output_tokens: response.usage?.outputTokens ?? 0,
       },
     }
@@ -595,7 +606,7 @@ export class BedrockAdapter implements LLMAdapter {
         }
 
         if (event.metadata?.usage) {
-          inputTokens = event.metadata.usage.inputTokens ?? 0
+          inputTokens = totalBedrockInputTokens(event.metadata.usage)
           outputTokens = event.metadata.usage.outputTokens ?? 0
         }
       }
