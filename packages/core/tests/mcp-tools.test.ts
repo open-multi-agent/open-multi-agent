@@ -347,6 +347,29 @@ describe('connectMCPTools', () => {
     expect(transportCloseMock).toHaveBeenCalledTimes(1)
   })
 
+  it('replaces characters providers reject in MCP tool names', async () => {
+    listToolsMock.mockResolvedValue({
+      tools: [
+        { name: 'repo.search', description: 'Dotted name.', inputSchema: { type: 'object' } },
+        { name: 'issues/list:open', description: 'Slash and colon.', inputSchema: { type: 'object' } },
+        { name: 'get-user', description: 'Already valid.', inputSchema: { type: 'object' } },
+      ],
+    })
+
+    const { connectMCPTools } = await import('../src/tool/mcp.js')
+    const connected = await connectMCPTools({
+      command: 'npx',
+      args: ['-y', 'mock-mcp-server'],
+      namePrefix: 'git.hub',
+    })
+
+    expect(connected.tools.map(tool => tool.name)).toEqual([
+      'git_hub_repo_search',
+      'git_hub_issues_list_open',
+      'git_hub_get-user',
+    ])
+  })
+
   it('rejects duplicate normalized MCP tool names', async () => {
     listToolsMock.mockResolvedValue({
       tools: [
