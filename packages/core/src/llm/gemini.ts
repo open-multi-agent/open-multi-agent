@@ -292,16 +292,21 @@ function buildConfig(
   options: LLMChatOptions | LLMStreamOptions,
 ): GenerateContentConfig {
   return {
+    // Sampling params and thinkingConfig first so extraBody can override them
+    // (e.g. provider-native thinkingLevel). Structural fields
+    // (systemInstruction/tools/toolConfig/abortSignal) come after extraBody so
+    // users cannot accidentally clobber them via extraBody.
     maxOutputTokens: options.maxTokens ?? 4096,
     temperature: options.temperature,
     topP: options.topP,
     topK: options.topK,
+    thinkingConfig: toGeminiThinkingConfig(options.thinking),
+    ...options.extraBody,
     systemInstruction: options.systemPrompt,
     tools: options.tools ? toGeminiTools(options.tools) : undefined,
     toolConfig: options.tools
       ? { functionCallingConfig: { mode: FunctionCallingConfigMode.AUTO } }
       : undefined,
-    thinkingConfig: toGeminiThinkingConfig(options.thinking),
     abortSignal: options.abortSignal,
   }
 }

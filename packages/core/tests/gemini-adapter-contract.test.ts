@@ -940,4 +940,96 @@ describe('GeminiAdapter (contract)', () => {
       ])
     })
   })
+
+  // =========================================================================
+  // extraBody forwarding
+  // =========================================================================
+
+  describe('extraBody forwarding', () => {
+    it('forwards options.extraBody fields in chat() config', async () => {
+      mockGenerateContent.mockResolvedValue(makeGeminiResponse([{ text: 'ok' }]))
+
+      await adapter.chat(
+        [textMsg('user', 'hi')],
+        chatOpts({
+          extraBody: {
+            responseMimeType: 'application/json',
+            seed: 42,
+          },
+        }),
+      )
+
+      const config = mockGenerateContent.mock.calls[0][0].config
+      expect(config.responseMimeType).toBe('application/json')
+      expect(config.seed).toBe(42)
+    })
+
+    it('forwards options.extraBody fields in stream() config', async () => {
+      mockGenerateContentStream.mockResolvedValue(
+        asyncGen([makeGeminiResponse([{ text: 'hi' }])]),
+      )
+
+      await collectEvents(
+        adapter.stream(
+          [textMsg('user', 'hi')],
+          chatOpts({
+            extraBody: {
+              responseMimeType: 'application/json',
+              seed: 7,
+            },
+          }),
+        ),
+      )
+
+      const config = mockGenerateContentStream.mock.calls[0][0].config
+      expect(config.responseMimeType).toBe('application/json')
+      expect(config.seed).toBe(7)
+    })
+
+    it('lets extraBody override sampling params while protecting structural fields', async () => {
+      mockGenerateContent.mockResolvedValue(makeGeminiResponse([{ text: 'ok' }]))
+      const controller = new AbortController()
+
+      await adapter.chat(
+        [textMsg('user', 'hi')],
+        chatOpts({
+          temperature: 0.2,
+          maxTokens: 512,
+          systemPrompt: 'real system prompt',
+          tools: [toolDef('search', 'search docs')],
+          abortSignal: controller.signal,
+          extraBody: {
+            temperature: 0.9,
+            maxOutputTokens: 2048,
+            systemInstruction: 'hijacked',
+            tools: [],
+            abortSignal: undefined,
+          },
+        }),
+      )
+
+      const config = mockGenerateContent.mock.calls[0][0].config
+      expect(config.temperature).toBe(0.9)
+      expect(config.maxOutputTokens).toBe(2048)
+      expect(config.systemInstruction).toBe('real system prompt')
+      expect(config.tools).toHaveLength(1)
+      expect(config.abortSignal).toBe(controller.signal)
+    })
+
+    it('preserves extraBody.thinkingConfig when options.thinking is not set', async () => {
+      mockGenerateContent.mockResolvedValue(makeGeminiResponse([{ text: 'ok' }]))
+
+      await adapter.chat(
+        [textMsg('user', 'hi')],
+        chatOpts({
+          extraBody: {
+            thinkingConfig: { thinkingLevel: 'HIGH' },
+          },
+        }),
+      )
+
+      const config = mockGenerateContent.mock.calls[0][0].config
+      expect(config.thinkingConfig).toEqual({ thinkingLevel: 'HIGH' })
+    })
+  })
 })
