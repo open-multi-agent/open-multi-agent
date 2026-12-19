@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import {
   defineEvalSet,
   defineScorer,
+  evaluateGate,
   InMemoryEvalStore,
   runEvalSet,
 } from '../src/eval/index.js'
@@ -238,6 +239,24 @@ describe('runEvalSet', () => {
     expect(report.aborted).toBe(true)
     expect(report.records).toHaveLength(1)
     expect(report.records[0]?.caseId).toBe('0')
+  })
+
+  it.each([0.1, 0.7])('keeps repeated scores of %s on the inclusive gate boundary', async (score) => {
+    const set = defineEvalSet({
+      name: 'repeats', version: '1',
+      cases: [{ id: 'a', input: 'hello', tags: ['greeting'] }],
+    })
+    const scorer = defineScorer({ name: 'quality', version: '1', score: () => ({ score }) })
+    const report = await runEvalSet(set, async (input) => ({ output: input }), {
+      scorers: [scorer], repeats: 3,
+    })
+
+    const threshold = { scorer: 'quality', metric: 'avg', min: score, max: score } as const
+    expect(evaluateGate(report, {
+      schemaVersion: 1,
+      thresholds: [threshold, { ...threshold, tag: 'greeting' }],
+    }).pass).toBe(true)
+    expect(report.aggregates[0]!.avg).toBe(score)
   })
 
   it('uses nearest-rank percentiles, explicit pass denominators, and per-tag buckets', async () => {
