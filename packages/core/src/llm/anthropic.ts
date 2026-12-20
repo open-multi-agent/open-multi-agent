@@ -243,15 +243,21 @@ function toAnthropicContentBlockParams(
  * The Anthropic API requires strict user/assistant alternation. We do not
  * enforce that here — the caller is responsible for producing a valid
  * conversation history.
+ *
+ * Messages with nothing to send are left out: Claude can end its turn with no
+ * content (typically after a tool result), and the API rejects any later
+ * request that replays that empty turn.
  */
 function toAnthropicMessages(
   messages: LLMMessage[],
   outboundOptions: ReasoningOutboundOptions | undefined,
 ): MessageParam[] {
-  return messages.map((msg): MessageParam => ({
-    role: msg.role,
-    content: msg.content.flatMap(block => toAnthropicContentBlockParams(block, outboundOptions)),
-  }))
+  return messages
+    .map(msg => ({
+      role: msg.role,
+      content: msg.content.flatMap(block => toAnthropicContentBlockParams(block, outboundOptions)),
+    }))
+    .filter(msg => msg.content.length > 0)
 }
 
 /**

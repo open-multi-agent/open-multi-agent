@@ -403,6 +403,32 @@ describe('AnthropicAdapter', () => {
       })
     })
 
+    it('drops assistant turns with nothing to send, which the API rejects mid-conversation', async () => {
+      mockCreate.mockResolvedValue(makeAnthropicResponse())
+      const thinkingOnly: LLMMessage = {
+        role: 'assistant',
+        content: [{ type: 'reasoning', text: 'hmm', provenance: 'gemini' }],
+      }
+
+      await adapter.chat(
+        [
+          toolUseMsg('call_1', 'save_note', { text: 'x' }),
+          toolResultMsg('call_1', 'saved'),
+          { role: 'assistant', content: [] },
+          textMsg('user', 'What did I ask?'),
+          thinkingOnly,
+          textMsg('user', 'Hello?'),
+        ],
+        chatOpts(),
+      )
+
+      const sent = mockCreate.mock.calls[0][0].messages
+      expect(sent.map((m: { role: string }) => m.role)).toEqual(['assistant', 'user', 'user', 'user'])
+      expect(sent[1].content[0].type).toBe('tool_result')
+      expect(sent[2].content).toEqual([{ type: 'text', text: 'What did I ask?' }])
+      expect(sent[3].content).toEqual([{ type: 'text', text: 'Hello?' }])
+    })
+
     it('converts image blocks to Anthropic format', async () => {
       mockCreate.mockResolvedValue(makeAnthropicResponse())
 
