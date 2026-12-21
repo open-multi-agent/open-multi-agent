@@ -488,7 +488,10 @@ export function repairToolArgs(raw: string): Record<string, unknown> | null {
   const quote = match[2]!
   const value = match[3]!
 
-  const nextArgument = new RegExp(`${quote}\\s*(?:,|\\}\\s*\\{)\\s*"[^"]*"\\s*:`)
+  // The comma may be missing, and the next key may be single-quoted or bare.
+  const nextArgument = new RegExp(
+    `${quote}(?:\\s*(?:,|\\}\\s*(?:,\\s*)?\\{)\\s*(?:"[^"]*"|'[^']*'|[A-Za-z_$][\\w$]*)|\\s+"[^"]*")\\s*:`,
+  )
   if (nextArgument.test(value)) return null
 
   const writtenRaw = quote !== '"' && value.includes('\n')
