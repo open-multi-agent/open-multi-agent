@@ -114,15 +114,17 @@ export class FileStore implements MemoryStore {
     value: string,
     metadata?: Record<string, unknown>,
   ): Promise<void> {
-    await this.ensureLoaded()
-    const existing = this.data.get(key)
-    this.data.set(key, {
-      key,
-      value,
-      metadata: metadata !== undefined ? { ...metadata } : undefined,
-      createdAt: existing?.createdAt ?? new Date(),
+    await this.enqueue(async () => {
+      await this.ensureLoaded()
+      const existing = this.data.get(key)
+      this.data.set(key, {
+        key,
+        value,
+        metadata: metadata !== undefined ? { ...metadata } : undefined,
+        createdAt: existing?.createdAt ?? new Date(),
+      })
+      await this.flush()
     })
-    await this.persist()
   }
 
   /**
@@ -169,16 +171,18 @@ export class FileStore implements MemoryStore {
     expiresAtTurn: number,
     metadata?: Record<string, unknown>,
   ): Promise<void> {
-    await this.ensureLoaded()
-    const existing = this.data.get(key)
-    this.data.set(key, {
-      key,
-      value,
-      metadata: metadata !== undefined ? { ...metadata } : undefined,
-      createdAt: existing?.createdAt ?? new Date(),
-      expiresAtTurn,
+    await this.enqueue(async () => {
+      await this.ensureLoaded()
+      const existing = this.data.get(key)
+      this.data.set(key, {
+        key,
+        value,
+        metadata: metadata !== undefined ? { ...metadata } : undefined,
+        createdAt: existing?.createdAt ?? new Date(),
+        expiresAtTurn,
+      })
+      await this.flush()
     })
-    await this.persist()
   }
 
   /** Returns a snapshot of all entries in insertion order. */
@@ -192,17 +196,21 @@ export class FileStore implements MemoryStore {
    * Deleting a non-existent key is a no-op and touches no disk.
    */
   async delete(key: string): Promise<void> {
-    await this.ensureLoaded()
-    if (this.data.delete(key)) {
-      await this.persist()
-    }
+    await this.enqueue(async () => {
+      await this.ensureLoaded()
+      if (this.data.delete(key)) {
+        await this.flush()
+      }
+    })
   }
 
   /** Removes **all** entries and persists the now-empty store. */
   async clear(): Promise<void> {
-    await this.ensureLoaded()
-    this.data.clear()
-    await this.persist()
+    await this.enqueue(async () => {
+      await this.ensureLoaded()
+      this.data.clear()
+      await this.flush()
+    })
   }
 
   // ---------------------------------------------------------------------------
@@ -312,8 +320,15 @@ export class FileStore implements MemoryStore {
    * `Map`) lands last — no write is lost. A failed flush rejects its own
    * caller but does not poison the chain for later writes.
    */
-  private persist(): Promise<void> {
-    const run = this.writeChain.then(() => this.flush())
+  /**
+   * Runs a mutation on the write chain, so every mutation is applied in call
+   * order. set, delete and clear used to change the in-memory map before
+   * their turn on the chain, so a compareAndSet queued earlier could observe
+   * a later write and reject a swap whose expected value was still current
+   * when it was called.
+   */
+  private enqueue<T>(op: () => Promise<T>): Promise<T> {
+    const run = this.writeChain.then(op)
     this.writeChain = run.then(
       () => undefined,
       () => undefined,
