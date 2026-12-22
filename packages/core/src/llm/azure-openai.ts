@@ -59,6 +59,7 @@ import type {
 import {
   toOpenAITool,
   fromOpenAICompletion,
+  getOpenAIReasoningText,
   normalizeFinishReason,
   buildOpenAIMessageList,
   openAIMaxTokensParam,
@@ -240,6 +241,7 @@ export class AzureOpenAIAdapter implements LLMAdapter {
     // Full text accumulator for the `done` response.
     let fullText = ''
     let fullRefusal = ''
+    let fullReasoning = ''
 
     try {
       for await (const chunk of streamResponse) {
@@ -262,6 +264,14 @@ export class AzureOpenAIAdapter implements LLMAdapter {
           fullText += delta.content
           const textEvent: StreamEvent = { type: 'text', data: delta.content }
           yield textEvent
+        }
+
+        // --- reasoning delta ---
+        const reasoningDelta = getOpenAIReasoningText(delta)
+        if (reasoningDelta.length > 0) {
+          fullReasoning += reasoningDelta
+          const reasoningEvent: StreamEvent = { type: 'reasoning', data: reasoningDelta }
+          yield reasoningEvent
         }
 
         // --- refusal delta (structured-output / safety refusals; `content` stays null) ---
@@ -335,6 +345,9 @@ export class AzureOpenAIAdapter implements LLMAdapter {
 
       // Build the complete content array for the done response.
       const doneContent: ContentBlock[] = []
+      if (fullReasoning.length > 0) {
+        doneContent.push({ type: 'reasoning', text: fullReasoning, provenance: this.name })
+      }
       if (fullText.length > 0) {
         const textBlock: TextBlock = { type: 'text', text: fullText }
         doneContent.push(textBlock)

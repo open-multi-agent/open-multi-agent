@@ -705,5 +705,26 @@ describe('AzureOpenAIAdapter', () => {
         provenance: 'azure-openai',
       })
     })
+
+    it('surfaces streamed reasoning deltas as events and a ReasoningBlock in stream()', async () => {
+      createCompletionMock.mockResolvedValue(makeChunks([
+        { id: 'c1', model: 'gpt-4o', choices: [{ index: 0, delta: { reasoning_content: 'plan ' }, finish_reason: null }], usage: null },
+        { id: 'c1', model: 'gpt-4o', choices: [{ index: 0, delta: { reasoning_content: 'first' }, finish_reason: null }], usage: null },
+        { id: 'c1', model: 'gpt-4o', choices: [{ index: 0, delta: { content: 'Answer.' }, finish_reason: 'stop' }], usage: null },
+      ]))
+      const adapter = new AzureOpenAIAdapter('k', 'https://test.openai.azure.com')
+
+      const events = await collectEvents(adapter.stream([textMsg('user', 'Hi')], chatOpts({ model: 'my-deployment' })))
+
+      expect(events.filter(e => e.type === 'reasoning')).toEqual([
+        { type: 'reasoning', data: 'plan ' },
+        { type: 'reasoning', data: 'first' },
+      ])
+      const response = events.find(e => e.type === 'done')?.data as LLMResponse
+      expect(response.content).toEqual([
+        { type: 'reasoning', text: 'plan first', provenance: 'azure-openai' },
+        { type: 'text', text: 'Answer.' },
+      ])
+    })
   })
 })
