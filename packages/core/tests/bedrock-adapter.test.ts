@@ -188,6 +188,15 @@ describe('BedrockAdapter', () => {
       expect(result.stop_reason).toBe('max_tokens')
     })
 
+    it('maps model_context_window_exceeded stopReason to max_tokens', async () => {
+      mockSend.mockResolvedValue(
+        makeConverseResponse({ stopReason: 'model_context_window_exceeded' }),
+      )
+
+      const result = await adapter.chat([textMsg('user', 'Hi')], chatOpts())
+      expect(result.stop_reason).toBe('max_tokens')
+    })
+
     it.each(['guardrail_intervened', 'content_filtered'])(
       'maps %s stopReason to content_filter',
       async (stopReason) => {
@@ -605,6 +614,17 @@ describe('BedrockAdapter', () => {
       const events = await collectEvents(adapter.stream([textMsg('user', 'Hi')], chatOpts()))
       const response = events.find(e => e.type === 'done')?.data as LLMResponse
       expect(response.usage).toEqual({ input_tokens: 260, output_tokens: 5 })
+    })
+
+    it('maps model_context_window_exceeded messageStop to max_tokens on done', async () => {
+      mockSend.mockResolvedValue(makeStreamResponse([
+        { messageStop: { stopReason: 'model_context_window_exceeded' } },
+        { metadata: { usage: { inputTokens: 3, outputTokens: 0 } } },
+      ]))
+
+      const events = await collectEvents(adapter.stream([textMsg('user', 'Hi')], chatOpts()))
+      const done = events.find(e => e.type === 'done')
+      expect((done!.data as LLMResponse).stop_reason).toBe('max_tokens')
     })
 
     it.each(['guardrail_intervened', 'content_filtered'])(

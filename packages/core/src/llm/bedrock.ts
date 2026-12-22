@@ -61,7 +61,7 @@ import {
   resolveReasoningOutboundMaxChars,
   type ReasoningOutboundOptions,
 } from './reasoning-fallback.js'
-import { acceptsSamplingParams } from './anthropic-models.js'
+import { acceptsSamplingParams, claudeIdFromBedrock } from './anthropic-models.js'
 import { assertValidMessages } from './validate.js'
 import { incompleteStreamError, UnsupportedContentBlockError, UnsupportedToolResultContentError } from '../errors.js'
 import { toolResultContentParts } from '../tool/result.js'
@@ -313,22 +313,6 @@ function fromBedrockContentBlock(block: BedrockContentBlock): ContentBlock | nul
   return null
 }
 
-/**
- * Bedrock Claude ids are not Anthropic ids. `acceptsSamplingParams` only
- * recognises a string that starts with `claude-`. Pull that id out of a
- * foundation-model id (`anthropic.claude-…`), a geo inference profile
- * (`us.anthropic.claude-…`, `global.anthropic.claude-…`), or an ARN whose
- * resource is one of those, and drop the Bedrock `-vN` / `-vN:M` suffix.
- * An id that does not name a Claude model returns undefined.
- */
-function claudeIdFromBedrock(modelId: string): string | undefined {
-  const marker = 'anthropic.claude-'
-  const at = modelId.lastIndexOf(marker)
-  if (at < 0) return undefined
-  const claudeId = modelId.slice(at + 'anthropic.'.length).replace(/-v\d+(?::\d+)?$/, '')
-  return claudeId.startsWith('claude-') ? claudeId : undefined
-}
-
 /** Same rule as the Anthropic adapter, after normalising a Bedrock model id. */
 function bedrockAcceptsSampling(model: string): boolean {
   if (model.startsWith('claude-')) return acceptsSamplingParams(model)
@@ -376,8 +360,9 @@ function topKFields(
 /**
  * Bedrock Converse stop reasons that mean a guardrail or content filter
  * withheld the response. Mapped to `content_filter`, matching the
- * OpenAI-family and Gemini adapters. Other reasons pass through;
- * `end_turn`, `tool_use`, and `max_tokens` already match.
+ * OpenAI-family and Gemini adapters. `model_context_window_exceeded` maps to
+ * `max_tokens`. Other reasons pass through; `end_turn`, `tool_use`, and
+ * `max_tokens` already match.
  */
 const BEDROCK_CONTENT_FILTER_REASONS = new Set([
   'guardrail_intervened',
@@ -396,7 +381,9 @@ function totalBedrockInputTokens(usage: TokenUsage | undefined): number {
 
 function mapBedrockStopReason(reason: string | undefined): string {
   const raw = reason ?? 'end_turn'
-  return BEDROCK_CONTENT_FILTER_REASONS.has(raw) ? 'content_filter' : raw
+  if (BEDROCK_CONTENT_FILTER_REASONS.has(raw)) return 'content_filter'
+  if (raw === 'model_context_window_exceeded') return 'max_tokens'
+  return raw
 }
 
 // ---------------------------------------------------------------------------

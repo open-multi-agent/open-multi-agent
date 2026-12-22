@@ -335,7 +335,8 @@ Every invocation prints **one JSON document** to stdout, followed by a newline.
       "toolCalls": [],
       "structured": null,
       "loopDetected": false,
-      "budgetExceeded": false
+      "budgetExceeded": false,
+      "truncated": false
     }
   }
 }
