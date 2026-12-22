@@ -575,7 +575,7 @@ describe('createMCPServer progress and cancellation', () => {
     expect(notifications).toEqual([])
   })
 
-  it('aborts the run when the client cancels the request', async () => {
+  it.each(['cancels the request', 'disconnects'])('aborts the run when the client %s', async (how) => {
     let runSignal: AbortSignal | undefined
     let markStarted!: () => void
     const started = new Promise<void>((resolve) => {
@@ -594,10 +594,12 @@ describe('createMCPServer progress and cancellation', () => {
     const pending = client.callTool({ name: 'blocking', arguments: { prompt: 'x' } }, undefined, {
       signal: controller.signal,
     })
+    const rejected = expect(pending).rejects.toThrow()
     await started
-    controller.abort('user cancelled')
+    if (how === 'disconnects') await client.close()
+    else controller.abort('user cancelled')
 
-    await expect(pending).rejects.toThrow()
+    await rejected
     await vi.waitFor(() => expect(runSignal?.aborted).toBe(true))
   })
 })

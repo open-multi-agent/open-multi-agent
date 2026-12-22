@@ -25,6 +25,7 @@ import type {
   TeamRunResult,
   TokenUsage,
 } from '../types.js'
+import { mergeAbortSignals } from '../utils/abort.js'
 import { redactSensitiveText } from '../utils/redaction.js'
 
 // ---------------------------------------------------------------------------
@@ -139,6 +140,8 @@ export interface MCPServerHandle {
 type ToolHandler = (args: Record<string, string>, extra: unknown) => Promise<ToolCallResult>
 
 interface McpServerLike extends MCPServer {
+  /** The SDK's low-level server; it calls `onclose` when the connection ends. */
+  readonly server: { onclose?: () => void }
   registerTool(
     name: string,
     config: { title?: string; description?: string; inputSchema: Record<string, z.ZodTypeAny> },
@@ -558,6 +561,24 @@ function buildServer(
   )
   const progressIntervalMs = options.progressIntervalMs ?? DEFAULT_PROGRESS_INTERVAL_MS
 
+  // Current SDK releases abort in-flight requests when the connection closes;
+  // older ones in the peer range (1.18 among them) do not, so do it here.
+  const inFlight = new Set<AbortController>()
+  server.server.onclose = () => {
+    for (const controller of inFlight) controller.abort()
+  }
+  const call = async (tool: ResolvedTool, input: string, extra: CallExtra): Promise<ToolCallResult> => {
+    const closed = new AbortController()
+    const merged = mergeAbortSignals(extra.signal, closed.signal)
+    inFlight.add(closed)
+    try {
+      return await runTool(tool, input, { ...extra, signal: merged.signal }, options.orchestrator, progressIntervalMs)
+    } finally {
+      inFlight.delete(closed)
+      merged.dispose()
+    }
+  }
+
   for (const tool of tools) {
     const config = {
       ...(tool.meta.title !== undefined ? { title: tool.meta.title } : {}),
@@ -567,15 +588,13 @@ function buildServer(
       server.registerTool(
         tool.meta.name,
         { ...config, inputSchema: teamInputShape },
-        (args, extra) =>
-          runTool(tool, args.goal!, extra as CallExtra, options.orchestrator, progressIntervalMs),
+        (args, extra) => call(tool, args.goal!, extra as CallExtra),
       )
     } else {
       server.registerTool(
         tool.meta.name,
         { ...config, inputSchema: agentInputShape },
-        (args, extra) =>
-          runTool(tool, args.prompt!, extra as CallExtra, options.orchestrator, progressIntervalMs),
+        (args, extra) => call(tool, args.prompt!, extra as CallExtra),
       )
     }
   }
