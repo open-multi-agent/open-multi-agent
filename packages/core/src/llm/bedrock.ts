@@ -60,7 +60,7 @@ import {
   resolveReasoningOutboundMaxChars,
   type ReasoningOutboundOptions,
 } from './reasoning-fallback.js'
-import { acceptsSamplingParams } from './anthropic-models.js'
+import { acceptsSamplingParams, claudeIdFromBedrock } from './anthropic-models.js'
 import { assertValidMessages } from './validate.js'
 import { incompleteStreamError, UnsupportedContentBlockError, UnsupportedToolResultContentError } from '../errors.js'
 import { toolResultContentParts } from '../tool/result.js'
@@ -310,22 +310,6 @@ function fromBedrockContentBlock(block: BedrockContentBlock): ContentBlock | nul
     return reasoning
   }
   return null
-}
-
-/**
- * Bedrock Claude ids are not Anthropic ids. `acceptsSamplingParams` only
- * recognises a string that starts with `claude-`. Pull that id out of a
- * foundation-model id (`anthropic.claude-…`), a geo inference profile
- * (`us.anthropic.claude-…`, `global.anthropic.claude-…`), or an ARN whose
- * resource is one of those, and drop the Bedrock `-vN` / `-vN:M` suffix.
- * An id that does not name a Claude model returns undefined.
- */
-function claudeIdFromBedrock(modelId: string): string | undefined {
-  const marker = 'anthropic.claude-'
-  const at = modelId.lastIndexOf(marker)
-  if (at < 0) return undefined
-  const claudeId = modelId.slice(at + 'anthropic.'.length).replace(/-v\d+(?::\d+)?$/, '')
-  return claudeId.startsWith('claude-') ? claudeId : undefined
 }
 
 /** Same rule as the Anthropic adapter, after normalising a Bedrock model id. */
