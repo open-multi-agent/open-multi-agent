@@ -359,8 +359,9 @@ function topKFields(
 /**
  * Bedrock Converse stop reasons that mean a guardrail or content filter
  * withheld the response. Mapped to `content_filter`, matching the
- * OpenAI-family and Gemini adapters. Other reasons pass through;
- * `end_turn`, `tool_use`, and `max_tokens` already match.
+ * OpenAI-family and Gemini adapters. `model_context_window_exceeded` maps to
+ * `max_tokens`. Other reasons pass through; `end_turn`, `tool_use`, and
+ * `max_tokens` already match.
  */
 const BEDROCK_CONTENT_FILTER_REASONS = new Set([
   'guardrail_intervened',
@@ -369,7 +370,9 @@ const BEDROCK_CONTENT_FILTER_REASONS = new Set([
 
 function mapBedrockStopReason(reason: string | undefined): string {
   const raw = reason ?? 'end_turn'
-  return BEDROCK_CONTENT_FILTER_REASONS.has(raw) ? 'content_filter' : raw
+  if (BEDROCK_CONTENT_FILTER_REASONS.has(raw)) return 'content_filter'
+  if (raw === 'model_context_window_exceeded') return 'max_tokens'
+  return raw
 }
 
 // ---------------------------------------------------------------------------
