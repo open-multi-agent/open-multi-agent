@@ -176,7 +176,7 @@ targets and are forwarded only where the wire format accepts them.
 | `frequencyPenalty` | `frequency_penalty` | no | yes | yes | no | no | no |
 | `presencePenalty` | `presence_penalty` | no | yes | yes | no | no | no |
 | `parallelToolCalls` | `parallel_tool_calls` | no | yes | yes | no | no | no |
-| `extraBody` | merged into the request | yes | yes | yes | no | no | yes, into `additionalModelRequestFields` |
+| `extraBody` | merged into the request | yes | yes | yes | no | yes, into `config` | yes, into `additionalModelRequestFields` |
 
 "OpenAI and OpenAI-compatible built-ins" is the `openai` adapter and every
 provider that extends it: `deepseek`, `doubao`, `grok`, `nvidia`, `venice`,
@@ -246,9 +246,10 @@ ignore a custom value; earlier models accept it. The adapter does not send
 
 `extraBody` is spread between the sampling parameters and the structural fields.
 It can therefore override `temperature`, `topP`, and the rest, but not
-transport-level fields (`model`, `messages`, `tools`, `stream`, and Anthropic's
-`system`). Use it for server-specific knobs with no framework field, such as
-vLLM's `repetition_penalty`.
+transport-level fields (`model`, `messages`, `tools`, `stream`, Anthropic's
+`system`, and Gemini's `systemInstruction`, `toolConfig`, `abortSignal`). Use it
+for server-specific knobs with no framework field, such as vLLM's
+`repetition_penalty`.
 
 ## Budget ceilings and governed runs
 
