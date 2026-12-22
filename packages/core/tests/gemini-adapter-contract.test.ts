@@ -632,6 +632,95 @@ describe('GeminiAdapter (contract)', () => {
       expect(textEvents).toHaveLength(1)
       expect(textEvents[0].data).toBe('ok')
     })
+
+    it('coalesces consecutive text deltas into one TextBlock in done payload', async () => {
+      mockGenerateContentStream.mockResolvedValue(
+        asyncGen([
+          { candidates: [{ content: { parts: [{ text: 'Hello' }] } }] },
+          { candidates: [{ content: { parts: [{ text: ' ' }] } }] },
+          makeGeminiResponse([{ text: 'world' }]),
+        ]),
+      )
+
+      const events = await collectEvents(adapter.stream([textMsg('user', 'Hi')], chatOpts()))
+
+      const textEvents = events.filter(e => e.type === 'text')
+      expect(textEvents).toEqual([
+        { type: 'text', data: 'Hello' },
+        { type: 'text', data: ' ' },
+        { type: 'text', data: 'world' },
+      ])
+      const done = events.find(e => e.type === 'done')
+      expect(done).toBeDefined()
+      const response = done!.data as LLMResponse
+      expect(response.content).toEqual([{ type: 'text', text: 'Hello world' }])
+    })
+
+    it('does not merge an unsigned reasoning delta into a following signed one', async () => {
+      mockGenerateContentStream.mockResolvedValue(
+        asyncGen([
+          { candidates: [{ content: { parts: [{ text: 'Step 1. ', thought: true }] } }] },
+          { candidates: [{ content: { parts: [{ text: 'Step 2.', thought: true, thoughtSignature: 'sig-123' }] } }] },
+          makeGeminiResponse([{ text: 'Answer' }]),
+        ]),
+      )
+
+      const events = await collectEvents(adapter.stream([textMsg('user', 'Hi')], chatOpts()))
+
+      const reasoningEvents = events.filter(e => e.type === 'reasoning')
+      expect(reasoningEvents).toEqual([
+        { type: 'reasoning', data: 'Step 1. ' },
+        { type: 'reasoning', data: 'Step 2.' },
+      ])
+      const done = events.find(e => e.type === 'done')
+      expect(done).toBeDefined()
+      const response = done!.data as LLMResponse
+      expect(response.content).toEqual([
+        { type: 'reasoning', text: 'Step 1. ', provenance: 'gemini' },
+        { type: 'reasoning', text: 'Step 2.', provenance: 'gemini', signature: 'sig-123' },
+        { type: 'text', text: 'Answer' },
+      ])
+    })
+
+    it('does not merge a signed reasoning delta with a following unsigned one', async () => {
+      mockGenerateContentStream.mockResolvedValue(
+        asyncGen([
+          { candidates: [{ content: { parts: [{ text: 'A', thought: true, thoughtSignature: 'sig-a' }] } }] },
+          makeGeminiResponse([{ text: 'B', thought: true }]),
+        ]),
+      )
+
+      const events = await collectEvents(adapter.stream([textMsg('user', 'Hi')], chatOpts()))
+
+      const done = events.find(e => e.type === 'done')
+      expect((done!.data as LLMResponse).content).toEqual([
+        { type: 'reasoning', text: 'A', provenance: 'gemini', signature: 'sig-a' },
+        { type: 'reasoning', text: 'B', provenance: 'gemini' },
+      ])
+    })
+
+    it('preserves block order when reasoning, text, and tool_use blocks are interleaved', async () => {
+      mockGenerateContentStream.mockResolvedValue(
+        asyncGen([
+          { candidates: [{ content: { parts: [{ text: 'Think ', thought: true }] } }] },
+          { candidates: [{ content: { parts: [{ text: 'first.', thought: true }] } }] },
+          { candidates: [{ content: { parts: [{ text: 'Let me ' }] } }] },
+          { candidates: [{ content: { parts: [{ text: 'check.' }] } }] },
+          makeGeminiResponse([{ functionCall: { id: 'c1', name: 'search', args: { q: 'a' } } }]),
+        ]),
+      )
+
+      const events = await collectEvents(adapter.stream([textMsg('user', 'Hi')], chatOpts()))
+
+      const done = events.find(e => e.type === 'done')
+      expect(done).toBeDefined()
+      const response = done!.data as LLMResponse
+      expect(response.content).toEqual([
+        { type: 'reasoning', text: 'Think first.', provenance: 'gemini' },
+        { type: 'text', text: 'Let me check.' },
+        { type: 'tool_use', id: 'c1', name: 'search', input: { q: 'a' } },
+      ])
+    })
   })
 
   // =========================================================================

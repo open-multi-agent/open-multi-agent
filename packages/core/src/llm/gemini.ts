@@ -581,7 +581,28 @@ export class GeminiAdapter implements LLMAdapter {
         for (const part of candidate?.content?.parts ?? []) {
           const block = fromGeminiPart(part)
           if (block === null) continue
-          accumulatedContent.push(block)
+          const prev = accumulatedContent[accumulatedContent.length - 1]
+          if (block.type === 'text' && prev?.type === 'text') {
+            accumulatedContent[accumulatedContent.length - 1] = {
+              type: 'text',
+              text: prev.text + block.text,
+            }
+          } else if (
+            block.type === 'reasoning' &&
+            prev?.type === 'reasoning' &&
+            prev.provenance === block.provenance &&
+            prev.signature === undefined &&
+            block.signature === undefined
+          ) {
+            // A thoughtSignature is only valid for the part it was issued on, so
+            // signed parts are never merged.
+            accumulatedContent[accumulatedContent.length - 1] = {
+              ...prev,
+              text: prev.text + block.text,
+            }
+          } else {
+            accumulatedContent.push(block)
+          }
           switch (block.type) {
             case 'text':
               yield { type: 'text', data: block.text } satisfies StreamEvent
