@@ -393,11 +393,14 @@ function toAnthropicThinkingParam(
 /**
  * Map an Anthropic `stop_reason` to the framework vocabulary. `refusal` means
  * the model declined for safety reasons, so it maps to `content_filter`,
- * matching the OpenAI-family, Gemini, and Bedrock adapters. Other reasons
- * pass through unchanged.
+ * matching the OpenAI-family, Gemini, and Bedrock adapters.
+ * `model_context_window_exceeded` means generation stopped because the model's
+ * context window was exhausted, so it maps to `max_tokens`. Other reasons pass
+ * through unchanged.
  */
 function mapAnthropicStopReason(reason: string | null | undefined): string {
   if (reason === 'refusal') return 'content_filter'
+  if (reason === 'model_context_window_exceeded') return 'max_tokens'
   return reason ?? 'end_turn'
 }
 

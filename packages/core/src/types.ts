@@ -1417,6 +1417,12 @@ export interface AgentRunResult extends RunOutcomeFields {
   /** True when the run stopped because token budget was exceeded. */
   readonly budgetExceeded?: boolean
   /**
+   * True when the last model response stopped at its output token limit, so
+   * `output` may be incomplete. `success` is false only when that response held
+   * no text.
+   */
+  readonly truncated?: boolean
+  /**
    * The underlying thrown error when `success` is false due to an exception
    * (e.g. a provider `APIError` carrying `.status`), preserved so retry logic
    * can classify it as retryable vs terminal. `undefined` for app-level
@@ -2692,6 +2698,8 @@ export interface ToolCallCommitCheckpoint {
 /** One model-requested tool call in an in-flight assistant turn. */
 export interface PendingToolCallCheckpoint {
   readonly call: ToolUseBlock
+  /** The output token limit may have cut this call off, so it must not run. */
+  readonly truncated?: boolean
   /** Present only after the tool returned and its result was checkpointed. */
   readonly commit?: ToolCallCommitCheckpoint
   /** Present while this exact validated invocation awaits or consumes review. */
@@ -2743,6 +2751,8 @@ export interface InFlightTaskCheckpoint {
   readonly loopWarned?: boolean
   readonly loopDetected?: boolean
   readonly budgetExceeded?: boolean
+  /** Whether the last model response stopped at its output token limit. */
+  readonly truncated?: boolean
 }
 
 interface CheckpointSnapshotBase {

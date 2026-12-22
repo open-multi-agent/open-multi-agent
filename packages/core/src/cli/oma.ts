@@ -671,6 +671,7 @@ export function serializeAgentResult(r: AgentRunResult, includeMessages: boolean
     structured: r.structured,
     loopDetected: r.loopDetected,
     budgetExceeded: r.budgetExceeded,
+    truncated: r.truncated,
   }
   if (includeMessages) base['messages'] = r.messages
   return base

@@ -576,6 +576,16 @@ describe('AnthropicAdapter', () => {
       expect(result.stop_reason).toBe('content_filter')
     })
 
+    it('maps model_context_window_exceeded stop_reason to max_tokens', async () => {
+      mockCreate.mockResolvedValue(
+        makeAnthropicResponse({ stop_reason: 'model_context_window_exceeded' }),
+      )
+
+      const result = await adapter.chat([textMsg('user', 'Hi')], chatOpts())
+
+      expect(result.stop_reason).toBe('max_tokens')
+    })
+
     it('propagates SDK errors', async () => {
       mockCreate.mockRejectedValue(new Error('Rate limited'))
 
@@ -733,6 +743,17 @@ describe('AnthropicAdapter', () => {
       const done = events.find((e) => e.type === 'done')
 
       expect((done!.data as LLMResponse).stop_reason).toBe('content_filter')
+    })
+
+    it('maps model_context_window_exceeded stop_reason to max_tokens on done', async () => {
+      mockStream.mockReturnValue(
+        makeStreamMock([], makeAnthropicResponse({ stop_reason: 'model_context_window_exceeded' })),
+      )
+
+      const events = await collectEvents(adapter.stream([textMsg('user', 'Hi')], chatOpts()))
+      const done = events.find((e) => e.type === 'done')
+
+      expect((done!.data as LLMResponse).stop_reason).toBe('max_tokens')
     })
 
     it('yields error event when stream throws', async () => {

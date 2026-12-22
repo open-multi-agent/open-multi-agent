@@ -7,6 +7,7 @@
  */
 
 import { z } from 'zod'
+import { describeOutputLimit, hitOutputLimit } from '../agent/output-truncation.js'
 import type {
   LLMAdapter,
   LLMMessage,
@@ -163,9 +164,11 @@ export class LLMTaskProfiler implements TaskProfiler {
       ) as z.infer<typeof rawTaskProfileSchema>
     } catch (error) {
       throw new TaskProfileValidationError(
-        error instanceof Error
-          ? `Task profiler output is invalid: ${error.message}`
-          : 'Task profiler output is invalid.',
+        hitOutputLimit(response.stop_reason)
+          ? `Task profiler reached ${describeOutputLimit(this.maxTokens)} before finishing its output.`
+          : error instanceof Error
+            ? `Task profiler output is invalid: ${error.message}`
+            : 'Task profiler output is invalid.',
         validUsage(response.usage),
         response.model || this.model,
         this.adapter.name,
