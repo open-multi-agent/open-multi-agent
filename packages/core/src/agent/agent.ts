@@ -65,6 +65,7 @@ import { DurableApprovalError } from '../approval/durable.js'
 import { createTraceRuntime } from '../observability/runtime.js'
 import {
   InvalidMessageError,
+  OutputTruncatedError,
   StructuredOutputValidationError,
   TokenBudgetExceededError,
 } from '../errors.js'
@@ -649,9 +650,7 @@ export class Agent {
           }
         }
       } else {
-        agentResult = this.toAgentRunResult(
-          result, true, undefined, identity, statusOnly('ok'),
-        )
+        agentResult = this.toFinishedResult(result, identity)
       }
 
       // --- afterRun hook ---
@@ -844,6 +843,7 @@ export class Agent {
         tokenUsage: mergedTokenUsage,
         toolCalls: mergedToolCalls,
         structured: validated,
+        ...(retryResult.truncated ? { truncated: true } : {}),
       }
     } catch (cause) {
       // Retry also failed
@@ -860,6 +860,7 @@ export class Agent {
         tokenUsage: mergedTokenUsage,
         toolCalls: mergedToolCalls,
         structured: undefined,
+        ...(retryResult.truncated ? { truncated: true } : {}),
         error: validationError,
       }
     }
@@ -952,10 +953,9 @@ export class Agent {
             agentResult = this.toAbortedResult(result, identity, 'timeout')
           } else if (callerAbort?.aborted && result.aborted) {
             agentResult = this.toAbortedResult(result, identity, 'cancellation')
+          } else if (!this.config.outputSchema) {
+            agentResult = this.toFinishedResult(result, identity)
           } else {
-            agentResult = this.toAgentRunResult(result, true, undefined, identity, statusOnly('ok'))
-          }
-          if (agentResult.success && agentResult.status?.code === 'ok' && this.config.outputSchema) {
             agentResult = await this.validateStructuredOutput(
               messages,
               result,
@@ -1201,7 +1201,27 @@ export class Agent {
       structured,
       ...(result.loopDetected ? { loopDetected: true } : {}),
       ...(result.budgetExceeded ? { budgetExceeded: true } : {}),
+      ...(result.truncated ? { truncated: true } : {}),
       ...(result.pendingApprovals ? { pendingApprovals: result.pendingApprovals } : {}),
+    }
+  }
+
+  /**
+   * Outcome of a run nothing cut short. An empty answer usually means the model
+   * chose to say nothing, but at the output token limit it means the answer was
+   * never written.
+   */
+  private toFinishedResult(result: RunResult, identity: RunIdentity): AgentRunResult {
+    if (!result.truncated || result.output.trim() !== '') {
+      return this.toAgentRunResult(result, true, undefined, identity, statusOnly('ok'))
+    }
+    const error = new OutputTruncatedError(this.name, this.config.maxTokens)
+    const classified = classifyRunFailure(error, { provider: this.config.provider, kind: 'provider' })
+    return {
+      ...this.toAgentRunResult(
+        result, false, undefined, identity, classified.status, classified.errorInfo,
+      ),
+      error,
     }
   }
 
