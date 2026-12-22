@@ -21,7 +21,7 @@ Two properties hold across all of them and are easy to get wrong:
 
 | Layer | Limits that act here |
 |---|---|
-| One LLM call | `callTimeoutMs` |
+| One LLM call | `maxTokens`, `callTimeoutMs` |
 | One agent turn | `maxTokenBudget` on the agent, `loopDetection` |
 | One agent run | `maxTurns`, `timeoutMs`, `maxTokenBudget` on the agent |
 | One task | Run-level token and cost accounting after each attempt |
@@ -48,6 +48,26 @@ suspiciously long run as an alert.
 `ContextStrategy` of type `sliding-window` also takes a field named `maxTurns`.
 That one selects how much history to keep, not how long the agent may run. See
 [context management](context-management.md).
+
+## Output ceiling per response: `maxTokens`
+
+`AgentConfig.maxTokens` caps the output tokens of one model response. When it is
+unset the provider adapter's default applies: 4,096 for Anthropic and Gemini.
+Thinking counts toward it on models that think.
+
+When the last response of a run stops at this limit, the result carries
+`truncated: true`:
+
+- With some text, the run still succeeds. `output` holds the partial answer, so
+  check the flag before treating it as finished.
+- With no text, the run fails with `OutputTruncatedError`
+  (`errorInfo.code: 'OUTPUT_TRUNCATED'`), which is retryable. With an
+  `outputSchema`, the corrective retry runs first.
+
+A tool call that the limit may have cut off is never run, because its input can
+be partial and still parse. The model gets an error result asking it to send a
+shorter call, and any complete calls before it run as usual. A response cut off
+mid-run also calls `onWarning`, but only the last response sets the flag.
 
 ## Wall-clock ceilings: `timeoutMs` and `callTimeoutMs`
 
@@ -300,6 +320,7 @@ See [CLI reference](cli.md#configuration-files).
 | Field | Layer | Default | On breach | Configured on |
 |---|---|---|---|---|
 | `maxTurns` | Agent run | `10` (coordinator `3`) | Loop stops; `success: true`, no flag | `AgentConfig`, `CoordinatorConfig` |
+| `maxTokens` | One model response | Adapter default | `truncated: true`; `OutputTruncatedError` when no text came back | `AgentConfig`, `CoordinatorConfig` |
 | `timeoutMs` | Agent run | none | `success: false`, `status.code: 'timeout'`, `TimeoutError` | `AgentConfig`, `CoordinatorConfig` |
 | `callTimeoutMs` | One `adapter.chat()` call | none | `LLMCallTimeoutError`, retryable | `AgentConfig`, `CoordinatorConfig` |
 | `loopDetection.maxRepetitions` | Agent turn | `3` | `loop_detected` event; warn once then terminate | `AgentConfig`, `CoordinatorConfig` |
