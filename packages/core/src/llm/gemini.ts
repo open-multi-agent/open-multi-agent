@@ -95,6 +95,10 @@ function toGeminiRole(role: 'user' | 'assistant'): string {
  * depends on {@link AgentConfig.preserveReasoningAsText}: when opt-in is
  * set, the block falls back to inline `<thinking>` text via the shared
  * helper; when off, it drops silently (pre-Phase-2 default).
+ *
+ * Messages with nothing to send are left out: a model turn can come back with
+ * no parts, or with only reasoning that is not echoed, and the API rejects a
+ * request that contains empty `parts`.
  */
 function toGeminiContents(
   messages: LLMMessage[],
@@ -237,7 +241,7 @@ function toGeminiContents(
     }
 
     return { role: toGeminiRole(msg.role), parts }
-  })
+  }).filter(content => content.parts !== undefined && content.parts.length > 0)
 }
 
 /**

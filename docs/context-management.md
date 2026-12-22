@@ -33,6 +33,16 @@ their message. The summarize strategy also splits on these turn boundaries, so
 a tool call and its result-only messages are summarized or retained together;
 results delivered in a message that also carries other blocks are not fused.
 
+## Claude thinking blocks after a rewrite
+
+Claude Opus 5.5, Sonnet 5.5, Haiku 5.5, Fable 5.1, and later sign each thinking block together with the system prompt, tools, and messages before it. Replaying a block after any of those changed is a [failed prefix check](https://platform.claude.com/docs/en/build-with-claude/preserved-thinking/prefix-checks); on Opus 5.6 and Sonnet 5.6 that is always a 400 error.
+
+For those models, on the Anthropic and Bedrock providers, OMA removes the signature from every thinking block that follows the first change a `contextStrategy`, `compressToolResults`, or `beforeRun` hook made. The adapter then omits the block, or sends its text when `preserveReasoningAsText` is on. Blocks before the change, and blocks the model produces after it, are still echoed. Earlier Claude models are unaffected.
+
+- The model continues without the reasoning that was released, so rewrite rarely and in large steps. `sliding-window` and `compressToolResults` can rewrite before every call, which releases thinking just as often; `summarize` or `compact` with a high `maxTokens` keeps more of it.
+- Messages a run returns after it rewrote history also carry unsigned thinking, because that thinking matches the rewritten copy and not your own history.
+- OMA does not detect other changes between runs. Adding or removing a tool on an `Agent` between `prompt()` calls, or passing `history` to an agent with a different system prompt or tools, still fails the check.
+
 ## Auditing what a strategy replaced
 
 Every strategy above rewrites the conversation destructively: the messages it
@@ -65,7 +75,9 @@ it, and the block is stored as-is rather than as a description of how to rebuild
 it — which is what makes `enforceLineage: true` pass with every built-in
 strategy. A pass that changes nothing emits nothing, and `summarize`'s memo
 cache reuses the event that first recorded a summary rather than writing it
-twice.
+twice. When a rewrite also releases [Claude thinking blocks](#claude-thinking-blocks-after-a-rewrite),
+a second event with the same `strategy` and `detail: { reason: 'stale-thinking' }`
+records one replacement per released block.
 
 ## Compressing tool results
 
