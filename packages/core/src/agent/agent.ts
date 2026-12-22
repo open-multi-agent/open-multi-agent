@@ -68,6 +68,7 @@ import {
   StructuredOutputValidationError,
   TokenBudgetExceededError,
 } from '../errors.js'
+import { bindsThinkingToHistory } from '../llm/anthropic-models.js'
 import { assertValidMessages } from '../llm/validate.js'
 import type { ToolDefinition as FrameworkToolDefinition, ToolRegistry } from '../tool/framework.js'
 import type { ToolExecutor } from '../tool/executor.js'
@@ -82,6 +83,7 @@ import {
   validateOutput,
   type NativeOutputPlan,
 } from './structured-output.js'
+import { findRewrite, releaseThinking } from './stale-thinking.js'
 import {
   copyMessages,
   prepareAgentPromptInput,
@@ -388,10 +390,18 @@ export class Agent {
     const { message: userMessage } = prepareAgentPromptInput(input, this.config.backend)
     this.messageHistory.push(userMessage)
 
-    const result = await this.executeRun(copyMessages(this.messageHistory), runOptions)
+    const sentMessages = copyMessages(this.messageHistory)
+    const result = await this.executeRun(sentMessages, runOptions)
+
+    // `beforeRun` rewrites only what was sent, so thinking produced after such
+    // a rewrite does not match this history (see `releaseThinking`).
+    const newMessages = bindsThinkingToHistory(this.config.model)
+      && findRewrite(this.messageHistory, sentMessages) !== null
+      ? releaseThinking(result.messages)
+      : result.messages
 
     // Persist the new messages into history so the next `prompt` sees them.
-    for (const msg of copyMessages(result.messages)) {
+    for (const msg of copyMessages(newMessages)) {
       this.messageHistory.push(msg)
     }
 
@@ -1083,6 +1093,10 @@ export class Agent {
     }
 
     this.applyHookContext(messages, modified, hookCtx)
+
+    if (!bindsThinkingToHistory(this.config.model)) return
+    const rewrittenAt = findRewrite(originalHookMessages, messages)
+    if (rewrittenAt) messages.splice(0, messages.length, ...releaseThinking(messages, rewrittenAt))
   }
 
   /** Extract the prompt text from the last user message to build hook context. */

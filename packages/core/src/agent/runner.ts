@@ -56,7 +56,9 @@ import type {
 } from '../journal/events.js'
 import { canonicalJsonHash } from '../journal/hash.js'
 import type { JournalRecorder } from '../journal/journal.js'
+import { bindsThinkingToHistory } from '../llm/anthropic-models.js'
 import { LoopDetector } from './loop-detector.js'
+import { findRewrite, releaseThinking, type ReleasedBlock } from './stale-thinking.js'
 import { emitTrace, generateSpanId } from '../utils/trace.js'
 import { mergeAbortSignals } from '../utils/abort.js'
 import { estimateTokens } from '../utils/tokens.js'
@@ -1202,6 +1204,36 @@ export class AgentRunner implements AgentBackend {
     let pendingToolResultText = restored?.pendingToolResultText
     let loopWarned = restored?.loopWarned ?? false
 
+    // Whether this model rejects thinking replayed after a changed history.
+    const thinkingIsBound = bindsThinkingToHistory(this.options.model)
+    // Once this run rewrote its working copy, new thinking is bound to that
+    // copy and not to the caller's history plus `newMessages`. A checkpoint
+    // does not record whether that happened, so assume it could have.
+    let historyRewritten = restored !== undefined
+      && (this.options.contextStrategy !== undefined || Boolean(this.options.compressToolResults))
+    /** Copy of the conversation's structure, taken before a possible rewrite. */
+    const snapshotHistory = (): LLMMessage[] | undefined => thinkingIsBound
+      ? conversationMessages.map((message) => ({ ...message, content: [...message.content] }))
+      : undefined
+    /** Release the thinking a rewrite since `before` left behind. */
+    const releaseStaleThinking = (
+      before: LLMMessage[] | undefined,
+      strategy: ContextStrategyKind,
+    ): void => {
+      const rewrittenAt = before && findRewrite(before, conversationMessages)
+      if (!rewrittenAt) return
+      historyRewritten = true
+      const released: ReleasedBlock[] = []
+      conversationMessages = releaseThinking(conversationMessages, rewrittenAt, released)
+      if (journal && released.length > 0) {
+        this.recordContextRewrite(journal, journalScope, strategy, {
+          droppedBlocks: [],
+          replacements: released,
+          detail: { reason: 'stale-thinking' },
+        })
+      }
+    }
+
     // --- Run journal (absent unless the caller configured one) -------------
     const journal = options.journal
     const journalScope = journal ? this.journalScope(options) : undefined
@@ -1580,16 +1612,19 @@ export class AgentRunner implements AgentBackend {
         // no LLM calls) so the strategy operates on already-reduced messages.
         if (this.options.compressToolResults && nextTurn > 1) {
           const rewrite = journal ? newContextRewriteDraft() : undefined
+          const before = snapshotHistory()
           conversationMessages = this.compressConsumedToolResults(conversationMessages, rewrite)
           if (journal && rewrite && hasContextRewrite(rewrite)) {
             this.recordContextRewrite(journal, journalScope, 'compress-tool-results', rewrite)
           }
+          releaseStaleThinking(before, 'compress-tool-results')
         }
 
         // Optionally compact context before each LLM call.
         if (this.options.contextStrategy) {
           const strategyKind = this.options.contextStrategy.type
           const rewrite = journal ? newContextRewriteDraft() : undefined
+          const before = snapshotHistory()
           const compacted = await this.applyContextStrategy(
             conversationMessages,
             this.options.contextStrategy,
@@ -1608,6 +1643,7 @@ export class AgentRunner implements AgentBackend {
               this.summarizeCache.journalReplace = { recorder: journal, seq }
             }
           }
+          releaseStaleThinking(before, strategyKind)
         }
 
         // ------------------------------------------------------------------
@@ -1658,8 +1694,13 @@ export class AgentRunner implements AgentBackend {
         }
 
         conversationMessages.push(assistantMessage)
-        newMessages.push(assistantMessage)
-        options.onMessage?.(assistantMessage)
+        // The caller continues from its own history, where this thinking no
+        // longer matches once the working copy was rewritten.
+        const returnedMessage = thinkingIsBound && historyRewritten
+          ? releaseThinking([assistantMessage])[0]!
+          : assistantMessage
+        newMessages.push(returnedMessage)
+        options.onMessage?.(returnedMessage)
 
         // Yield text deltas so streaming callers can display them promptly.
         const turnText = extractText(response.content)
