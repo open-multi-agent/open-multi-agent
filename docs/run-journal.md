@@ -135,7 +135,7 @@ Context strategies rewrite the conversation destructively, and this is the event
 }
 ```
 
-One event per strategy application. Each replacement stores the derived block **verbatim** rather than a description of how to rebuild it, which is what makes reproducibility a byte comparison instead of a re-execution: a request block naming this event passes when the event carries a block equal to it, matched on content, not position. Per-strategy behavior is tabulated in [context management](context-management.md#auditing-what-a-strategy-replaced).
+One event per strategy application, plus a second one when the rewrite releases [Claude thinking blocks](context-management.md#claude-thinking-blocks-after-a-rewrite). Each replacement stores the derived block **verbatim** rather than a description of how to rebuild it, which is what makes reproducibility a byte comparison instead of a re-execution: a request block naming this event passes when the event carries a block equal to it, matched on content, not position. Per-strategy behavior is tabulated in [context management](context-management.md#auditing-what-a-strategy-replaced).
 
 ### Scope
 

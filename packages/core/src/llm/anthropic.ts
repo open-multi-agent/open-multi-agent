@@ -243,15 +243,21 @@ function toAnthropicContentBlockParams(
  * The Anthropic API requires strict user/assistant alternation. We do not
  * enforce that here — the caller is responsible for producing a valid
  * conversation history.
+ *
+ * Messages with nothing to send are left out: Claude can end its turn with no
+ * content (typically after a tool result), and the API rejects any later
+ * request that replays that empty turn.
  */
 function toAnthropicMessages(
   messages: LLMMessage[],
   outboundOptions: ReasoningOutboundOptions | undefined,
 ): MessageParam[] {
-  return messages.map((msg): MessageParam => ({
-    role: msg.role,
-    content: msg.content.flatMap(block => toAnthropicContentBlockParams(block, outboundOptions)),
-  }))
+  return messages
+    .map(msg => ({
+      role: msg.role,
+      content: msg.content.flatMap(block => toAnthropicContentBlockParams(block, outboundOptions)),
+    }))
+    .filter(msg => msg.content.length > 0)
 }
 
 /**
@@ -387,11 +393,14 @@ function toAnthropicThinkingParam(
 /**
  * Map an Anthropic `stop_reason` to the framework vocabulary. `refusal` means
  * the model declined for safety reasons, so it maps to `content_filter`,
- * matching the OpenAI-family, Gemini, and Bedrock adapters. Other reasons
- * pass through unchanged.
+ * matching the OpenAI-family, Gemini, and Bedrock adapters.
+ * `model_context_window_exceeded` means generation stopped because the model's
+ * context window was exhausted, so it maps to `max_tokens`. Other reasons pass
+ * through unchanged.
  */
 function mapAnthropicStopReason(reason: string | null | undefined): string {
   if (reason === 'refusal') return 'content_filter'
+  if (reason === 'model_context_window_exceeded') return 'max_tokens'
   return reason ?? 'end_turn'
 }
 

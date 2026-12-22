@@ -360,6 +360,35 @@ describe('AzureOpenAIAdapter', () => {
     expect(streamArgs).not.toHaveProperty('max_tokens')
   })
 
+  it('sends max_completion_tokens when GPT-5 / o-series deployment comes from AZURE_OPENAI_DEPLOYMENT fallback', async () => {
+    const originalDeployment = process.env['AZURE_OPENAI_DEPLOYMENT']
+    const adapter = new AzureOpenAIAdapter('k', 'https://test.openai.azure.com')
+
+    try {
+      process.env['AZURE_OPENAI_DEPLOYMENT'] = 'gpt-5'
+      createCompletionMock.mockResolvedValue(makeCompletion())
+      await adapter.chat([textMsg('user', 'Hi')], chatOpts({ model: '  ', maxTokens: 321 }))
+      const chatArgs = createCompletionMock.mock.calls[0][0]
+      expect(chatArgs.model).toBe('gpt-5')
+      expect(chatArgs.max_completion_tokens).toBe(321)
+      expect(chatArgs).not.toHaveProperty('max_tokens')
+
+      process.env['AZURE_OPENAI_DEPLOYMENT'] = 'o3-mini'
+      createCompletionMock.mockResolvedValue(makeChunks([textChunk('Hi', 'stop')]))
+      await collectEvents(adapter.stream([textMsg('user', 'Hi')], chatOpts({ model: '', maxTokens: 321 })))
+      const streamArgs = createCompletionMock.mock.calls[1][0]
+      expect(streamArgs.model).toBe('o3-mini')
+      expect(streamArgs.max_completion_tokens).toBe(321)
+      expect(streamArgs).not.toHaveProperty('max_tokens')
+    } finally {
+      if (originalDeployment !== undefined) {
+        process.env['AZURE_OPENAI_DEPLOYMENT'] = originalDeployment
+      } else {
+        delete process.env['AZURE_OPENAI_DEPLOYMENT']
+      }
+    }
+  })
+
   it('stream() sends stream options and emits done usage', async () => {
     createCompletionMock.mockResolvedValue(makeChunks([
       textChunk('Hi', 'stop'),
