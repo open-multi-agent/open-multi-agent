@@ -52,7 +52,7 @@ export const grepTool = defineTool({
       .optional()
       .describe(
         'Glob pattern to filter which files are searched ' +
-          '(e.g. "*.ts", "**/*.json"). ' +
+          '(e.g. "*.ts", "*.{ts,tsx}", "src/**/*.ts"). ' +
           'Only used when `path` is a directory.',
       ),
     maxResults: z
@@ -223,7 +223,9 @@ async function runNodeSearch(
     if (info.isFile()) {
       files = [searchPath]
     } else {
-      files = await collectFiles(searchPath, options.glob, options.signal)
+      files = await collectFiles(searchPath, options.glob, options.signal, {
+        globBase: options.root,
+      })
     }
   } catch (err) {
     const message = err instanceof Error ? err.message : 'Unknown error'

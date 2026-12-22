@@ -37,8 +37,9 @@ export const globTool = defineTool({
       .string()
       .optional()
       .describe(
-        'Filename glob (e.g. "*.ts", "**/*.json"). When omitted, every file ' +
-          'under the directory is listed (subject to maxFiles and skipped dirs).',
+        'Glob (e.g. "*.ts", "*.{ts,tsx}", "src/**/*.ts"). A glob without "/" matches ' +
+          'file names at any depth; one with "/" matches the path from the working directory. ' +
+          'When omitted, every file under the directory is listed (subject to maxFiles and skipped dirs).',
       ),
     maxFiles: z
       .number()
@@ -67,10 +68,9 @@ export const globTool = defineTool({
     try {
       const info = await stat(root)
       if (info.isFile()) {
-        const name = basename(root)
         if (
           input.pattern !== undefined &&
-          !matchesGlob(name, input.pattern)
+          !matchesGlob(relative(safeRoot.root, root) || basename(root), input.pattern)
         ) {
           return { data: 'No files matched.', isError: false }
         }
@@ -78,6 +78,7 @@ export const globTool = defineTool({
       } else {
         const collected = await collectFiles(root, input.pattern, signal, {
           maxFiles: maxFiles + 1,
+          globBase: safeRoot.root,
         })
         truncated = collected.length > maxFiles
         const capped = collected.slice(0, maxFiles)
