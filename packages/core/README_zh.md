@@ -82,7 +82,7 @@ const team = orchestrator.createTeam('research-team', {
   sharedMemory: true,
 })
 
-const result = await orchestrator.runTeam(team, 'Compare three approaches and recommend one.')
+const result = await orchestrator.runTeam(team, 'Compare three approaches and recommend one.', { mode: 'team' })
 console.log(result.agentResults.get('coordinator')?.output)
 ```
 
