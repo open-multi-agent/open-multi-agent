@@ -450,6 +450,12 @@ describe('GeminiAdapter (contract)', () => {
       expect(result.stop_reason).toBe('end_turn')
     })
 
+    it('throws instead of returning an empty end_turn when there is no candidate and no block', async () => {
+      mockGenerateContent.mockResolvedValue({ usageMetadata: { promptTokenCount: 10 } })
+
+      await expect(adapter.chat([textMsg('user', 'Hi')], chatOpts())).rejects.toThrow(/no finishReason/)
+    })
+
     it('maps to tool_use when response contains functionCall (even with STOP)', async () => {
       mockGenerateContent.mockResolvedValue(makeGeminiResponse(
         [{ functionCall: { id: 'c1', name: 'search', args: {} } }],
@@ -483,7 +489,7 @@ describe('GeminiAdapter (contract)', () => {
     })
 
     it('handles empty candidates gracefully', async () => {
-      mockGenerateContent.mockResolvedValue({ candidates: [{ content: {} }] })
+      mockGenerateContent.mockResolvedValue({ candidates: [{ content: {}, finishReason: 'STOP' }] })
 
       const result = await adapter.chat([textMsg('user', 'Hi')], chatOpts())
 
