@@ -748,6 +748,16 @@
       "level": "beginner"
     },
     {
+      "id": "fluence",
+      "path": "providers/fluence.ts",
+      "title": "Fluence Inference",
+      "description": "Run the standard three-agent team with DeepSeek V4.1 Flash on Fluence Inference.",
+      "section": "models-providers",
+      "capabilities": ["provider-adapter"],
+      "format": "script",
+      "level": "beginner"
+    },
+    {
       "id": "zhipu",
       "path": "providers/zhipu.ts",
       "title": "Zhipu GLM",
