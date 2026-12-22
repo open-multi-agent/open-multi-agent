@@ -45,6 +45,11 @@ describe('createAdapter', () => {
     expect(adapter.name).toBe('venice')
   })
 
+  it('creates a fluence adapter', async () => {
+    const adapter = await createAdapter('fluence', 'test-key')
+    expect(adapter.name).toBe('fluence')
+  })
+
   it('creates a gemini adapter', async () => {
     const adapter = await createAdapter('gemini', 'test-key')
     expect(adapter.name).toBe('gemini')
