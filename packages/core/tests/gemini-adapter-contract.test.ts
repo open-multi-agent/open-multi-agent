@@ -109,6 +109,29 @@ describe('GeminiAdapter (contract)', () => {
       })
     })
 
+    it('drops model turns with nothing to send, which the API rejects', async () => {
+      mockGenerateContent.mockResolvedValue(makeGeminiResponse([{ text: 'ok' }]))
+
+      await adapter.chat(
+        [
+          toolUseMsg('call_1', 'save_note', { text: 'x' }),
+          toolResultMsg('call_1', 'saved'),
+          { role: 'assistant', content: [] },
+          textMsg('user', 'What did I ask?'),
+          // A thought summary without a signature is not echoed back.
+          { role: 'assistant', content: [{ type: 'reasoning', text: 'hmm', provenance: 'gemini' }] },
+          textMsg('user', 'Hello?'),
+        ],
+        chatOpts(),
+      )
+
+      const contents = mockGenerateContent.mock.calls[0][0].contents
+      expect(contents.map((c: { role: string }) => c.role)).toEqual(['model', 'user', 'user', 'user'])
+      expect(contents[1].parts[0].functionResponse.name).toBe('save_note')
+      expect(contents[2].parts).toEqual([{ text: 'What did I ask?' }])
+      expect(contents[3].parts).toEqual([{ text: 'Hello?' }])
+    })
+
     it('falls back to tool_use_id as name when no matching tool_use found', async () => {
       mockGenerateContent.mockResolvedValue(makeGeminiResponse([{ text: 'ok' }]))
 
