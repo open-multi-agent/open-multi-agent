@@ -5,11 +5,16 @@
  * also stops what it started: `codex app-server` leaves `git` children behind
  * when it exits, and shells or MCP servers outlive their parent the same way.
  * A group is not enough on its own: Codex runs each shell command in a process
- * group of its own, and Windows has no process groups (`taskkill /T /F` walks
- * the tree instead). So the descendants of every running agent are also noted
- * from the process table shortly after it starts, every few seconds, and right
- * before it is stopped; whatever of them is still alive afterwards is killed,
- * even when its parent has exited and it is no longer in anyone's tree.
+ * group of its own, and Windows has no process groups. So the descendants of
+ * every running agent are also noted from the process table shortly after it
+ * starts, every few seconds, and right before it is stopped or asked to exit
+ * (see {@link noteProcessTree}); whatever of them is still alive afterwards is
+ * killed, even when its parent has exited and it is no longer in anyone's tree.
+ *
+ * On Windows the process table comes from WMI, which can stall for many
+ * seconds. Stopping an agent therefore never depends on it alone: the agent
+ * itself is terminated directly, and so are the descendants seen in the last
+ * look. `taskkill /T` is not used, because it reads WMI too and hangs with it.
  *
  * Every process started here is tracked until it has exited and its group or
  * tree has been cleared, so {@link stopAllProcesses} and
@@ -94,11 +99,17 @@ interface Tracked {
   exited: boolean
   /** Descendants seen so far, by PID, with their creation time (ms since the epoch). */
   readonly descendants: Map<number, number>
+  /** The descendants that were alive in the latest look at the process table, and when that was. */
+  lastLook?: { at: number; pids: number[] }
   forgetTimer?: NodeJS.Timeout
 }
 
 /** Processes started here that have not been cleared yet, by PID. */
 const tracked = new Map<number, Tracked>()
+/** How long stopping an agent waits for the process table before killing what is known. */
+const NOTE_BEFORE_STOP_MS = 5000
+/** Without a process table, descendants seen alive at most this long ago are killed unchecked. */
+const LAST_LOOK_VALID_MS = 15_000
 /** A tracked process that exited is forgotten after this long even if nobody clears it. */
 const FORGET_AFTER_EXIT_MS = 60_000
 
@@ -181,6 +192,18 @@ export async function waitForOutput(child: ChildProcessWithoutNullStreams, timeo
 }
 
 /**
+ * Note the current descendants of a running process. Call it before asking an
+ * agent to exit by itself (closing its stdin): once the agent is gone, a child
+ * it leaves behind can only be found if the agent was seen as its parent.
+ * Waits at most 5 s for the process table.
+ */
+export async function noteProcessTree(child: ChildProcessWithoutNullStreams): Promise<void> {
+  const entry = child.pid === undefined ? undefined : tracked.get(child.pid)
+  if (!entry || entry.exited) return
+  noteDescendants(entry, await queryProcessTable(NOTE_BEFORE_STOP_MS))
+}
+
+/**
  * After the process `pid` has exited, kill whatever it left behind: SIGKILL
  * to its process group when it led one, and every descendant noted while it
  * ran that is still alive with the same creation time. Nothing is signalled
@@ -223,9 +246,10 @@ export function signalProcessGroup(pid: number, signal: NodeJS.Signals): boolean
  * Stop a process and everything it started. Its descendants are noted first.
  * POSIX: SIGTERM to the group, then SIGKILL to the group after `graceMs`; a
  * process started with `processGroup: 'inherit'` is not a group leader, so
- * only the process itself is signalled. Windows: `taskkill /T /F`; console
- * programs there have no signal to exit cleanly on, so a graceful stop is the
- * driver's job (Codex: interrupting the turn) before calling this. Either
+ * only the process itself is signalled. Windows: the process and its noted
+ * descendants are terminated; console programs there have no signal to exit
+ * cleanly on, so a graceful stop is the driver's job (Codex: interrupting the
+ * turn) before calling this. Either
  * way, once the process is gone, {@link clearProcessGroup} kills what is left,
  * including descendants that had left the group or the tree.
  */
@@ -236,11 +260,20 @@ export async function stopProcessTree(
   const pid = child.pid
   const exited = waitForExit(child)
   if (pid === undefined) return
-  const running = child.exitCode === null && child.signalCode === null
+  const isRunning = () => child.exitCode === null && child.signalCode === null
   const entry = tracked.get(pid)
-  if (running && entry) noteDescendants(entry, await queryProcessTable())
+  let rows: ProcessRow[] = []
+  if (isRunning() && entry) {
+    rows = await queryProcessTable(NOTE_BEFORE_STOP_MS)
+    noteDescendants(entry, rows)
+  }
+  // It may have exited by itself while the table was read.
+  const running = isRunning()
   if (IS_WINDOWS) {
-    if (running) spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true })
+    if (running) {
+      child.kill('SIGKILL')
+      if (entry) killDescendants(entry, rows)
+    }
     await Promise.race([exited, delay(5000)])
   } else {
     if (running) {
@@ -279,7 +312,7 @@ export function killAllProcessesSync(): void {
   for (const [pid, entry] of tracked) {
     noteDescendants(entry, rows)
     if (IS_WINDOWS) {
-      if (!entry.exited) spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true })
+      if (!entry.exited) entry.child.kill('SIGKILL')
     } else if (entry.ownGroup) {
       if (!pidReused(pid, entry, rows)) signalProcessGroup(pid, 'SIGKILL')
     } else if (!entry.exited) {
@@ -407,10 +440,11 @@ function queryProcessTableSync(): ProcessRow[] {
   return out.status === 0 ? parsePsRows(out.stdout) : []
 }
 
-function queryProcessTable(): Promise<ProcessRow[]> {
+/** The process table, or no rows when it cannot be read within `timeoutMs`. */
+function queryProcessTable(timeoutMs = 15_000): Promise<ProcessRow[]> {
   const [command, args] = IS_WINDOWS ? ['powershell.exe', WINDOWS_PROCESS_QUERY] : ['ps', PS_ARGS]
   return new Promise((resolve) => {
-    execFile(command, args, { encoding: 'utf8', windowsHide: true, timeout: 15_000 }, (error, stdout) => {
+    execFile(command, args, { encoding: 'utf8', windowsHide: true, timeout: timeoutMs }, (error, stdout) => {
       if (error) resolve([])
       else resolve(IS_WINDOWS ? parseWindowsProcessRows(stdout) : parsePsRows(stdout))
     })
@@ -462,17 +496,33 @@ export function processTreeDescendants(
 function noteDescendants(entry: Tracked, rows: readonly ProcessRow[]): void {
   const pid = entry.child.pid
   if (pid === undefined || rows.length === 0) return
-  for (const [child, created] of processTreeDescendants(rows, pid, entry.startedAt, entry.descendants)) {
+  const alive = processTreeDescendants(rows, pid, entry.startedAt, entry.descendants)
+  entry.lastLook = { at: Date.now(), pids: [...alive.keys()] }
+  for (const [child, created] of alive) {
     if (!entry.descendants.has(child)) entry.descendants.set(child, created)
   }
 }
 
+/**
+ * Kill the noted descendants that are still alive in `rows`. When the process
+ * table could not be read (no rows), kill the ones the last look saw alive,
+ * provided that look was recent enough for their PIDs not to have been reused.
+ */
 function killDescendants(entry: Tracked, rows: readonly ProcessRow[]): void {
-  noteDescendants(entry, rows)
-  const alive = new Map(rows.map((r) => [r.pid, r.created]))
-  for (const [pid, created] of entry.descendants) {
-    const now = alive.get(pid)
-    if (now === undefined || !sameProcess(now, created) || pid === process.pid) continue
+  let pids: number[]
+  if (rows.length === 0) {
+    const recent = entry.lastLook !== undefined && Date.now() - entry.lastLook.at <= LAST_LOOK_VALID_MS
+    pids = recent ? entry.lastLook!.pids : []
+    delete entry.lastLook
+  } else {
+    noteDescendants(entry, rows)
+    const alive = new Map(rows.map((r) => [r.pid, r.created]))
+    pids = [...entry.descendants]
+      .filter(([pid, created]) => alive.has(pid) && sameProcess(alive.get(pid)!, created))
+      .map(([pid]) => pid)
+  }
+  for (const pid of pids) {
+    if (pid === process.pid) continue
     try {
       process.kill(pid, 'SIGKILL')
     } catch {

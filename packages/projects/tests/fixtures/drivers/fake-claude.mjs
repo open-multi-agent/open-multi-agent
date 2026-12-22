@@ -4,10 +4,12 @@
 // FAKE_LOG        JSON Lines file receiving { argv, env } and every user message
 // FAKE_DELAY_MS   pause between replayed lines (default 0)
 // FAKE_EXIT_CODE  exit code after stdin closes (default 0, or 1 when the fixture's result is an error)
+// FAKE_GRANDCHILD when set, start a long-running child in a process group of its own
 //
 // Every later user message is answered with one short assistant message and
 // a `result`, as the CLI answers each queued message in turn. The process
 // exits once stdin closes and every message has been answered.
+import { spawn } from 'node:child_process'
 import { appendFileSync, readFileSync } from 'node:fs'
 import { createInterface } from 'node:readline'
 
@@ -19,6 +21,10 @@ const send = (msg) => process.stdout.write(`${JSON.stringify(msg)}\n`)
 const failed = lines.some((l) => l.type === 'result' && l.is_error)
 
 log({ pid: process.pid, argv: process.argv.slice(2), env: { CLAUDECODE: process.env.CLAUDECODE ?? null, CLAUDE_CODE_ENTRYPOINT: process.env.CLAUDE_CODE_ENTRYPOINT ?? null } })
+if (process.env.FAKE_GRANDCHILD) {
+  const child = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], { stdio: 'ignore', windowsHide: true, detached: true })
+  log({ grandchild: child.pid })
+}
 
 const queue = []
 let busy = false

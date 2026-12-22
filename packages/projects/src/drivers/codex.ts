@@ -12,7 +12,7 @@
 import { createInterface } from 'node:readline'
 import type { ChildProcessWithoutNullStreams } from 'node:child_process'
 import { cleanAgentEnv } from '../env.js'
-import { clearProcessGroup, startProcess, stopProcessTree, waitForExit, waitForOutput } from '../proc.js'
+import { clearProcessGroup, noteProcessTree, startProcess, stopProcessTree, waitForExit, waitForOutput } from '../proc.js'
 import type { WorklineEvent, WorklinePlanStep, WorklineToolKind, WorklineUsage } from './events.js'
 import {
   WorklineInterjectError,
@@ -392,6 +392,8 @@ export function startCodex(options: StartWorklineOptions): WorklineRun {
 
   const cleanUp = async (): Promise<void> => {
     if (!child) return
+    // Closing stdin makes the app-server exit, and what it leaves behind can no longer be traced to it.
+    await noteProcessTree(child)
     child.stdin.end()
     const exitedInTime = await Promise.race([
       waitForExit(child).then(() => true),

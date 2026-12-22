@@ -158,6 +158,8 @@ describe('templates', () => {
     expect(run.view().worklines[0].attention).toMatchObject({ kind: 'error', code: 'time_limit' })
     expect(run.view().worklines[0].maxMinutes).toBe(15)
 
+    // The explainer has the same limit; with 60 ms a slow machine would stop it before this test finishes it.
+    Object.assign(h.manager, { msPerMinute: 60_000 })
     await run.close('sources')
     await waitFor(() => h.fake.runs.length === 2, 'explainer running')
     const workdir = h.fake.runs[1].options.cwd

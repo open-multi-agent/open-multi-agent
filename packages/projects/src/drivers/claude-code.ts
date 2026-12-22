@@ -13,7 +13,7 @@
 import { createInterface } from 'node:readline'
 import type { ChildProcessWithoutNullStreams } from 'node:child_process'
 import { cleanAgentEnv } from '../env.js'
-import { clearProcessGroup, startProcess, stopProcessTree, waitForExit, waitForOutput } from '../proc.js'
+import { clearProcessGroup, noteProcessTree, startProcess, stopProcessTree, waitForExit, waitForOutput } from '../proc.js'
 import type { WorklineEvent, WorklineFileChangeKind, WorklinePlanStep, WorklineToolKind } from './events.js'
 import {
   WorklineInterjectError,
@@ -262,7 +262,9 @@ export function startClaudeCode(options: StartWorklineOptions): WorklineRun {
   const closeInput = () => {
     if (inputClosed || !child) return
     inputClosed = true
-    child.stdin.end()
+    const { stdin } = child
+    // Closing stdin makes the CLI exit, and what it leaves behind can no longer be traced to it.
+    void noteProcessTree(child).finally(() => stdin.end())
   }
 
   /**

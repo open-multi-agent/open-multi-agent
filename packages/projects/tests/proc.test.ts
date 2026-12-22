@@ -6,8 +6,8 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { commandInvocation, resolveCommand, startProcess, stopAllProcesses, waitForExit } from '../src/index.js'
-import { parsePsRows, parseWindowsProcessRows, processTreeDescendants } from '../src/proc.js'
+import { commandInvocation, resolveCommand, startProcess, stopAllProcesses, stopProcessTree, waitForExit } from '../src/index.js'
+import { noteProcessTree, parsePsRows, parseWindowsProcessRows, processTreeDescendants } from '../src/proc.js'
 
 describe('resolveCommand', () => {
   const env = { Path: 'C:\\Windows;"C:\\Program Files\\nodejs";C:\\Users\\me\\AppData\\Roaming\\npm', PATHEXT: '.COM;.EXE;.BAT;.CMD' }
@@ -139,4 +139,34 @@ describe('stopAllProcesses', () => {
     const exits = await Promise.all(children.map((c) => waitForExit(c)))
     expect(exits.every((e) => e.code !== null || e.signal !== null)).toBe(true)
   })
+})
+
+describe('stopProcessTree', () => {
+  const isAlive = (pid: number) => {
+    try {
+      process.kill(pid, 0)
+      return true
+    } catch {
+      return false
+    }
+  }
+
+  it('stops the process and its last seen descendants when the process table cannot be read', async () => {
+    // WMI, behind the process table on Windows, can stall; the same happens here when neither `ps` nor PowerShell is found.
+    const script = `const c = require('node:child_process').spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], { stdio: 'ignore', detached: true, windowsHide: true }); console.log(c.pid); setTimeout(() => {}, 60000)`
+    const child = startProcess(process.execPath, ['-e', script], { cwd: tmpdir(), env: process.env })
+    const grandchild = await new Promise<number>((resolve) => child.stdout.once('data', (chunk: Buffer) => resolve(Number(chunk.toString()))))
+    expect(isAlive(grandchild)).toBe(true)
+    await noteProcessTree(child)
+    const searchPath = process.env.PATH
+    process.env.PATH = ''
+    try {
+      await stopProcessTree(child, { graceMs: 500 })
+    } finally {
+      process.env.PATH = searchPath
+    }
+    expect(child.exitCode !== null || child.signalCode !== null).toBe(true)
+    await new Promise((r) => setTimeout(r, 200))
+    expect(isAlive(grandchild)).toBe(false)
+  }, 30_000)
 })
