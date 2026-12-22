@@ -200,6 +200,7 @@ export {
   StructuredOutputRejectedError,
   InvalidTaskRequirementsError,
   LLMCallTimeoutError,
+  OutputTruncatedError,
   UnsupportedToolCallError,
   UnsupportedToolResultContentError,
   UnsupportedContentBlockError,

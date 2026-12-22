@@ -95,6 +95,10 @@ function toGeminiRole(role: 'user' | 'assistant'): string {
  * depends on {@link AgentConfig.preserveReasoningAsText}: when opt-in is
  * set, the block falls back to inline `<thinking>` text via the shared
  * helper; when off, it drops silently (pre-Phase-2 default).
+ *
+ * Messages with nothing to send are left out: a model turn can come back with
+ * no parts, or with only reasoning that is not echoed, and the API rejects a
+ * request that contains empty `parts`.
  */
 function toGeminiContents(
   messages: LLMMessage[],
@@ -237,7 +241,7 @@ function toGeminiContents(
     }
 
     return { role: toGeminiRole(msg.role), parts }
-  })
+  }).filter(content => content.parts !== undefined && content.parts.length > 0)
 }
 
 /**
@@ -292,16 +296,21 @@ function buildConfig(
   options: LLMChatOptions | LLMStreamOptions,
 ): GenerateContentConfig {
   return {
+    // Sampling params and thinkingConfig first so extraBody can override them
+    // (e.g. provider-native thinkingLevel). Structural fields
+    // (systemInstruction/tools/toolConfig/abortSignal) come after extraBody so
+    // users cannot accidentally clobber them via extraBody.
     maxOutputTokens: options.maxTokens ?? 4096,
     temperature: options.temperature,
     topP: options.topP,
     topK: options.topK,
+    thinkingConfig: toGeminiThinkingConfig(options.thinking),
+    ...options.extraBody,
     systemInstruction: options.systemPrompt,
     tools: options.tools ? toGeminiTools(options.tools) : undefined,
     toolConfig: options.tools
       ? { functionCallingConfig: { mode: FunctionCallingConfigMode.AUTO } }
       : undefined,
-    thinkingConfig: toGeminiThinkingConfig(options.thinking),
     abortSignal: options.abortSignal,
   }
 }
