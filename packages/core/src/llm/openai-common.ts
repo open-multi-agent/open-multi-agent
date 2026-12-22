@@ -446,25 +446,58 @@ export function createToolCallSlotResolver(): (
 }
 
 /**
- * Repair malformed single-string tool-call arguments after `JSON.parse` fails.
- * Local models frequently break single-parameter tools with unescaped quotes or
- * Python-style triple quotes (`"""`/`'''`). Returns the repaired argument object,
- * or null when the input doesn't match the single-parameter `{"name": value}` shape.
+ * Parse JSON whose only defect is raw control characters (line breaks, tabs)
+ * inside its strings. Returns null when anything else is wrong.
+ */
+function parseWithRawControlChars(args: string): Record<string, unknown> | null {
+  const escaped = args.replace(/"[^"\\]*(?:\\[\s\S][^"\\]*)*"/g, (literal) =>
+    literal.replace(/\\[\s\S]|[\u0000-\u001f]/g, (match) =>
+      match.length === 1 ? `\\u${match.charCodeAt(0).toString(16).padStart(4, '0')}` : match))
+  try {
+    const parsed: unknown = JSON.parse(escaped)
+    return parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)
+      ? parsed as Record<string, unknown>
+      : null
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Repair malformed tool-call arguments after `JSON.parse` fails. Local models
+ * frequently leave line breaks raw, or break single-parameter tools with
+ * unescaped quotes or Python-style triple quotes (`"""`/`'''`).
+ *
+ * A wrong guess runs a command or writes a file the model did not ask for, while
+ * a refusal only makes it try again. So this returns null, not a best effort,
+ * when the text has more than one reading:
+ * - it may hold a second argument (`"a "b"", "timeout": 5}`), or the value is
+ *   not closed by the quotes that opened it;
+ * - it holds an escape such as `\n`, which is a line break if the model escaped
+ *   its text and two characters if it did not. Triple-quoted text with real line
+ *   breaks is taken as written.
  */
 export function repairToolArgs(raw: string): Record<string, unknown> | null {
   const args = raw.trim()
-  const match = args.match(/\{\s*"([^"]+)"\s*:\s*([\s\S]*?)\s*\}$/)
-  if (match) {
-    const paramName = match[1]!
-    let val = match[2]!.trim()
-    if (val.startsWith('"""') && val.endsWith('"""')) val = val.slice(3, -3)
-    else if (val.startsWith("'''") && val.endsWith("'''")) val = val.slice(3, -3)
-    else if (val.startsWith('"') && val.endsWith('"')) {
-      val = val.slice(1, -1).replace(/\\"/g, '"').replace(/\\\\/g, '\\')
-    }
-    return { [paramName]: val }
-  }
-  return null
+  const parsed = parseWithRawControlChars(args)
+  if (parsed !== null) return parsed
+
+  const match = args.match(/^\{\s*"([^"]+)"\s*:\s*("""|'''|"(?!""))([\s\S]*)\2\s*\}$/)
+  if (!match) return null
+  const paramName = match[1]!
+  const quote = match[2]!
+  const value = match[3]!
+
+  // The comma may be missing, and the next key may be single-quoted or bare.
+  const nextArgument = new RegExp(
+    `${quote}(?:\\s*(?:,|\\}\\s*(?:,\\s*)?\\{)\\s*(?:"[^"]*"|'[^']*'|[A-Za-z_$][\\w$]*)|\\s+"[^"]*")\\s*:`,
+  )
+  if (nextArgument.test(value)) return null
+
+  const writtenRaw = quote !== '"' && value.includes('\n')
+  if (!writtenRaw && /\\(?:["\\/bfnrt]|u[0-9a-fA-F]{4})/.test(value)) return null
+
+  return { [paramName]: value }
 }
 
 /**

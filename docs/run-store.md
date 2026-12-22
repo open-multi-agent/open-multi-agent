@@ -138,7 +138,14 @@ write and stops rather than finishing a cancelled run.
 `restore()` is itself the resume command: it makes a suspended record eligible
 and takes the lease before restoring shared memory, the turn counter, or the
 message bus and before reconciling approval decisions. A worker refused the
-lease leaves that state untouched. If restore throws during setup, the worker
+lease leaves that state untouched. When restoring a saved checkpoint with a
+run store, the worker reads it again under the lease. If another worker advanced
+the checkpoint or it disappeared during acquisition, restore throws before
+applying the old state. A successful release leaves the run queued. Check that
+the latest checkpoint still exists before retrying `restore()` so it can
+pick up the current queue and pending approvals.
+
+If restore throws during setup, the worker
 stops renewing and tries to release the lease so another worker can retry
 without waiting for expiry. This does not roll back writes already made by
 the lease holder.

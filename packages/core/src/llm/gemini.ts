@@ -296,16 +296,21 @@ function buildConfig(
   options: LLMChatOptions | LLMStreamOptions,
 ): GenerateContentConfig {
   return {
+    // Sampling params and thinkingConfig first so extraBody can override them
+    // (e.g. provider-native thinkingLevel). Structural fields
+    // (systemInstruction/tools/toolConfig/abortSignal) come after extraBody so
+    // users cannot accidentally clobber them via extraBody.
     maxOutputTokens: options.maxTokens ?? 4096,
     temperature: options.temperature,
     topP: options.topP,
     topK: options.topK,
+    thinkingConfig: toGeminiThinkingConfig(options.thinking),
+    ...options.extraBody,
     systemInstruction: options.systemPrompt,
     tools: options.tools ? toGeminiTools(options.tools) : undefined,
     toolConfig: options.tools
       ? { functionCallingConfig: { mode: FunctionCallingConfigMode.AUTO } }
       : undefined,
-    thinkingConfig: toGeminiThinkingConfig(options.thinking),
     abortSignal: options.abortSignal,
   }
 }
@@ -432,6 +437,11 @@ function fromGeminiResponse(
 
   // Map Gemini finish reasons to framework stop_reason vocabulary.
   const finishReason = candidate?.finishReason as string | undefined
+  // A blocked prompt carries no candidate; anything else without a
+  // finishReason is an incomplete response, not an empty end_turn.
+  if (finishReason === undefined && !isPromptBlocked(response)) {
+    throw new Error('Gemini response has no finishReason; the response is incomplete.')
+  }
   let stop_reason: LLMResponse['stop_reason'] = 'end_turn'
   if (finishReason === 'MAX_TOKENS') {
     stop_reason = 'max_tokens'

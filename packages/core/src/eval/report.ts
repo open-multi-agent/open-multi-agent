@@ -55,6 +55,8 @@ function aggregateOne(
     record.scorer.name === scorer.name && record.scorer.version === scorer.version)
   const scored = matching.filter((record) => record.status === 'scored' && record.score !== undefined)
   const scores = scored.map((record) => record.score!).sort((a, b) => a - b)
+  const min = scores[0] ?? 0
+  const max = scores[scores.length - 1] ?? 0
   const passed = scored.filter((record) => record.pass !== undefined)
   const identity = {
     name: scorer.name,
@@ -65,11 +67,12 @@ function aggregateOne(
     scorer: identity,
     scoredCount: scores.length,
     errorCount: matching.filter((record) => record.status === 'scorer_error').length,
-    avg: scores.length === 0 ? 0 : scores.reduce((sum, score) => sum + score, 0) / scores.length,
+    // Summing identical scores can round their average outside [min, max].
+    avg: min === max ? min : scores.reduce((sum, score) => sum + score, 0) / scores.length,
     p50: nearestRank(scores, 0.5),
     p95: nearestRank(scores, 0.95),
-    min: scores[0] ?? 0,
-    max: scores[scores.length - 1] ?? 0,
+    min,
+    max,
     ...(passed.length > 0
       ? {
           passRate: passed.filter((record) => record.pass === true).length / passed.length,
