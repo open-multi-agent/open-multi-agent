@@ -437,6 +437,11 @@ function fromGeminiResponse(
 
   // Map Gemini finish reasons to framework stop_reason vocabulary.
   const finishReason = candidate?.finishReason as string | undefined
+  // A blocked prompt carries no candidate; anything else without a
+  // finishReason is an incomplete response, not an empty end_turn.
+  if (finishReason === undefined && !isPromptBlocked(response)) {
+    throw new Error('Gemini response has no finishReason; the response is incomplete.')
+  }
   let stop_reason: LLMResponse['stop_reason'] = 'end_turn'
   if (finishReason === 'MAX_TOKENS') {
     stop_reason = 'max_tokens'
