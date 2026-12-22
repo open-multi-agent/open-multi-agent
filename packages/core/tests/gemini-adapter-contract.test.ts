@@ -627,7 +627,7 @@ describe('GeminiAdapter (contract)', () => {
       expect(response.content).toEqual([{ type: 'text', text: 'Hello world' }])
     })
 
-    it('coalesces consecutive reasoning deltas into one ReasoningBlock and preserves thoughtSignature', async () => {
+    it('does not merge an unsigned reasoning delta into a following signed one', async () => {
       mockGenerateContentStream.mockResolvedValue(
         asyncGen([
           { candidates: [{ content: { parts: [{ text: 'Step 1. ', thought: true }] } }] },
@@ -647,8 +647,26 @@ describe('GeminiAdapter (contract)', () => {
       expect(done).toBeDefined()
       const response = done!.data as LLMResponse
       expect(response.content).toEqual([
-        { type: 'reasoning', text: 'Step 1. Step 2.', provenance: 'gemini', signature: 'sig-123' },
+        { type: 'reasoning', text: 'Step 1. ', provenance: 'gemini' },
+        { type: 'reasoning', text: 'Step 2.', provenance: 'gemini', signature: 'sig-123' },
         { type: 'text', text: 'Answer' },
+      ])
+    })
+
+    it('does not merge a signed reasoning delta with a following unsigned one', async () => {
+      mockGenerateContentStream.mockResolvedValue(
+        asyncGen([
+          { candidates: [{ content: { parts: [{ text: 'A', thought: true, thoughtSignature: 'sig-a' }] } }] },
+          makeGeminiResponse([{ text: 'B', thought: true }]),
+        ]),
+      )
+
+      const events = await collectEvents(adapter.stream([textMsg('user', 'Hi')], chatOpts()))
+
+      const done = events.find(e => e.type === 'done')
+      expect((done!.data as LLMResponse).content).toEqual([
+        { type: 'reasoning', text: 'A', provenance: 'gemini', signature: 'sig-a' },
+        { type: 'reasoning', text: 'B', provenance: 'gemini' },
       ])
     })
 

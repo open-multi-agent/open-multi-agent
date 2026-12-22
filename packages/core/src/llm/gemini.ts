@@ -577,15 +577,14 @@ export class GeminiAdapter implements LLMAdapter {
             block.type === 'reasoning' &&
             prev?.type === 'reasoning' &&
             prev.provenance === block.provenance &&
-            (prev.signature === undefined ||
-              block.signature === undefined ||
-              prev.signature === block.signature)
+            prev.signature === undefined &&
+            block.signature === undefined
           ) {
-            const signature = block.signature ?? prev.signature
+            // A thoughtSignature is only valid for the part it was issued on, so
+            // signed parts are never merged.
             accumulatedContent[accumulatedContent.length - 1] = {
               ...prev,
               text: prev.text + block.text,
-              ...(signature !== undefined ? { signature } : {}),
             }
           } else {
             accumulatedContent.push(block)
