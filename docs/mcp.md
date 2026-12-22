@@ -3,7 +3,9 @@
 This page answers what `connectMCPTools()` actually does: which options it
 takes, how an MCP server's tools become `ToolDefinition` objects, how MCP
 result blocks reach the model, and which OMA controls do and do not extend into
-the MCP child process.
+the MCP child process. It also covers the reverse direction:
+[serving agents and teams over MCP](#serving-agents-and-teams-over-mcp) with
+`serveMCP()`, so MCP clients can call OMA.
 
 MCP tools are ordinary OMA tools once connected. Everything in
 [tool configuration](tool-configuration.md) still applies to them: default-deny
@@ -227,6 +229,137 @@ When an MCP server must be network-contained, use a process or container
 network namespace, an egress proxy, or an OS firewall. An agent configured with
 `egressPolicy: { mode: 'offline' }` is not evidence that the MCP child is
 offline.
+
+## Serving agents and teams over MCP
+
+`serveMCP()` publishes OMA runnables as MCP tools over stdio, so Claude
+Desktop, Cursor, IDEs, and agents built on other frameworks can call an OMA
+agent or team. `createMCPServer()` builds the same server with no transport,
+so you can serve it over HTTP behind your own authentication.
+
+```typescript
+import { OpenMultiAgent } from '@open-multi-agent/core'
+import { serveMCP } from '@open-multi-agent/core/mcp'
+
+const orchestrator = new OpenMultiAgent({ defaultModel: 'gpt-5.4' })
+const team = orchestrator.createTeam('research', { name: 'research', agents: [researcher, writer] })
+
+// stdio: the client spawns this process.
+const server = await serveMCP([team, editorConfig], { orchestrator })
+```
+
+Each target becomes one tool:
+
+| Target | Each call runs | Tool input |
+|---|---|---|
+| `Agent` instance | A fresh agent built from the instance's `config`, tool registry, and tool executor, then `run(prompt)` on it | `{ prompt: string }` |
+| `AgentConfig` | `orchestrator.runAgent(config, prompt)` | `{ prompt: string }` |
+| `Team` | `orchestrator.runTeam(team, goal)` | `{ goal: string }` |
+
+`AgentConfig` and `Team` targets need the `orchestrator` option, and
+`serveMCP()` throws at startup without it.
+
+**No state carries over between calls.** A served `Agent` instance never runs
+itself. Each call builds a new agent from it, the same way `runAgent()` builds
+one from a config, so no conversation, `state.messages`, or token totals pass
+from one caller to the next. A team with `sharedMemory` or `sharedMemoryStore`
+is refused at startup, because a later caller's synthesis would read an
+earlier caller's results. Tools added with `agent.addTool()` stay available,
+because the fresh agent shares the instance's tool registry. An `Agent` with an
+ACP `backend` starts one subprocess per call, and OMA does not stop it when the
+call ends (see [external agents](external-agents.md)). Wrap a target as
+`{ target, name?, title?, description? }` to override its tool metadata.
+Inputs must be non-empty strings. The SDK validates them, and an invalid call
+fails without running anything. Current SDK releases return an `isError`
+result. Older ones, such as 1.18, answer with a JSON-RPC `-32602` error.
+
+**Names and descriptions.** The tool name defaults to the agent or team name.
+Characters outside `[A-Za-z0-9_.-]` become `_`, and two targets that resolve to
+the same name make `serveMCP()` throw. The description defaults to
+`AgentConfig.description`, or for a team to a summary that lists its members.
+
+**Results.**
+
+- Text content is the agent's `output`. For a team it is the coordinator's
+  synthesized answer. On the single-agent short-circuit path it is that agent's
+  output. When a run has no synthesis, it is each agent's output under a
+  `## <name>` heading, skipping empty ones.
+- An agent's validated `structured` output is also returned as
+  `structuredContent` when it is a JSON object. The tool declares no MCP
+  `outputSchema`.
+- Token usage is attached as `_meta["open-multi-agent/tokenUsage"]`.
+- A run that did not succeed becomes `isError: true`. That is a result with
+  `success: false`, a result whose `status.code` is not `ok`, or a thrown
+  error. The text starts with why the run stopped, from `result.status`, for
+  example `Team "research" is paused and waiting for approval (status:
+  suspended).` or `Agent "editor" was cancelled (status: cancelled).` Then come
+  the reason message, the number of pending approvals for a suspended run, and
+  any partial output. Known secret formats are redacted from this text on a
+  best-effort basis. This is the same `isError` contract `connectMCPTools()`
+  applies in the other direction.
+
+**Progress and cancellation.** When the client sends a `progressToken`, the
+server sends `notifications/progress`:
+
+- For every target, one notification when the run starts, then a heartbeat
+  every `progressIntervalMs` (default `10000`, `0` disables it). A client that
+  resets its request timeout on progress can then wait out a long team run.
+- For `Agent` targets, one more for each tool call and each tool result.
+
+An MCP cancellation aborts the run through its `abortSignal`. `AgentConfig`
+and `Team` runs report their own detailed progress through the orchestrator's
+`onProgress`, not over MCP, because that callback is configured once per
+orchestrator and not per call.
+
+### Options
+
+`CreateMCPServerOptions` (`ServeMCPOptions` is the same type):
+
+| Field | Type | Default | Meaning |
+|---|---|---|---|
+| `orchestrator` | `OpenMultiAgent` | none | Runs `AgentConfig` and `Team` targets. |
+| `name` | `string` | `'open-multi-agent'` | Server name in the `initialize` result. |
+| `version` | `string` | `'0.0.0'` | Server version in the `initialize` result. |
+| `instructions` | `string` | none | Server instructions sent on `initialize`. |
+| `progressIntervalMs` | `number` | `10000` | Heartbeat interval while a call runs; `0` disables it. |
+
+`serveMCP()` resolves to an `MCPServerHandle` with `tools` (the published
+names) and `close()`. `createMCPServer()` resolves to an `MCPServer` with
+`connect(transport)` and `close()`. At runtime it is the SDK's `McpServer`,
+but its type is declared by OMA, so SDK types do not appear in OMA's
+declarations.
+
+### Transports
+
+- **stdio.** `serveMCP()` serves over stdio only. stdout carries the protocol.
+  Anything your agents, hooks, or `onProgress` print to stdout corrupts the
+  stream, so log to stderr. When the client closes stdin, the server closes and
+  aborts the runs in flight.
+- **HTTP and other transports.** OMA ships no HTTP server. Mount
+  `createMCPServer()` behind your own authentication instead. An endpoint with
+  no auth and no `Origin` check lets any web page open in the user's browser
+  call the tools. For stateless Streamable HTTP, build one server and transport
+  per request:
+
+  ```typescript
+  import { createMCPServer } from '@open-multi-agent/core/mcp'
+  import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js'
+
+  app.post('/mcp', requireAuth, async (req, res) => {
+    const server = await createMCPServer(team, { orchestrator })
+    const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined })
+    res.on('close', () => void server.close())
+    await server.connect(transport)
+    await transport.handleRequest(req, res, req.body)
+  })
+  ```
+
+  `createMCPServer()` also connects to a custom stream, or to one half of an
+  `InMemoryTransport` pair in tests.
+
+Everything about the served agents still applies unchanged: tool grants, the
+`onToolCall` gate, sandboxing, budgets, egress policy, and tracing. MCP is only
+the way the run gets started.
 
 ## Examples
 
