@@ -155,7 +155,7 @@ export class AzureOpenAIAdapter implements LLMAdapter {
         // cannot accidentally clobber them via extraBody.
         // `top_k` / `min_p` deliberately omitted — vLLM-only, not accepted
         // by Azure OpenAI's hosted endpoint.
-        ...openAIMaxTokensParam(options.model, options.maxTokens),
+        ...openAIMaxTokensParam(deploymentName, options.maxTokens),
         temperature: options.temperature,
         frequency_penalty: options.frequencyPenalty,
         presence_penalty: options.presencePenalty,
@@ -203,7 +203,7 @@ export class AzureOpenAIAdapter implements LLMAdapter {
       {
         // See chat() above for the field-ordering rationale and the
         // `top_k` / `min_p` exclusion.
-        ...openAIMaxTokensParam(options.model, options.maxTokens),
+        ...openAIMaxTokensParam(deploymentName, options.maxTokens),
         temperature: options.temperature,
         frequency_penalty: options.frequencyPenalty,
         presence_penalty: options.presencePenalty,

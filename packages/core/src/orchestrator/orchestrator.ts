@@ -41,6 +41,7 @@
  *   structured {@link OrchestratorEvent}s without polling.
  */
 
+import { isDeepStrictEqual } from 'node:util'
 import type {
   AgentConfig,
   AgentRunInput,
@@ -2718,6 +2719,19 @@ export class OpenMultiAgent {
     }
 
     try {
+      // Another worker can advance the run and surrender its lease between
+      // loadLatest() and acquisition. Our lease fences future writes, but the
+      // queue and approvals above would still describe the older checkpoint.
+      if (restoreLease && activeCheckpoint) {
+        const latest = await activeCheckpoint.manager.loadLatest()
+        if (!isDeepStrictEqual(snapshot, latest)) {
+          throw new Error(
+            'Checkpoint changed or disappeared while acquiring the run lease. '
+            + 'Verify the latest checkpoint before retrying restore().',
+          )
+        }
+      }
+
       // Restoring an embedded snapshot replaces entries in the backing store.
       // A contender refused the lease must not roll back the owner's writes.
       const sharedMem = team.getSharedMemoryInstance()
@@ -3743,6 +3757,7 @@ export class OpenMultiAgent {
           tokenUsage: addUsage(existing.tokenUsage, result.tokenUsage),
           toolCalls: [...existing.toolCalls, ...result.toolCalls],
           structured: result.structured !== undefined ? result.structured : existing.structured,
+          ...(existing.truncated || result.truncated ? { truncated: true } : {}),
         })
       }
 
