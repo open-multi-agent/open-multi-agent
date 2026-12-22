@@ -1,3 +1,4 @@
+import { spawn } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { z } from 'zod'
@@ -414,7 +415,38 @@ describe('createMCPServer tool calls', () => {
     const result = await client.callTool({ name: 'fragile', arguments: { prompt: 'go' } })
 
     expect(result.isError).toBe(true)
-    expect(textOf(result)).toContain('provider exploded')
+    expect(textOf(result)).toBe('Agent "fragile" failed (status: error).\nReason: provider exploded')
+  })
+
+  it.each([
+    ['agent', () => makeAgent('t'), 'Agent'],
+    ['agent config', () => agentConfig('t'), 'Agent'],
+    ['team', () => new OpenMultiAgent().createTeam('t', { name: 't', agents: [agentConfig('solo')] }), 'Team'],
+  ] as const)('redacts the provider error of a failed %s run', async (_kind, target, label) => {
+    const secret = 'sk-ant-SECRET1234567890abcdef'
+    script = Array.from({ length: 10 }, () => () => new Error(`401 bad key ${secret}`))
+    const client = await connect(target(), { orchestrator: new OpenMultiAgent({ defaultModel: 'mock-model' }) })
+
+    const result = await client.callTool({ name: 't', arguments: { prompt: 'Say hi', goal: 'Say hi' } })
+
+    expect(result.isError).toBe(true)
+    expect(JSON.stringify(result)).not.toContain(secret)
+    expect(textOf(result)).toBe(`${label} "t" failed (status: error).\nReason: 401 bad key [redacted]`)
+  })
+
+  it('redacts secrets in partial output and in a thrown error', async () => {
+    const secret = 'sk-ant-SECRET1234567890abcdef'
+    const oma = fakeOrchestrator({}, { success: false, output: `got ${secret}`, status: { code: 'timeout' } })
+    const partial = await connect(agentConfig('cfg'), { orchestrator: oma })
+    expect(textOf(await partial.callTool({ name: 'cfg', arguments: { prompt: 'x' } }))).toBe(
+      'Agent "cfg" timed out (status: timeout).\n\nPartial output:\n\ngot [redacted]',
+    )
+
+    vi.spyOn(Agent.prototype, 'run').mockRejectedValueOnce(new Error(`bad key ${secret}`))
+    const thrower = await connect(makeAgent('thrower'))
+    expect(textOf(await thrower.callTool({ name: 'thrower', arguments: { prompt: 'go' } }))).toBe(
+      'Agent "thrower" failed (status: error).\nReason: bad key [redacted]',
+    )
   })
 
   it('turns a thrown run into an isError result naming the tool', async () => {
@@ -575,8 +607,9 @@ describe('createMCPServer progress and cancellation', () => {
 // ---------------------------------------------------------------------------
 
 describe('serveMCP over stdio', () => {
+  const fixture = fileURLToPath(new URL('./fixtures/mcp-serve-stdio.ts', import.meta.url))
+
   it('serves the tools to a client that spawns the process', async () => {
-    const fixture = fileURLToPath(new URL('./fixtures/mcp-serve-stdio.ts', import.meta.url))
     const client = new Client({ name: 'stdio-client', version: '1.0.0' })
     await client.connect(new StdioClientTransport({
       command: process.execPath,
@@ -588,6 +621,36 @@ describe('serveMCP over stdio', () => {
     const { tools } = await client.listTools()
 
     expect(client.getServerVersion()?.name).toBe('stdio-fixture')
-    expect(tools.map((tool) => tool.name)).toEqual(['helper', 'crew'])
+    expect(tools.map((tool) => tool.name)).toEqual(['helper', 'hang', 'crew'])
+    expect(textOf(await client.callTool({ name: 'helper', arguments: { prompt: 'hi' } }))).toBe('helped')
+  }, 20_000)
+
+  it('aborts the run and exits when the client closes stdin', async () => {
+    const child = spawn(process.execPath, [tsxCli, fixture], { stdio: 'pipe' })
+    try {
+      const exited = new Promise<number | null>((resolve) => child.once('exit', resolve))
+      let stderr = ''
+      const started = new Promise<void>((resolve) => {
+        child.stderr.on('data', (chunk) => {
+          stderr += String(chunk)
+          if (stderr.includes('run started')) resolve()
+        })
+      })
+      const send = (message: object) => child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', ...message })}\n`)
+      send({
+        id: 1,
+        method: 'initialize',
+        params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'c', version: '1' } },
+      })
+      send({ method: 'notifications/initialized' })
+      send({ id: 2, method: 'tools/call', params: { name: 'hang', arguments: { prompt: 'go' } } })
+      await started
+      child.stdin.end()
+
+      expect(await exited).toBe(0)
+      expect(stderr).toContain('run aborted')
+    } finally {
+      child.kill('SIGKILL')
+    }
   }, 20_000)
 })

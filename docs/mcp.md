@@ -265,7 +265,9 @@ one from a config, so no conversation, `state.messages`, or token totals pass
 from one caller to the next. A team with `sharedMemory` or `sharedMemoryStore`
 is refused at startup, because a later caller's synthesis would read an
 earlier caller's results. Tools added with `agent.addTool()` stay available,
-because the fresh agent shares the instance's tool registry. Wrap a target as
+because the fresh agent shares the instance's tool registry. An `Agent` with an
+ACP `backend` starts one subprocess per call, and OMA does not stop it when the
+call ends (see [external agents](external-agents.md)). Wrap a target as
 `{ target, name?, title?, description? }` to override its tool metadata.
 Inputs must be non-empty strings. The SDK validates them, and an invalid call
 fails without running anything. Current SDK releases return an `isError`
@@ -281,7 +283,7 @@ the same name make `serveMCP()` throw. The description defaults to
 - Text content is the agent's `output`. For a team it is the coordinator's
   synthesized answer. On the single-agent short-circuit path it is that agent's
   output. When a run has no synthesis, it is each agent's output under a
-  `## <name>` heading.
+  `## <name>` heading, skipping empty ones.
 - An agent's validated `structured` output is also returned as
   `structuredContent` when it is a JSON object. The tool declares no MCP
   `outputSchema`.
@@ -292,7 +294,8 @@ the same name make `serveMCP()` throw. The description defaults to
   example `Team "research" is paused and waiting for approval (status:
   suspended).` or `Agent "editor" was cancelled (status: cancelled).` Then come
   the reason message, the number of pending approvals for a suspended run, and
-  any partial output. This is the same `isError` contract `connectMCPTools()`
+  any partial output. Known secret formats are redacted from this text on a
+  best-effort basis. This is the same `isError` contract `connectMCPTools()`
   applies in the other direction.
 
 **Progress and cancellation.** When the client sends a `progressToken`, the
@@ -330,7 +333,8 @@ declarations.
 
 - **stdio.** `serveMCP()` serves over stdio only. stdout carries the protocol.
   Anything your agents, hooks, or `onProgress` print to stdout corrupts the
-  stream, so log to stderr.
+  stream, so log to stderr. When the client closes stdin, the server closes and
+  aborts the runs in flight.
 - **HTTP and other transports.** OMA ships no HTTP server. Mount
   `createMCPServer()` behind your own authentication instead. An endpoint with
   no auth and no `Origin` check lets any web page open in the user's browser

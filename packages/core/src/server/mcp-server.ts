@@ -12,6 +12,7 @@
 
 import { z } from 'zod/v3'
 import { Agent } from '../agent/agent.js'
+import { teamFinalOutput } from '../eval/team-output.js'
 import type { OpenMultiAgent } from '../orchestrator/orchestrator.js'
 import type { Team } from '../team/team.js'
 import type { ToolExecutor } from '../tool/executor.js'
@@ -24,6 +25,7 @@ import type {
   TeamRunResult,
   TokenUsage,
 } from '../types.js'
+import { redactSensitiveText } from '../utils/redaction.js'
 
 // ---------------------------------------------------------------------------
 // Public types
@@ -364,6 +366,10 @@ function isFailure(result: RunOutcome): boolean {
  * Error text for a run that did not succeed. It leads with why the run stopped
  * (from `result.status`), so a caller can tell a cancelled or paused run from
  * a failure, then the detail message and any partial output.
+ *
+ * The caller may be another party, so secrets are redacted from all of it. A
+ * failed run reports its raw error message as `output`; that repeats the reason
+ * and is left out.
  */
 function failureText(label: string, result: RunOutcome, output: string, thrown?: unknown): string {
   const code: RunStatusCode = result.status !== undefined && result.status.code !== 'ok'
@@ -382,8 +388,11 @@ function failureText(label: string, result: RunOutcome, output: string, thrown?:
         'Record the decisions, then resume the run with OpenMultiAgent.restore().',
     )
   }
-  if (output.trim() !== '') lines.push('', 'Partial output:', '', output)
-  return lines.join('\n')
+  const partial = redactSensitiveText(output).trim()
+  const errors = [detail, result.errorInfo?.message, errorMessageOf(thrown)]
+    .map((message) => redactSensitiveText(message ?? '').trim())
+  if (partial !== '' && !errors.includes(partial)) lines.push('', 'Partial output:', '', output)
+  return redactSensitiveText(lines.join('\n'))
 }
 
 function agentResultToMCP(result: AgentRunResult, label: string): ToolCallResult {
@@ -399,29 +408,8 @@ function errorMessageOf(error: unknown): string | undefined {
   return error === undefined ? undefined : errorMessage(error)
 }
 
-const COORDINATOR_KEY = 'coordinator'
-const COORDINATOR_DECOMPOSE_KEY = 'coordinator:decompose'
-
-/**
- * The answer a caller would read from a team run: the coordinator's synthesis
- * when it ran, the single agent's output on the short-circuit path, and the
- * per-agent outputs otherwise.
- */
-function teamOutput(result: TeamRunResult): string {
-  const synthesis = result.agentResults.get(COORDINATOR_KEY)
-  if (synthesis !== undefined && result.agentResults.has(COORDINATOR_DECOMPOSE_KEY)) {
-    return synthesis.output
-  }
-  const workers = [...result.agentResults.entries()].filter(
-    ([name]) => name !== COORDINATOR_KEY && name !== COORDINATOR_DECOMPOSE_KEY,
-  )
-  if (workers.length === 1) return workers[0]![1].output
-  if (workers.length === 0) return synthesis?.output ?? ''
-  return workers.map(([name, agentResult]) => `## ${name}\n\n${agentResult.output}`).join('\n\n')
-}
-
 function teamResultToMCP(result: TeamRunResult, label: string): ToolCallResult {
-  const output = teamOutput(result)
+  const output = teamFinalOutput(result)
   if (isFailure(result)) return textResult(failureText(label, result, output), true)
   return textResult(output, false)
 }
@@ -625,8 +613,9 @@ export async function createMCPServer(
  * await serveMCP([team, editorConfig], { orchestrator })
  * ```
  *
- * stdout carries the protocol: log to stderr only. To serve over HTTP, mount
- * {@link createMCPServer} behind your own authentication.
+ * stdout carries the protocol: log to stderr only. The server closes when the
+ * client closes stdin, which also aborts the runs in flight. To serve over HTTP,
+ * mount {@link createMCPServer} behind your own authentication.
  */
 export async function serveMCP(
   targets: MCPServeTarget | readonly MCPServeTarget[],
@@ -637,12 +626,19 @@ export async function serveMCP(
   const server = buildServer(modules, tools, options)
   await server.connect(new modules.StdioServerTransport())
   let closed = false
-  return {
-    tools: tools.map((tool) => tool.meta.name),
-    async close() {
-      if (closed) return
-      closed = true
-      await server.close()
-    },
+  const close = async (): Promise<void> => {
+    if (closed) return
+    closed = true
+    process.stdin.off('end', onStdinClosed)
+    process.stdin.off('close', onStdinClosed)
+    await server.close()
   }
+  // The SDK transport does not watch for this, so without it a run would keep
+  // calling the model after its client is gone.
+  const onStdinClosed = (): void => {
+    close().catch(() => {})
+  }
+  process.stdin.once('end', onStdinClosed)
+  process.stdin.once('close', onStdinClosed)
+  return { tools: tools.map((tool) => tool.meta.name), close }
 }
