@@ -34,7 +34,7 @@ Because `errorInfo.code` is copied from the error's own `code` field, it is the 
 
 Terminal: `InvalidTaskRequirementsError`, `TokenBudgetExceededError`, `CostBudgetExceededError`, `InvalidMessageError`, `StructuredOutputValidationError`, `UnsupportedToolCallError`, `EgressPolicyError`, `UnsupportedToolResultContentError`, `UnsupportedContentBlockError`, `JournalLineageError`, `RoutingProfilerFailedError`, `RoutingDeclarationRequiredError`, any cancellation, and any 4xx status other than 408, 409, and 429.
 
-Retryable: `LLMCallTimeoutError`, `RoutingTimeoutError`, errors carrying no numeric status (network blips), 408, 409, 429, and every 5xx.
+Retryable: `LLMCallTimeoutError`, `OutputTruncatedError`, `RoutingTimeoutError`, errors carrying no numeric status (network blips), 408, 409, 429, and every 5xx.
 
 `ImageModelError` is the exception to both lists: `isRetryableError()` returns its own `retryable` flag, which the adapter set when it classified the response.
 
@@ -73,6 +73,14 @@ A related failure is not an OMA error class: if `estimateCost` returns a non-fin
 Thrown by `AgentRunner.chatWithCallTimeout()` when `AgentConfig.callTimeoutMs` elapses for a single `adapter.chat()` request and the caller's own `abortSignal` did not fire. That last condition is what separates a stalled provider from a deliberate abort. It applies to every model call the runner owns, including summarize-based context compaction, so behavior no longer depends on each vendor SDK's default request timeout. It is distinct from `AgentConfig.timeoutMs`, which bounds the whole run.
 
 Caller sees: a failed run result with `status.code: 'timeout'` and `errorInfo.kind: 'timeout'`. Retryable, so an orchestrated task with `maxRetries` set will try again.
+
+### `OutputTruncatedError`
+
+`code: 'OUTPUT_TRUNCATED'`. Carries `agent` and optional `maxTokens`.
+
+Built by `Agent` when the last response of a run stopped at its output token limit without any text, for example because the model spent the limit on thinking. It is a value, never thrown.
+
+Caller sees: a failed run result with `status.code: 'error'`, `errorInfo.kind: 'provider'`, and `truncated: true`; `result.error` holds the instance, and the messages and token usage are kept. A response cut off after some text is not an error: the run succeeds with `truncated: true`. Retryable, because the amount of thinking varies between attempts, but raising `maxTokens` or lowering the effort is the real fix. See [output ceiling per response](budgets-and-limits.md#output-ceiling-per-response-maxtokens).
 
 ### `RoutingTimeoutError`
 

@@ -242,7 +242,7 @@ export class Checkpoint {
     if (!Array.isArray(state['toolCalls'])) return false
     if (!Number.isInteger(state['turns']) || (state['turns'] as number) < 0) return false
     if (!Checkpoint.isTokenUsage(state['tokenUsage'])) return false
-    for (const flag of ['loopWarned', 'loopDetected', 'budgetExceeded']) {
+    for (const flag of ['loopWarned', 'loopDetected', 'budgetExceeded', 'truncated']) {
       if (state[flag] !== undefined && typeof state[flag] !== 'boolean') return false
     }
 
@@ -293,6 +293,7 @@ export class Checkpoint {
     if (typeof callRecord['id'] !== 'string' || callRecord['id'].length === 0) return false
     if (typeof callRecord['name'] !== 'string' || callRecord['name'].length === 0) return false
     if (!Checkpoint.isRecord(callRecord['input'])) return false
+    if (pending['truncated'] !== undefined && typeof pending['truncated'] !== 'boolean') return false
 
     const commit = pending['commit']
     const approvalRequest = pending['approvalRequest']
