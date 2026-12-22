@@ -10,6 +10,7 @@
  * does not belong to this snapshot corrupts the conversation.
  */
 
+import { cutOffToolCallId } from '../agent/output-truncation.js'
 import type {
   InFlightTaskCheckpoint,
   LLMMessage,
@@ -55,6 +56,8 @@ interface TaskDraft {
   toolCalls: ToolCallRecord[]
   pending: PendingToolCallCheckpoint[]
   pendingToolResultText: string | undefined
+  /** Call in the last folded response that the output limit may have cut off. */
+  cutOffCallId: string | undefined
 }
 
 /**
@@ -208,6 +211,7 @@ function toDraft(state: InFlightTaskCheckpoint, watermarkSeq: number): TaskDraft
     toolCalls: [...state.toolCalls],
     pending: [...(state.pendingToolCalls ?? [])],
     pendingToolResultText: state.pendingToolResultText,
+    cutOffCallId: undefined,
   }
 }
 
@@ -261,6 +265,7 @@ function applyEvent(draft: TaskDraft, event: RunEvent): string | undefined {
       // their commits in the journal without the matching turn/end. That
       // event carries an absolute turn number, so it won't count this twice.
       if (event.origin === 'response') draft.turns++
+      draft.cutOffCallId = cutOffToolCallId(event.message.content, event.stopReason)
       if (event.usage !== undefined) {
         draft.tokenUsage = addUsage(draft.tokenUsage, event.usage)
       }
@@ -300,7 +305,10 @@ function applyEvent(draft: TaskDraft, event: RunEvent): string | undefined {
         return `event ${event.seq} announces tool call "${event.call.id}" `
           + 'with no assistant turn requesting it'
       }
-      draft.pending.push({ call: event.call })
+      draft.pending.push({
+        call: event.call,
+        ...(event.call.id === draft.cutOffCallId ? { truncated: true } : {}),
+      })
       draft.phase = 'executing_tools'
       draft.changes++
       return undefined

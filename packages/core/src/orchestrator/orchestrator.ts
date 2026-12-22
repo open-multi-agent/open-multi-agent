@@ -3757,6 +3757,7 @@ export class OpenMultiAgent {
           tokenUsage: addUsage(existing.tokenUsage, result.tokenUsage),
           toolCalls: [...existing.toolCalls, ...result.toolCalls],
           structured: result.structured !== undefined ? result.structured : existing.structured,
+          ...(existing.truncated || result.truncated ? { truncated: true } : {}),
         })
       }
 
