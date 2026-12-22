@@ -52,7 +52,8 @@ you configured:
   [external agents](external-agents.md).
 - **The `bash` tool** runs commands through a local shell.
 - **Process-tree cleanup** shells out to `taskkill` on Windows to terminate a
-  child's descendants.
+  child's descendants. If `taskkill` fails or does not finish within 2 seconds,
+  only the direct child is terminated and its descendants may keep running.
 
 Each of those children has your process's permissions and its own network
 access. The framework starts them and exchanges bytes; it does not contain
