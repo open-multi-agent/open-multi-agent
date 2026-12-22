@@ -2,6 +2,7 @@
  * @fileoverview Framework-specific error classes.
  */
 
+import { describeOutputLimit } from './agent/output-truncation.js'
 import type { ContentBlock, SemanticRoutingAssessment, TaskRequirementIssue } from './types.js'
 
 /**
@@ -82,6 +83,30 @@ export class LLMCallTimeoutError extends Error {
         : `LLM call exceeded per-call timeout of ${timeoutMs}ms`,
     )
     this.name = 'LLMCallTimeoutError'
+  }
+}
+
+/**
+ * Returned as a value when an agent's final response stopped at its output
+ * token limit before it held any text, for example because the model spent the
+ * whole limit on thinking. The framework never throws it. A final response
+ * that was cut off after some text is not a failure: the result carries
+ * `truncated: true` instead.
+ */
+export class OutputTruncatedError extends Error {
+  readonly code = 'OUTPUT_TRUNCATED'
+
+  constructor(
+    /** Name of the agent whose response was cut off. */
+    readonly agent: string,
+    /** The configured `maxTokens`, or `undefined` when the provider default applied. */
+    readonly maxTokens?: number,
+  ) {
+    super(
+      `Agent "${agent}" reached ${describeOutputLimit(maxTokens)} before its final response `
+      + 'held any text. Raise maxTokens, or lower the thinking effort.',
+    )
+    this.name = 'OutputTruncatedError'
   }
 }
 
