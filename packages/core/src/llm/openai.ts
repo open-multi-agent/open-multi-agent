@@ -60,6 +60,7 @@ import {
   buildOpenAIMessageList,
   getOpenAIReasoningText,
   repairToolArgs,
+  openAIAcceptsSamplingParams,
   openAIMaxTokensParam,
   toOpenAISdkReasoningEffort,
   createToolCallSlotResolver,
@@ -267,12 +268,14 @@ export class OpenAIAdapter implements LLMAdapter {
         // fields (model/messages/tools/stream) come after extraBody so users
         // cannot accidentally clobber them via extraBody.
         ...openAIMaxTokensParam(options.model, options.maxTokens),
-        temperature: options.temperature,
+        ...(openAIAcceptsSamplingParams(options.model) ? {
+          temperature: options.temperature,
+          top_p: options.topP,
+          top_k: options.topK,
+          min_p: options.minP,
+        } : {}),
         frequency_penalty: options.frequencyPenalty,
         presence_penalty: options.presencePenalty,
-        top_p: options.topP,
-        top_k: options.topK,
-        min_p: options.minP,
         parallel_tool_calls: options.parallelToolCalls,
         reasoning_effort: this.buildReasoningEffort(options),
         ...this.buildExtraBody(options),
@@ -321,12 +324,14 @@ export class OpenAIAdapter implements LLMAdapter {
       {
         // See chat() above for the rationale behind this field ordering.
         ...openAIMaxTokensParam(options.model, options.maxTokens),
-        temperature: options.temperature,
+        ...(openAIAcceptsSamplingParams(options.model) ? {
+          temperature: options.temperature,
+          top_p: options.topP,
+          top_k: options.topK,
+          min_p: options.minP,
+        } : {}),
         frequency_penalty: options.frequencyPenalty,
         presence_penalty: options.presencePenalty,
-        top_p: options.topP,
-        top_k: options.topK,
-        min_p: options.minP,
         parallel_tool_calls: options.parallelToolCalls,
         reasoning_effort: this.buildReasoningEffort(options),
         ...this.buildExtraBody(options),

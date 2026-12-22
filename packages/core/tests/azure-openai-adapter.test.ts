@@ -360,6 +360,22 @@ describe('AzureOpenAIAdapter', () => {
     expect(streamArgs).not.toHaveProperty('max_tokens')
   })
 
+  it('omits temperature and top_p for GPT-5 / o-series deployments (chat and stream)', async () => {
+    const adapter = new AzureOpenAIAdapter('k', 'https://test.openai.azure.com')
+
+    createCompletionMock.mockResolvedValue(makeCompletion())
+    await adapter.chat([textMsg('user', 'Hi')], chatOpts({ model: 'gpt-5', temperature: 0, topP: 0.9 }))
+    const chatArgs = createCompletionMock.mock.calls[0][0]
+    expect(chatArgs).not.toHaveProperty('temperature')
+    expect(chatArgs).not.toHaveProperty('top_p')
+
+    createCompletionMock.mockResolvedValue(makeChunks([textChunk('Hi', 'stop')]))
+    await collectEvents(adapter.stream([textMsg('user', 'Hi')], chatOpts({ model: 'o3-mini', temperature: 0, topP: 0.9 })))
+    const streamArgs = createCompletionMock.mock.calls[1][0]
+    expect(streamArgs).not.toHaveProperty('temperature')
+    expect(streamArgs).not.toHaveProperty('top_p')
+  })
+
   it('sends max_completion_tokens when GPT-5 / o-series deployment comes from AZURE_OPENAI_DEPLOYMENT fallback', async () => {
     const originalDeployment = process.env['AZURE_OPENAI_DEPLOYMENT']
     const adapter = new AzureOpenAIAdapter('k', 'https://test.openai.azure.com')

@@ -302,6 +302,42 @@ describe('LLMTaskProfiler', () => {
 
     expect(mockAdapter.chat.mock.calls[0]?.[1]?.temperature).toBe(temperature)
   })
+
+  it.each([
+    ['openai', 'o3-mini', undefined],
+    ['openai', 'gpt-5', undefined],
+    ['openai', 'anthropic/claude-opus-4-7', undefined],
+    ['azure-openai', 'o4-mini', undefined],
+    ['openai', 'gpt-4o', 0],
+    ['azure-openai', 'gpt-4o', 0],
+  ])('sends temperature only to %s models that accept it (%s)', async (adapterName, model, temperature) => {
+    const mockAdapter = {
+      ...adapter(JSON.stringify({
+        evidenceSources: 'single',
+        independentReview: 'none',
+        conflictingObjectives: false,
+        sideEffectIntent: 'none',
+        permissionIsolation: 'none',
+        decomposable: false,
+        parallelizable: false,
+        complexity: 'low',
+        confidence: 0.95,
+        reasons: ['The task is a bounded classification request.'],
+      })),
+      name: adapterName,
+    }
+    const taskProfiler = new LLMTaskProfiler({
+      adapter: mockAdapter,
+      model,
+    })
+
+    await taskProfiler.profile({
+      goal: 'Summarize this note.',
+      roster: [{ name: 'alpha', model }],
+    })
+
+    expect(mockAdapter.chat.mock.calls[0]?.[1]?.temperature).toBe(temperature)
+  })
 })
 
 describe('hybrid runTeam routing', () => {

@@ -32,6 +32,9 @@ import { UnsupportedToolCallError, UnsupportedToolResultContentError } from '../
 import { extractToolCallsFromText } from '../tool/text-tool-extractor.js'
 import { toolResultContentParts } from '../tool/result.js'
 import { reasoningBlockToInlineText, resolveReasoningOutboundMaxChars, type ReasoningOutboundOptions } from './reasoning-fallback.js'
+import { OPENAI_REASONING_MODEL, openAIAcceptsSamplingParams } from './openai-models.js'
+
+export { openAIAcceptsSamplingParams }
 
 // ---------------------------------------------------------------------------
 // Framework → OpenAI
@@ -59,7 +62,7 @@ export function openAIMaxTokensParam(
   model: string,
   maxTokens: number | undefined,
 ): { max_tokens?: number; max_completion_tokens?: number } {
-  const usesCompletionTokens = /^(gpt-[56]|o[134])(?![a-z0-9])/i.test(model.trim())
+  const usesCompletionTokens = OPENAI_REASONING_MODEL.test(model.trim())
   return usesCompletionTokens
     ? { max_completion_tokens: maxTokens }
     : { max_tokens: maxTokens }
