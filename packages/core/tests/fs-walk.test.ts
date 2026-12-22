@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest'
 import { mkdir, mkdtemp, rm, symlink, writeFile } from 'fs/promises'
 import { join } from 'path'
 import { tmpdir } from 'os'
-import { collectFiles } from '../src/tool/built-in/fs-walk.js'
+import { collectFiles, matchesGlob } from '../src/tool/built-in/fs-walk.js'
 import { detectSymlinkSupport } from './helpers/symlink-support.js'
 
 const symlinksSupported = await detectSymlinkSupport()
@@ -75,5 +75,48 @@ describe('collectFiles', () => {
     expect(files).toContain(join(root, 'src', 'app.ts'))
     expect(files.some((f) => f.includes('node_modules'))).toBe(false)
     expect(files.some((f) => f.includes('.git'))).toBe(false)
+  })
+})
+
+describe('matchesGlob', () => {
+  it.each([
+    ['*.ts', 'a.ts', true],
+    ['*.ts', 'src/lib/a.ts', true],
+    ['*.ts', 'a.tsx', false],
+    ['*.{ts,tsx}', 'src/b.tsx', true],
+    ['*.{ts,tsx}', 'c.js', false],
+    ['**/*.json', 'x.json', true],
+    ['**/*.json', 'a/b/x.json', true],
+    ['src/**/*.ts', 'src/a.ts', true],
+    ['src/**/*.ts', 'src/a/b/c.ts', true],
+    ['src/**/*.ts', 'lib/src/a.ts', false],
+    ['src/*.ts', 'src/a.ts', true],
+    ['src/*.ts', 'src/a/b.ts', false],
+    ['/src/*.ts', 'src/a.ts', true],
+    ['src/**', 'src/a/b.md', true],
+    ['?.md', 'a.md', true],
+    ['?.md', 'ab.md', false],
+    ['{a.md', '{a.md', true],
+    ['*.TS', 'a.ts', true],
+  ])('%s against %s is %s', (glob, path, expected) => {
+    expect(matchesGlob(path, glob)).toBe(expected)
+  })
+})
+
+describe('collectFiles with a glob', () => {
+  it('matches a glob with a directory part relative to globBase', async () => {
+    const src = join(dir, 'src')
+    await mkdir(join(src, 'lib'), { recursive: true })
+    await writeFile(join(src, 'index.ts'), '')
+    await writeFile(join(src, 'lib', 'util.ts'), '')
+    await writeFile(join(dir, 'top.ts'), '')
+
+    expect((await collectFiles(dir, 'src/**/*.ts', undefined)).sort()).toEqual([
+      join(src, 'index.ts'),
+      join(src, 'lib', 'util.ts'),
+    ])
+    expect(await collectFiles(src, 'src/lib/*.ts', undefined, { globBase: dir })).toEqual([
+      join(src, 'lib', 'util.ts'),
+    ])
   })
 })
