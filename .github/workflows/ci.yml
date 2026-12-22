@@ -5,12 +5,20 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  # The merge queue waits for the required checks on its own temporary branch.
+  # Without this trigger they never report there and nothing can merge.
+  merge_group:
+    branches: [main]
 
 permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  # A new commit supersedes the running checks of a pull request, and each merge
+  # group has a ref of its own. Pushes to main are grouped by commit instead:
+  # publish.yml needs a finished run on the exact release commit, so the next
+  # merge must not cancel it.
+  group: ${{ github.workflow }}-${{ github.event_name == 'push' && github.sha || github.ref }}
   cancel-in-progress: true
 
 jobs:

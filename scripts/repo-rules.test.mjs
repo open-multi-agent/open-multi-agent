@@ -155,3 +155,11 @@ test('create-oma-app templates ship only what scaffold() can stamp and npm can p
     for (const list of lists) assert.deepEqual([...list[1].matchAll(/'([^']+)'/g)].map((m) => m[1]).sort(), [...overlays].sort(), `${script} template list must match templates/`)
   }
 })
+
+test('CI reports on merge groups and finishes on every commit pushed to main', () => {
+  const ci = read('.github/workflows/ci.yml')
+  const triggers = ci.match(/^on:\n((?:[ ].*\n|\n)+)/m)[1]
+  assert.match(triggers, /^  merge_group:/m, 'The merge queue waits for the required checks on merge groups; without this trigger nothing can merge.')
+  const group = ci.match(/^concurrency:\n(?:  .*\n)*?  group: (.*)$/m)[1]
+  assert.match(group, /github\.event_name == 'push' && github\.sha/, 'publish.yml needs a finished CI run on the exact release commit, so a later push must not cancel it.')
+})

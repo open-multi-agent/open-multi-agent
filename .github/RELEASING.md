@@ -233,6 +233,11 @@ template traps (dotfiles, `files`, placeholders, template lists).
 2. **Review and merge the release commit into `main`.** Branch protection and
    the normal PR CI remain authoritative. Never merge a release proposal merely
    because its model reviewer approved it.
+
+   Check that the release branch still contains the tip of `main` and that no
+   other pull request is ahead of it in the merge queue. A queue does not
+   require the branch to be up to date, so a change that lands first would ship
+   in the release without appearing in its changelog.
 3. **Wait for `CI` on the exact merged release commit.** A successful `CI`
    workflow run on `main` triggers `publish.yml`, which reads the `version`
    field of the core and create-oma-app manifests at that commit and at its
@@ -242,6 +247,12 @@ template traps (dotfiles, `files`, placeholders, template lists).
    Reading the version rather than asking whether those manifests changed at
    all is what keeps an ordinary dependency or metadata edit from starting a
    job that mints a write-scoped token and then fails closed.
+
+   Both checks look at one commit, the head of the push that `CI` ran on. A
+   merge queue on `main` must therefore merge one pull request at a time
+   (`max_entries_to_merge: 1`). In a larger group only the last commit gets a
+   `CI` run on `main`, and a release commit before it would not be published.
+   If that happens, use the recovery path below with the release commit's SHA.
 4. **Publish to npm in order: `core`, then `otel` when its declared version is
    not already live, then `create-oma-app`.** The publisher checks the public
    registry before every action and waits for each new version to resolve
@@ -298,7 +309,8 @@ reaches them.
 
 ### Before merge
 
-`ci.yml` runs on every push and pull request targeting `main`.
+`ci.yml` runs on every push and pull request targeting `main`, and on every
+merge group the queue builds for `main`.
 
 - **`package`** builds every workspace, then:
   - imports each core entry point, runs the CLI help, and exercises the
