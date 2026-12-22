@@ -79,8 +79,11 @@ production run.
   `maxTurns` and terminating on a detected loop both return `success: true`.
   Check `result.loopDetected`, and treat a truncated answer as unfinished if
   that matters.
+- [ ] **Check `result.truncated`.** A partial answer that stopped at `maxTokens`
+  also returns `success: true`. Set `maxTokens` explicitly for models that
+  always think.
 
-All four items are detailed in [budgets and limits](budgets-and-limits.md).
+All of these items are detailed in [budgets and limits](budgets-and-limits.md).
 
 ## Approvals and governance
 
