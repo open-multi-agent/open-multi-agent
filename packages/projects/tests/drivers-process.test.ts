@@ -2,6 +2,7 @@
 // that replay recorded output over stdio. The stand-ins start the way an
 // installed CLI does: through a shell script on POSIX and an npm-style `.cmd`
 // shim on Windows, from a folder whose path has a space in it.
+import { existsSync } from 'node:fs'
 import { chmod, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -169,8 +170,10 @@ describe('Codex driver over app-server', () => {
     await expect(run.interject('too late')).rejects.toBeInstanceOf(WorklineInterjectError)
   })
 
-  it('stops by interrupting the turn, closes open tools, and leaves no process behind', async () => {
-    const run = await codex({ env: { FAKE_HOLD: '1', FAKE_GRANDCHILD: '1' } })
+  // A Node parent on Windows takes its children with it unless they are detached; a native agent does not.
+  // `detached` is therefore the case that shows whether the driver finds what the agent leaves behind.
+  it.each(['attached', 'detached'])('stops by interrupting the turn, closes open tools, and leaves no process behind (%s child)', async (grandchild) => {
+    const run = await codex({ env: { FAKE_HOLD: '1', FAKE_GRANDCHILD: grandchild } })
     const events: WorklineEventRecord[] = []
     for await (const event of run.events) {
       events.push(event)
@@ -190,8 +193,7 @@ describe('Codex driver over app-server', () => {
   })
 
   it('clears what the agent left in its process group after a normal finish', async () => {
-    // Slow enough that Windows notes the child before its parent exits and orphans it.
-    const run = await codex({ env: { FAKE_GRANDCHILD: '1', FAKE_DELAY_MS: '100' } })
+    const run = await codex({ env: { FAKE_GRANDCHILD: 'attached' } })
     expect((await run.done).ok).toBe(true)
     const grandchild = (await agentLog()).find((m) => m.grandchild)?.grandchild as number
     await new Promise((r) => setTimeout(r, 200))
@@ -200,7 +202,7 @@ describe('Codex driver over app-server', () => {
 
   it('clears a child the agent moved to a process group of its own, after the agent exits', async () => {
     // Codex runs shell commands in groups of their own; killing the agent's group misses them.
-    const run = await codex({ env: { FAKE_GRANDCHILD: 'detached', FAKE_DELAY_MS: '100' } })
+    const run = await codex({ env: { FAKE_GRANDCHILD: 'detached' } })
     expect((await run.done).ok).toBe(true)
     const grandchild = (await agentLog()).find((m) => m.grandchild)?.grandchild as number
     await new Promise((r) => setTimeout(r, 200))
@@ -249,12 +251,10 @@ describe('Codex driver over app-server', () => {
   })
 
   it('stops every agent and what it started when the host shuts down', async () => {
-    const run = await codex({ env: { FAKE_HOLD: '1', FAKE_GRANDCHILD: '1' } })
+    const run = await codex({ env: { FAKE_HOLD: '1', FAKE_GRANDCHILD: 'detached' } })
     for await (const event of run.events) {
       if (event.type === 'tool_start') break
     }
-    // Let Windows note the grandchild before the tree is stopped.
-    await new Promise((r) => setTimeout(r, 1000))
     await stopAllProcesses()
     await run.done
     const log = await agentLog()
@@ -291,6 +291,15 @@ describe('Claude Code driver over stream-json', () => {
     expect(types.at(-1)).toBe('done')
     expect(result.output).toBe('notes.md has 3 lines; count.txt contains 3.')
     expect(result.usage?.costUsd).toBe(0.0412)
+  })
+
+  it('clears a detached child the agent left behind after a normal finish', async () => {
+    const run = await claude({ env: { FAKE_GRANDCHILD: 'detached' } })
+    expect((await run.done).ok).toBe(true)
+    const grandchild = (await agentLog()).find((m) => m.grandchild)?.grandchild as number
+    expect(Number.isInteger(grandchild)).toBe(true)
+    await new Promise((r) => setTimeout(r, 200))
+    expect(isAlive(grandchild)).toBe(false)
   })
 
   it('sends an interjection as another user message and waits for its result before exiting', async () => {
@@ -350,8 +359,19 @@ describe('Claude Code driver over stream-json', () => {
     const run = await claude({ model: 'bad\u0000model' })
     const result = await run.done
     expect(result).toMatchObject({ ok: false, reason: 'failed' })
-    expect(result.error).toMatch(/null bytes|ERR_INVALID_ARG_VALUE/)
+    // Node's own spawn check words it "null bytes"; a Windows .cmd shim is refused before that.
+    expect(result.error).toMatch(/null bytes|line break or NUL/)
     await expect(run.interject('x')).rejects.toBeInstanceOf(WorklineInterjectError)
+  })
+
+  it.runIf(IS_WINDOWS)('refuses a line break in a .cmd shim argument, so cmd.exe never runs what follows it', async () => {
+    const marker = join(dir, 'injected.txt')
+    const run = await claude({ model: `m\r\necho injected> "${marker}"` })
+    const result = await run.done
+    expect(result).toMatchObject({ ok: false, reason: 'failed' })
+    expect(result.error).toMatch(/line break or NUL/)
+    expect(existsSync(marker)).toBe(false)
+    expect((await agentLog()).some((m) => m.argv)).toBe(false)
   })
 
   it('stops a running session', async () => {

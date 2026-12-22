@@ -56,7 +56,15 @@ import type {
 } from '../journal/events.js'
 import { canonicalJsonHash } from '../journal/hash.js'
 import type { JournalRecorder } from '../journal/journal.js'
+import { bindsThinkingToHistory } from '../llm/anthropic-models.js'
 import { LoopDetector } from './loop-detector.js'
+import {
+  cutOffToolCallId,
+  cutOffToolCallMessage,
+  describeOutputLimit,
+  hitOutputLimit,
+} from './output-truncation.js'
+import { findRewrite, releaseThinking, type ReleasedBlock } from './stale-thinking.js'
 import { emitTrace, generateSpanId } from '../utils/trace.js'
 import { mergeAbortSignals } from '../utils/abort.js'
 import { estimateTokens } from '../utils/tokens.js'
@@ -293,6 +301,8 @@ export interface RunResult {
   readonly loopDetected?: boolean
   /** True when the run was terminated due to token budget limits. */
   readonly budgetExceeded?: boolean
+  /** True when the last model response stopped at its output token limit. */
+  readonly truncated?: boolean
   /** True when the runner stopped before its next LLM call because the signal was aborted. */
   readonly aborted?: boolean
   /** True when one or more tool invocations await durable approval. */
@@ -1021,6 +1031,13 @@ export class AgentRunner implements AgentBackend {
       summaryInput, summaryOptions, options, 'summary', turns,
     )
 
+    if (hitOutputLimit(summaryResponse.stop_reason)) {
+      options.onWarning?.(
+        `Agent "${this.options.agentName ?? 'unknown'}" reached `
+        + `${describeOutputLimit(summaryOptions.maxTokens)} while summarizing its history. `
+        + 'The summary may be missing or incomplete.',
+      )
+    }
     const summaryText = extractText(summaryResponse.content).trim()
     const summaryPrefix = summaryText.length > 0
       ? `[Conversation summary]\n${summaryText}`
@@ -1192,6 +1209,7 @@ export class AgentRunner implements AgentBackend {
     let finalOutput = restored?.finalOutput ?? ''
     let turns = restored?.turns ?? 0
     let budgetExceeded = restored?.budgetExceeded ?? false
+    let truncated = restored?.truncated ?? false
     let aborted = false
     let suspended = false
     let loopDetected = restored?.loopDetected ?? false
@@ -1201,6 +1219,36 @@ export class AgentRunner implements AgentBackend {
       : []
     let pendingToolResultText = restored?.pendingToolResultText
     let loopWarned = restored?.loopWarned ?? false
+
+    // Whether this model rejects thinking replayed after a changed history.
+    const thinkingIsBound = bindsThinkingToHistory(this.options.model)
+    // Once this run rewrote its working copy, new thinking is bound to that
+    // copy and not to the caller's history plus `newMessages`. A checkpoint
+    // does not record whether that happened, so assume it could have.
+    let historyRewritten = restored !== undefined
+      && (this.options.contextStrategy !== undefined || Boolean(this.options.compressToolResults))
+    /** Copy of the conversation's structure, taken before a possible rewrite. */
+    const snapshotHistory = (): LLMMessage[] | undefined => thinkingIsBound
+      ? conversationMessages.map((message) => ({ ...message, content: [...message.content] }))
+      : undefined
+    /** Release the thinking a rewrite since `before` left behind. */
+    const releaseStaleThinking = (
+      before: LLMMessage[] | undefined,
+      strategy: ContextStrategyKind,
+    ): void => {
+      const rewrittenAt = before && findRewrite(before, conversationMessages)
+      if (!rewrittenAt) return
+      historyRewritten = true
+      const released: ReleasedBlock[] = []
+      conversationMessages = releaseThinking(conversationMessages, rewrittenAt, released)
+      if (journal && released.length > 0) {
+        this.recordContextRewrite(journal, journalScope, strategy, {
+          droppedBlocks: [],
+          replacements: released,
+          detail: { reason: 'stale-thinking' },
+        })
+      }
+    }
 
     // --- Run journal (absent unless the caller configured one) -------------
     const journal = options.journal
@@ -1285,6 +1333,7 @@ export class AgentRunner implements AgentBackend {
         ...(loopWarned ? { loopWarned: true } : {}),
         ...(loopDetected ? { loopDetected: true } : {}),
         ...(budgetExceeded ? { budgetExceeded: true } : {}),
+        ...(truncated ? { truncated: true } : {}),
       }
       try {
         await options.onCheckpoint(state)
@@ -1412,6 +1461,7 @@ export class AgentRunner implements AgentBackend {
                     decision: pending.approvalDecision,
                   }
                 : undefined,
+              pending.truncated,
             )
             if (execution.suspension) {
               const request = createApprovalRequest({
@@ -1580,16 +1630,19 @@ export class AgentRunner implements AgentBackend {
         // no LLM calls) so the strategy operates on already-reduced messages.
         if (this.options.compressToolResults && nextTurn > 1) {
           const rewrite = journal ? newContextRewriteDraft() : undefined
+          const before = snapshotHistory()
           conversationMessages = this.compressConsumedToolResults(conversationMessages, rewrite)
           if (journal && rewrite && hasContextRewrite(rewrite)) {
             this.recordContextRewrite(journal, journalScope, 'compress-tool-results', rewrite)
           }
+          releaseStaleThinking(before, 'compress-tool-results')
         }
 
         // Optionally compact context before each LLM call.
         if (this.options.contextStrategy) {
           const strategyKind = this.options.contextStrategy.type
           const rewrite = journal ? newContextRewriteDraft() : undefined
+          const before = snapshotHistory()
           const compacted = await this.applyContextStrategy(
             conversationMessages,
             this.options.contextStrategy,
@@ -1608,6 +1661,7 @@ export class AgentRunner implements AgentBackend {
               this.summarizeCache.journalReplace = { recorder: journal, seq }
             }
           }
+          releaseStaleThinking(before, strategyKind)
         }
 
         // ------------------------------------------------------------------
@@ -1633,6 +1687,7 @@ export class AgentRunner implements AgentBackend {
 
         totalUsage = addTokenUsage(totalUsage, response.usage)
         turns = nextTurn
+        truncated = hitOutputLimit(response.stop_reason)
 
         // ------------------------------------------------------------------
         // Step 2: Build the assistant message from the response content.
@@ -1658,8 +1713,13 @@ export class AgentRunner implements AgentBackend {
         }
 
         conversationMessages.push(assistantMessage)
-        newMessages.push(assistantMessage)
-        options.onMessage?.(assistantMessage)
+        // The caller continues from its own history, where this thinking no
+        // longer matches once the working copy was rewritten.
+        const returnedMessage = thinkingIsBound && historyRewritten
+          ? releaseThinking([assistantMessage])[0]!
+          : assistantMessage
+        newMessages.push(returnedMessage)
+        options.onMessage?.(returnedMessage)
 
         // Yield text deltas so streaming callers can display them promptly.
         const turnText = extractText(response.content)
@@ -1687,6 +1747,16 @@ export class AgentRunner implements AgentBackend {
 
         // Extract tool-use blocks for detection and execution.
         const toolUseBlocks = extractToolUseBlocks(response.content)
+        const cutOffCallId = cutOffToolCallId(response.content, response.stop_reason)
+        if (truncated) {
+          options.onWarning?.(
+            `Agent "${this.options.agentName ?? 'unknown'}" reached `
+            + `${describeOutputLimit(this.options.maxTokens)} on turn ${turns}. `
+            + (cutOffCallId !== undefined
+              ? 'The tool call it was writing was not run.'
+              : 'The response may be incomplete.'),
+          )
+        }
 
         // ------------------------------------------------------------------
         // Step 2.5: Loop detection — check before yielding tool_use events
@@ -1796,7 +1866,10 @@ export class AgentRunner implements AgentBackend {
         for (const block of toolUseBlocks) {
           yield { type: 'tool_use', data: block } satisfies StreamEvent
         }
-        pendingToolCalls = toolUseBlocks.map(call => ({ call }))
+        pendingToolCalls = toolUseBlocks.map(call => ({
+          call,
+          ...(call.id === cutOffCallId ? { truncated: true } : {}),
+        }))
         pendingToolResultText = injectWarning
           ? loopWarningText(injectWarningKind)
           : undefined
@@ -1847,6 +1920,7 @@ export class AgentRunner implements AgentBackend {
       turns,
       ...(loopDetected ? { loopDetected: true } : {}),
       ...(budgetExceeded ? { budgetExceeded: true } : {}),
+      ...(truncated ? { truncated: true } : {}),
       ...(aborted ? { aborted: true } : {}),
       ...(suspended ? { suspended: true } : {}),
       ...(outputNative ? { nativeStructuredOutput: true } : {}),
@@ -1954,6 +2028,7 @@ export class AgentRunner implements AgentBackend {
       readonly request: ApprovalRequest
       readonly decision: ApprovalDecisionRecord
     },
+    truncated = false,
   ): Promise<ToolExecution> {
     options.onToolCall?.(block.name, block.input)
 
@@ -1972,7 +2047,9 @@ export class AgentRunner implements AgentBackend {
     const startTime = toolSpan?.startUnixMs ?? Date.now()
     let result: ToolResult<any>
 
-    if (!grantedToolNames.has(block.name)) {
+    if (truncated) {
+      result = { data: cutOffToolCallMessage(block.name), isError: true }
+    } else if (!grantedToolNames.has(block.name)) {
       // Default-deny enforcement: the model asked for a tool that resolveTools()
       // did not grant. Surface a normal error result rather than executing it.
       result = {

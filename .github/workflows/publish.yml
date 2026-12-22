@@ -16,10 +16,6 @@ permissions:
   actions: read
   contents: read
 
-concurrency:
-  group: oma-publish
-  cancel-in-progress: false
-
 jobs:
   detect_release_commit:
     if: >-
@@ -102,6 +98,11 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     environment: npm-release
+    # On this job rather than the workflow: a group keeps only one pending run,
+    # so the no-op runs of later merges could otherwise drop a waiting release.
+    concurrency:
+      group: oma-publish
+      cancel-in-progress: false
     permissions:
       contents: read
       id-token: write

@@ -3,11 +3,11 @@
  * Each runs with a hard timeout and a cleaned environment, and its whole
  * process tree is stopped if it overruns.
  */
-import { spawnSync, type ChildProcess } from 'node:child_process'
+import type { ChildProcessWithoutNullStreams } from 'node:child_process'
 import { homedir } from 'node:os'
 import path from 'node:path'
 import { cleanAgentEnv } from '../env.js'
-import { commandInvocation, startProcess } from '../proc.js'
+import { commandInvocation, startProcess, stopProcessTree } from '../proc.js'
 import type { CommandInvocation } from '../third_party/open-design/command.js'
 import { readEnv, searchDirs, type AgentExecutable, type DiscoveryOptions } from './discovery.js'
 
@@ -64,7 +64,7 @@ export interface ProbeOptions {
   /** Written to stdin, which is then closed. Without it stdin is closed at once. */
   readonly stdin?: string
   /** Called once the process is started, before any output. */
-  readonly onSpawn?: (child: ChildProcess) => void
+  readonly onSpawn?: (child: ChildProcessWithoutNullStreams) => void
   /** Called with each complete, non-empty stdout line, for protocols that answer line by line. */
   readonly onStdoutLine?: (line: string) => void
   /** Leave stdin open for a protocol; the caller ends it. */
@@ -89,7 +89,7 @@ const SETTLE_GRACE_MS = 3000
 export function runProbe(executable: Pick<AgentExecutable, 'path'>, args: readonly string[], options: ProbeOptions): Promise<ProbeResult> {
   const started = Date.now()
   return new Promise((resolve) => {
-    let child: ChildProcess
+    let child: ChildProcessWithoutNullStreams
     try {
       // Own process group on POSIX, so a timeout can stop everything the agent started.
       child = startProcess(executable.path, args, { cwd: options.cwd ?? homedir(), env: options.env })
@@ -173,13 +173,13 @@ export function runProbe(executable: Pick<AgentExecutable, 'path'>, args: readon
 }
 
 /** Kill an agent process and everything it started: its process group on POSIX, its tree on Windows. */
-export function stopProbeTree(child: ChildProcess, options: { onlyIfRunning?: boolean } = {}): void {
+export function stopProbeTree(child: ChildProcessWithoutNullStreams, options: { onlyIfRunning?: boolean } = {}): void {
   const pid = child.pid
   if (pid === undefined) return
   if (process.platform === 'win32') {
-    // taskkill is slow to start; skip it after a clean exit. It fails harmlessly when the tree is gone.
+    // Reading the process table is slow; skip it after a clean exit.
     if (options.onlyIfRunning && (child.exitCode !== null || child.signalCode !== null)) return
-    spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true })
+    void stopProcessTree(child)
     return
   }
   try {

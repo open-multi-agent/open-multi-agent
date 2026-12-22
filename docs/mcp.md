@@ -77,14 +77,15 @@ failing run still stops the child.
 
 ## Tool names
 
-The framework tool name is `<namePrefix>_<mcpToolName>`, and every `/` in the
-result is replaced with `_`. MCP and earlier examples used `prefix/name`, but
-Anthropic and other providers reject `/` in tool names.
+The framework tool name is `<namePrefix>_<mcpToolName>`, and every character in
+the result other than letters, digits, `_` and `-` is replaced with `_`. MCP
+allows `.` in tool names and earlier examples used `prefix/name`, but Anthropic
+and OpenAI reject both in tool names.
 
 - `namePrefix: 'github'` plus the MCP tool `search_issues` yields
   `github_search_issues`.
 - An omitted, empty, or whitespace-only `namePrefix` leaves the server's name
-  unchanged apart from the `/` replacement.
+  unchanged apart from that replacement.
 - If two discovered tools normalize to the same name, `connectMCPTools()`
   throws before returning, naming the collision and both source names. It never
   silently drops one of them.

@@ -7,7 +7,7 @@
  * - DeepSeek Harness: `dsh --profile acp`, one ACP session with one prompt.
  *   Permission requests are rejected; replying "ok" needs no tools.
  */
-import type { ChildProcess } from 'node:child_process'
+import type { ChildProcessWithoutNullStreams } from 'node:child_process'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -160,7 +160,7 @@ async function runAcp(
   cwd: string,
   timeoutMs: number,
 ): Promise<Attempt> {
-  let child: ChildProcess | undefined
+  let child: ChildProcessWithoutNullStreams | undefined
   let text = ''
   let error: string | null = null
   let finished = false

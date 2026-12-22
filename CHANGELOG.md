@@ -16,6 +16,58 @@
   `connectMCPTools()`, it loads the optional `@modelcontextprotocol/sdk` peer
   lazily. See [docs/mcp.md](docs/mcp.md#serving-agents-and-teams-over-mcp).
 
+## 1.28.1 - 2026-12-18
+
+### Changed
+
+- The scheduler computes task criticality once per scheduling pass instead of
+  inside sort comparators, removing repeated graph traversal in the
+  `dependency-first` and `composite` strategies.
+
+### Fixed
+
+- Evaluation targets and online evaluation now score a team's worker output (`##
+  <agent>` headings when several workers run) instead of the coordinator's
+  task-decomposition plan when coordinator synthesis is skipped, such as after a
+  budget stop.
+- Restoring a run now acquires the run lease before restoring shared memory and
+  message-bus state, and relinquishes the lease when setup fails so the pending
+  run can be retried.
+- `BedrockAdapter` streaming now coalesces text deltas into one `TextBlock` per
+  content block in the final `done` payload, matching what `chat()` produces.
+- `grep` results for a single-file path now keep the file name, so ripgrep
+  output reads `file:line:text` like the Node.js fallback.
+- A replayed model response now counts toward `maxTurns` even when the process
+  stopped before `turn/end`, and a model request that fails before returning a
+  response no longer consumes a turn.
+- Checkpoints now keep a restored task that still has runner state marked
+  `in_progress` while it waits for a worker slot, so queued tool continuations
+  remain restorable across a second restart.
+- `Team` now throws when two agents share a `name`, instead of silently keeping
+  only the last definition.
+
+### Security
+
+- Redaction now masks names containing `passphrase` or `pass_phrase` like
+  `password`, so passphrase values no longer leak into logs.
+
+### Compatibility
+
+- Callers constructing `Team` with duplicate agent names must make names unique;
+  the new error rejects a configuration that previously discarded an agent
+  definition and routed tasks using only the last definition.
+- Bedrock streaming consumers can continue to consume incremental `text` events;
+  the final `done` payload now contains one coalesced `TextBlock` per content
+  block rather than one per delta.
+- Custom evaluators consuming team targets or online evaluation output should
+  expect worker output and `## <agent>` headings for multi-worker results when
+  synthesis did not run, rather than the coordinator plan or `---` separators.
+- Checkpoint consumers may observe restored tasks waiting for a worker slot
+  recorded as `in_progress` rather than `pending`; this preserves runner state
+  for a later restore.
+- No public export is removed or narrowed, and no `engines` floor or direct
+  dependency major range changes in this release.
+
 ## 1.28.0 - 2026-12-11
 
 ### Added

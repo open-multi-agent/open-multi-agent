@@ -109,6 +109,29 @@ describe('GeminiAdapter (contract)', () => {
       })
     })
 
+    it('drops model turns with nothing to send, which the API rejects', async () => {
+      mockGenerateContent.mockResolvedValue(makeGeminiResponse([{ text: 'ok' }]))
+
+      await adapter.chat(
+        [
+          toolUseMsg('call_1', 'save_note', { text: 'x' }),
+          toolResultMsg('call_1', 'saved'),
+          { role: 'assistant', content: [] },
+          textMsg('user', 'What did I ask?'),
+          // A thought summary without a signature is not echoed back.
+          { role: 'assistant', content: [{ type: 'reasoning', text: 'hmm', provenance: 'gemini' }] },
+          textMsg('user', 'Hello?'),
+        ],
+        chatOpts(),
+      )
+
+      const contents = mockGenerateContent.mock.calls[0][0].contents
+      expect(contents.map((c: { role: string }) => c.role)).toEqual(['model', 'user', 'user', 'user'])
+      expect(contents[1].parts[0].functionResponse.name).toBe('save_note')
+      expect(contents[2].parts).toEqual([{ text: 'What did I ask?' }])
+      expect(contents[3].parts).toEqual([{ text: 'Hello?' }])
+    })
+
     it('falls back to tool_use_id as name when no matching tool_use found', async () => {
       mockGenerateContent.mockResolvedValue(makeGeminiResponse([{ text: 'ok' }]))
 
@@ -427,6 +450,12 @@ describe('GeminiAdapter (contract)', () => {
       expect(result.stop_reason).toBe('end_turn')
     })
 
+    it('throws instead of returning an empty end_turn when there is no candidate and no block', async () => {
+      mockGenerateContent.mockResolvedValue({ usageMetadata: { promptTokenCount: 10 } })
+
+      await expect(adapter.chat([textMsg('user', 'Hi')], chatOpts())).rejects.toThrow(/no finishReason/)
+    })
+
     it('maps to tool_use when response contains functionCall (even with STOP)', async () => {
       mockGenerateContent.mockResolvedValue(makeGeminiResponse(
         [{ functionCall: { id: 'c1', name: 'search', args: {} } }],
@@ -460,7 +489,7 @@ describe('GeminiAdapter (contract)', () => {
     })
 
     it('handles empty candidates gracefully', async () => {
-      mockGenerateContent.mockResolvedValue({ candidates: [{ content: {} }] })
+      mockGenerateContent.mockResolvedValue({ candidates: [{ content: {}, finishReason: 'STOP' }] })
 
       const result = await adapter.chat([textMsg('user', 'Hi')], chatOpts())
 
@@ -602,6 +631,95 @@ describe('GeminiAdapter (contract)', () => {
       const textEvents = events.filter(e => e.type === 'text')
       expect(textEvents).toHaveLength(1)
       expect(textEvents[0].data).toBe('ok')
+    })
+
+    it('coalesces consecutive text deltas into one TextBlock in done payload', async () => {
+      mockGenerateContentStream.mockResolvedValue(
+        asyncGen([
+          { candidates: [{ content: { parts: [{ text: 'Hello' }] } }] },
+          { candidates: [{ content: { parts: [{ text: ' ' }] } }] },
+          makeGeminiResponse([{ text: 'world' }]),
+        ]),
+      )
+
+      const events = await collectEvents(adapter.stream([textMsg('user', 'Hi')], chatOpts()))
+
+      const textEvents = events.filter(e => e.type === 'text')
+      expect(textEvents).toEqual([
+        { type: 'text', data: 'Hello' },
+        { type: 'text', data: ' ' },
+        { type: 'text', data: 'world' },
+      ])
+      const done = events.find(e => e.type === 'done')
+      expect(done).toBeDefined()
+      const response = done!.data as LLMResponse
+      expect(response.content).toEqual([{ type: 'text', text: 'Hello world' }])
+    })
+
+    it('does not merge an unsigned reasoning delta into a following signed one', async () => {
+      mockGenerateContentStream.mockResolvedValue(
+        asyncGen([
+          { candidates: [{ content: { parts: [{ text: 'Step 1. ', thought: true }] } }] },
+          { candidates: [{ content: { parts: [{ text: 'Step 2.', thought: true, thoughtSignature: 'sig-123' }] } }] },
+          makeGeminiResponse([{ text: 'Answer' }]),
+        ]),
+      )
+
+      const events = await collectEvents(adapter.stream([textMsg('user', 'Hi')], chatOpts()))
+
+      const reasoningEvents = events.filter(e => e.type === 'reasoning')
+      expect(reasoningEvents).toEqual([
+        { type: 'reasoning', data: 'Step 1. ' },
+        { type: 'reasoning', data: 'Step 2.' },
+      ])
+      const done = events.find(e => e.type === 'done')
+      expect(done).toBeDefined()
+      const response = done!.data as LLMResponse
+      expect(response.content).toEqual([
+        { type: 'reasoning', text: 'Step 1. ', provenance: 'gemini' },
+        { type: 'reasoning', text: 'Step 2.', provenance: 'gemini', signature: 'sig-123' },
+        { type: 'text', text: 'Answer' },
+      ])
+    })
+
+    it('does not merge a signed reasoning delta with a following unsigned one', async () => {
+      mockGenerateContentStream.mockResolvedValue(
+        asyncGen([
+          { candidates: [{ content: { parts: [{ text: 'A', thought: true, thoughtSignature: 'sig-a' }] } }] },
+          makeGeminiResponse([{ text: 'B', thought: true }]),
+        ]),
+      )
+
+      const events = await collectEvents(adapter.stream([textMsg('user', 'Hi')], chatOpts()))
+
+      const done = events.find(e => e.type === 'done')
+      expect((done!.data as LLMResponse).content).toEqual([
+        { type: 'reasoning', text: 'A', provenance: 'gemini', signature: 'sig-a' },
+        { type: 'reasoning', text: 'B', provenance: 'gemini' },
+      ])
+    })
+
+    it('preserves block order when reasoning, text, and tool_use blocks are interleaved', async () => {
+      mockGenerateContentStream.mockResolvedValue(
+        asyncGen([
+          { candidates: [{ content: { parts: [{ text: 'Think ', thought: true }] } }] },
+          { candidates: [{ content: { parts: [{ text: 'first.', thought: true }] } }] },
+          { candidates: [{ content: { parts: [{ text: 'Let me ' }] } }] },
+          { candidates: [{ content: { parts: [{ text: 'check.' }] } }] },
+          makeGeminiResponse([{ functionCall: { id: 'c1', name: 'search', args: { q: 'a' } } }]),
+        ]),
+      )
+
+      const events = await collectEvents(adapter.stream([textMsg('user', 'Hi')], chatOpts()))
+
+      const done = events.find(e => e.type === 'done')
+      expect(done).toBeDefined()
+      const response = done!.data as LLMResponse
+      expect(response.content).toEqual([
+        { type: 'reasoning', text: 'Think first.', provenance: 'gemini' },
+        { type: 'text', text: 'Let me check.' },
+        { type: 'tool_use', id: 'c1', name: 'search', input: { q: 'a' } },
+      ])
     })
   })
 
@@ -938,6 +1056,98 @@ describe('GeminiAdapter (contract)', () => {
         { text: 'mine', thought: true, thoughtSignature: 'thought-sig' },
         { text: 'reply' },
       ])
+    })
+  })
+
+  // =========================================================================
+  // extraBody forwarding
+  // =========================================================================
+
+  describe('extraBody forwarding', () => {
+    it('forwards options.extraBody fields in chat() config', async () => {
+      mockGenerateContent.mockResolvedValue(makeGeminiResponse([{ text: 'ok' }]))
+
+      await adapter.chat(
+        [textMsg('user', 'hi')],
+        chatOpts({
+          extraBody: {
+            responseMimeType: 'application/json',
+            seed: 42,
+          },
+        }),
+      )
+
+      const config = mockGenerateContent.mock.calls[0][0].config
+      expect(config.responseMimeType).toBe('application/json')
+      expect(config.seed).toBe(42)
+    })
+
+    it('forwards options.extraBody fields in stream() config', async () => {
+      mockGenerateContentStream.mockResolvedValue(
+        asyncGen([makeGeminiResponse([{ text: 'hi' }])]),
+      )
+
+      await collectEvents(
+        adapter.stream(
+          [textMsg('user', 'hi')],
+          chatOpts({
+            extraBody: {
+              responseMimeType: 'application/json',
+              seed: 7,
+            },
+          }),
+        ),
+      )
+
+      const config = mockGenerateContentStream.mock.calls[0][0].config
+      expect(config.responseMimeType).toBe('application/json')
+      expect(config.seed).toBe(7)
+    })
+
+    it('lets extraBody override sampling params while protecting structural fields', async () => {
+      mockGenerateContent.mockResolvedValue(makeGeminiResponse([{ text: 'ok' }]))
+      const controller = new AbortController()
+
+      await adapter.chat(
+        [textMsg('user', 'hi')],
+        chatOpts({
+          temperature: 0.2,
+          maxTokens: 512,
+          systemPrompt: 'real system prompt',
+          tools: [toolDef('search', 'search docs')],
+          abortSignal: controller.signal,
+          extraBody: {
+            temperature: 0.9,
+            maxOutputTokens: 2048,
+            systemInstruction: 'hijacked',
+            tools: [],
+            abortSignal: undefined,
+          },
+        }),
+      )
+
+      const config = mockGenerateContent.mock.calls[0][0].config
+      expect(config.temperature).toBe(0.9)
+      expect(config.maxOutputTokens).toBe(2048)
+      expect(config.systemInstruction).toBe('real system prompt')
+      expect(config.tools).toHaveLength(1)
+      expect(config.abortSignal).toBe(controller.signal)
+    })
+
+    it('preserves extraBody.thinkingConfig when options.thinking is not set', async () => {
+      mockGenerateContent.mockResolvedValue(makeGeminiResponse([{ text: 'ok' }]))
+
+      await adapter.chat(
+        [textMsg('user', 'hi')],
+        chatOpts({
+          extraBody: {
+            thinkingConfig: { thinkingLevel: 'HIGH' },
+          },
+        }),
+      )
+
+      const config = mockGenerateContent.mock.calls[0][0].config
+      expect(config.thinkingConfig).toEqual({ thinkingLevel: 'HIGH' })
     })
   })
 })

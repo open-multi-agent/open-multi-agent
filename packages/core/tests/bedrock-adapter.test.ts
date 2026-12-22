@@ -188,6 +188,15 @@ describe('BedrockAdapter', () => {
       expect(result.stop_reason).toBe('max_tokens')
     })
 
+    it('maps model_context_window_exceeded stopReason to max_tokens', async () => {
+      mockSend.mockResolvedValue(
+        makeConverseResponse({ stopReason: 'model_context_window_exceeded' }),
+      )
+
+      const result = await adapter.chat([textMsg('user', 'Hi')], chatOpts())
+      expect(result.stop_reason).toBe('max_tokens')
+    })
+
     it.each(['guardrail_intervened', 'content_filtered'])(
       'maps %s stopReason to content_filter',
       async (stopReason) => {
@@ -212,6 +221,20 @@ describe('BedrockAdapter', () => {
 
       const result = await adapter.chat([textMsg('user', 'Hi')], chatOpts())
       expect(result.usage).toEqual({ input_tokens: 42, output_tokens: 17 })
+    })
+
+    it('includes cacheReadInputTokens and cacheWriteInputTokens in usage.input_tokens', async () => {
+      mockSend.mockResolvedValue(makeConverseResponse({
+        usage: {
+          inputTokens: 42,
+          outputTokens: 17,
+          cacheReadInputTokens: 100,
+          cacheWriteInputTokens: 25,
+        },
+      }))
+
+      const result = await adapter.chat([textMsg('user', 'Hi')], chatOpts())
+      expect(result.usage).toEqual({ input_tokens: 167, output_tokens: 17 })
     })
 
     it('forwards abortSignal to client.send', async () => {
@@ -570,6 +593,38 @@ describe('BedrockAdapter', () => {
       const response = doneEvents[0].data as LLMResponse
       expect(response.stop_reason).toBe('end_turn')
       expect(response.usage).toEqual({ input_tokens: 10, output_tokens: 5 })
+    })
+
+    it('includes cacheReadInputTokens and cacheWriteInputTokens in done usage.input_tokens', async () => {
+      mockSend.mockResolvedValue(makeStreamResponse([
+        { contentBlockDelta: { contentBlockIndex: 0, delta: { text: 'Cached' } } },
+        { messageStop: { stopReason: 'end_turn' } },
+        {
+          metadata: {
+            usage: {
+              inputTokens: 10,
+              outputTokens: 5,
+              cacheReadInputTokens: 200,
+              cacheWriteInputTokens: 50,
+            },
+          },
+        },
+      ]))
+
+      const events = await collectEvents(adapter.stream([textMsg('user', 'Hi')], chatOpts()))
+      const response = events.find(e => e.type === 'done')?.data as LLMResponse
+      expect(response.usage).toEqual({ input_tokens: 260, output_tokens: 5 })
+    })
+
+    it('maps model_context_window_exceeded messageStop to max_tokens on done', async () => {
+      mockSend.mockResolvedValue(makeStreamResponse([
+        { messageStop: { stopReason: 'model_context_window_exceeded' } },
+        { metadata: { usage: { inputTokens: 3, outputTokens: 0 } } },
+      ]))
+
+      const events = await collectEvents(adapter.stream([textMsg('user', 'Hi')], chatOpts()))
+      const done = events.find(e => e.type === 'done')
+      expect((done!.data as LLMResponse).stop_reason).toBe('max_tokens')
     })
 
     it.each(['guardrail_intervened', 'content_filtered'])(

@@ -6,7 +6,7 @@
 // FAKE_WRITE        comma-separated files to create in cwd before the turn completes (as a shell edit would)
 // FAKE_HOLD         when set, stop before `turn/completed` and wait for turn/steer or turn/interrupt
 // FAKE_GRANDCHILD   when set, start a long-running child, as Codex leaves `git` behind;
-//                   `detached` starts it in a process group of its own, as Codex runs shell commands
+//                   `detached` starts it in a process group of its own, as Codex runs shell commands; any other value leaves it in the agent's
 import { appendFileSync, readFileSync, writeFileSync } from 'node:fs'
 import { spawn } from 'node:child_process'
 import { createInterface } from 'node:readline'

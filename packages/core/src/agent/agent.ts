@@ -65,9 +65,11 @@ import { DurableApprovalError } from '../approval/durable.js'
 import { createTraceRuntime } from '../observability/runtime.js'
 import {
   InvalidMessageError,
+  OutputTruncatedError,
   StructuredOutputValidationError,
   TokenBudgetExceededError,
 } from '../errors.js'
+import { bindsThinkingToHistory } from '../llm/anthropic-models.js'
 import { assertValidMessages } from '../llm/validate.js'
 import type { ToolDefinition as FrameworkToolDefinition, ToolRegistry } from '../tool/framework.js'
 import type { ToolExecutor } from '../tool/executor.js'
@@ -82,6 +84,7 @@ import {
   validateOutput,
   type NativeOutputPlan,
 } from './structured-output.js'
+import { findRewrite, releaseThinking } from './stale-thinking.js'
 import {
   copyMessages,
   prepareAgentPromptInput,
@@ -388,10 +391,18 @@ export class Agent {
     const { message: userMessage } = prepareAgentPromptInput(input, this.config.backend)
     this.messageHistory.push(userMessage)
 
-    const result = await this.executeRun(copyMessages(this.messageHistory), runOptions)
+    const sentMessages = copyMessages(this.messageHistory)
+    const result = await this.executeRun(sentMessages, runOptions)
+
+    // `beforeRun` rewrites only what was sent, so thinking produced after such
+    // a rewrite does not match this history (see `releaseThinking`).
+    const newMessages = bindsThinkingToHistory(this.config.model)
+      && findRewrite(this.messageHistory, sentMessages) !== null
+      ? releaseThinking(result.messages)
+      : result.messages
 
     // Persist the new messages into history so the next `prompt` sees them.
-    for (const msg of copyMessages(result.messages)) {
+    for (const msg of copyMessages(newMessages)) {
       this.messageHistory.push(msg)
     }
 
@@ -639,9 +650,7 @@ export class Agent {
           }
         }
       } else {
-        agentResult = this.toAgentRunResult(
-          result, true, undefined, identity, statusOnly('ok'),
-        )
+        agentResult = this.toFinishedResult(result, identity)
       }
 
       // --- afterRun hook ---
@@ -834,6 +843,7 @@ export class Agent {
         tokenUsage: mergedTokenUsage,
         toolCalls: mergedToolCalls,
         structured: validated,
+        ...(retryResult.truncated ? { truncated: true } : {}),
       }
     } catch (cause) {
       // Retry also failed
@@ -850,6 +860,7 @@ export class Agent {
         tokenUsage: mergedTokenUsage,
         toolCalls: mergedToolCalls,
         structured: undefined,
+        ...(retryResult.truncated ? { truncated: true } : {}),
         error: validationError,
       }
     }
@@ -942,10 +953,9 @@ export class Agent {
             agentResult = this.toAbortedResult(result, identity, 'timeout')
           } else if (callerAbort?.aborted && result.aborted) {
             agentResult = this.toAbortedResult(result, identity, 'cancellation')
+          } else if (!this.config.outputSchema) {
+            agentResult = this.toFinishedResult(result, identity)
           } else {
-            agentResult = this.toAgentRunResult(result, true, undefined, identity, statusOnly('ok'))
-          }
-          if (agentResult.success && agentResult.status?.code === 'ok' && this.config.outputSchema) {
             agentResult = await this.validateStructuredOutput(
               messages,
               result,
@@ -1083,6 +1093,10 @@ export class Agent {
     }
 
     this.applyHookContext(messages, modified, hookCtx)
+
+    if (!bindsThinkingToHistory(this.config.model)) return
+    const rewrittenAt = findRewrite(originalHookMessages, messages)
+    if (rewrittenAt) messages.splice(0, messages.length, ...releaseThinking(messages, rewrittenAt))
   }
 
   /** Extract the prompt text from the last user message to build hook context. */
@@ -1187,7 +1201,27 @@ export class Agent {
       structured,
       ...(result.loopDetected ? { loopDetected: true } : {}),
       ...(result.budgetExceeded ? { budgetExceeded: true } : {}),
+      ...(result.truncated ? { truncated: true } : {}),
       ...(result.pendingApprovals ? { pendingApprovals: result.pendingApprovals } : {}),
+    }
+  }
+
+  /**
+   * Outcome of a run nothing cut short. An empty answer usually means the model
+   * chose to say nothing, but at the output token limit it means the answer was
+   * never written.
+   */
+  private toFinishedResult(result: RunResult, identity: RunIdentity): AgentRunResult {
+    if (!result.truncated || result.output.trim() !== '') {
+      return this.toAgentRunResult(result, true, undefined, identity, statusOnly('ok'))
+    }
+    const error = new OutputTruncatedError(this.name, this.config.maxTokens)
+    const classified = classifyRunFailure(error, { provider: this.config.provider, kind: 'provider' })
+    return {
+      ...this.toAgentRunResult(
+        result, false, undefined, identity, classified.status, classified.errorInfo,
+      ),
+      error,
     }
   }
 

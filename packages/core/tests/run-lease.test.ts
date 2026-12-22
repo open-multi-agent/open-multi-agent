@@ -325,6 +325,74 @@ describe('orchestrator run leases', () => {
     expect(finished.fencingToken).toBeGreaterThan(record.fencingToken)
   })
 
+  it('does not replay a completed task when another worker advances the checkpoint before acquisition', async () => {
+    const runStore = new MemoryStoreRunStore(new InMemoryStore())
+    const store = new InMemoryStore()
+    const options = { runId: 'handoff', checkpoint: { store, runId: 'handoff' } }
+    const workerFor = (owner: string) => new OpenMultiAgent({
+      runStore: { store: runStore, owner },
+      onTaskDispatch: () => ({ action: 'suspend', reason: 'needs review' }),
+    })
+    const first = scriptedAdapter()
+    const start = await workerFor('start').runTasks(team(first.adapter), TASKS, options)
+    const request = start.pendingApprovals![0]!
+    const { decideApproval } = await import('../src/index.js')
+    await decideApproval(store, {
+      requestId: request.id,
+      requestHash: request.requestHash,
+      decision: 'approve',
+      reviewer: { id: 'reviewer' },
+    })
+
+    // Delay the first checkpoint read until a faster worker has finished
+    // task one, checkpointed task two's approval and relinquished its lease.
+    const get = store.get.bind(store)
+    let nextId: string | undefined
+    vi.spyOn(store, 'get').mockImplementationOnce(async (key) => {
+      const old = await get(key)
+      const next = await workerFor('fast').restore(team(first.adapter), options)
+      expect(next.status?.code).toBe('suspended')
+      nextId = next.pendingApprovals![0]!.id
+      expect(nextId).not.toBe(request.id)
+      expect(first.calls()).toBe(1)
+      return old
+    })
+
+    const slow = scriptedAdapter()
+    await expect(workerFor('slow').restore(team(slow.adapter), options))
+      .rejects.toThrow(/checkpoint changed/i)
+    expect(slow.calls()).toBe(0)
+    const released = await readRecord(runStore, options.runId)
+    expect(released.status).toBe('queued')
+    expect(released.lease).toBeUndefined()
+    const retry = await workerFor('retry').restore(team(slow.adapter), options)
+    expect(retry.status?.code).toBe('suspended')
+    expect(retry.pendingApprovals?.map((p) => p.id)).toEqual([nextId])
+    expect(slow.calls()).toBe(0)
+  })
+
+  it('releases the lease if the checkpoint disappears during acquisition', async () => {
+    const runStore = new MemoryStoreRunStore(new InMemoryStore())
+    const store = new InMemoryStore()
+    const options = { runId: 'removed', checkpoint: { store, runId: 'removed' } }
+    const scripted = scriptedAdapter()
+    await new OpenMultiAgent({
+      runStore,
+      onTaskDispatch: () => ({ action: 'suspend', reason: 'needs review' }),
+    }).runTasks(team(scripted.adapter), TASKS, options)
+
+    const get = store.get.bind(store)
+    vi.spyOn(store, 'get').mockImplementationOnce(async (key) => {
+      const old = await get(key)
+      await store.delete(key)
+      return old
+    })
+    await expect(new OpenMultiAgent({ runStore }).restore(team(scripted.adapter), options))
+      .rejects.toThrow(/checkpoint changed or disappeared/i)
+    expect(scripted.calls()).toBe(0)
+    expect((await readRecord(runStore, options.runId)).lease).toBeUndefined()
+  })
+
   it.each(['memory', 'approval'])('releases the lease if %s restoration fails before dispatch', async (failure) => {
     const runStore = new MemoryStoreRunStore(new InMemoryStore())
     const store = new InMemoryStore()

@@ -96,8 +96,9 @@ export interface ConnectedMCPTools {
 }
 
 /**
- * Build an LLM-safe tool name: MCP and prior examples used `prefix/name`, but
- * Anthropic and other providers reject `/` in tool names.
+ * Build an LLM-safe tool name. MCP allows `.` in tool names and earlier
+ * examples used `prefix/name`, but Anthropic and OpenAI only accept
+ * `[A-Za-z0-9_-]`, so every other character becomes `_`.
  */
 function normalizeToolName(rawName: string, namePrefix?: string): string {
   const trimmedPrefix = namePrefix?.trim()
@@ -105,7 +106,7 @@ function normalizeToolName(rawName: string, namePrefix?: string): string {
     trimmedPrefix !== undefined && trimmedPrefix !== ''
       ? `${trimmedPrefix}_${rawName}`
       : rawName
-  return base.replace(/\//g, '_')
+  return base.replace(/[^A-Za-z0-9_-]/g, '_')
 }
 
 function assertUniqueNormalizedToolNames(
