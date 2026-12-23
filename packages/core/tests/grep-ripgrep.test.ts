@@ -33,6 +33,21 @@ function fakeRg(args: string[]): EventEmitter {
   return child
 }
 
+// Fake `rg` that prints the given output and exits with 2, as real rg does
+// when it cannot read a path or the pattern is invalid.
+function fakeFailingRg(args: string[], stdout: string, stderr: string): EventEmitter {
+  if (args.includes('--version')) return fakeRg(args)
+  const child = new EventEmitter() as EventEmitter & { stdout: EventEmitter; stderr: EventEmitter }
+  child.stdout = new EventEmitter()
+  child.stderr = new EventEmitter()
+  setImmediate(() => {
+    child.stdout.emit('data', Buffer.from(stdout))
+    child.stderr.emit('data', Buffer.from(stderr))
+    child.emit('close', 2)
+  })
+  return child
+}
+
 const { grepTool } = await import('../src/tool/built-in/grep.js')
 
 let tmpDir: string
@@ -72,5 +87,32 @@ describe('grep (ripgrep path)', () => {
 
     expect(result.data.split('\n')).toHaveLength(10)
     expect(result.data).not.toContain('results capped')
+  })
+
+  it('returns the matches it found when some paths could not be read', async () => {
+    spawnMock.mockImplementation((_cmd: string, args: string[]) => fakeFailingRg(
+      args,
+      'src/a.ts:1:hit\n',
+      'rg: ./data: Permission denied (os error 13)\nrg: ./logs: Permission denied (os error 13)\n',
+    ))
+    const result = await grepTool.execute({ pattern: 'hit', path: tmpDir }, context)
+
+    expect(result.isError).toBe(false)
+    expect(result.data).toBe(
+      'src/a.ts:1:hit\n\n'
+      + '(some paths could not be searched: rg: ./data: Permission denied (os error 13))',
+    )
+  })
+
+  it('reports an error when ripgrep fails without output', async () => {
+    spawnMock.mockImplementation((_cmd: string, args: string[]) => fakeFailingRg(
+      args,
+      '',
+      'rg: regex parse error\n',
+    ))
+    const result = await grepTool.execute({ pattern: 'hit', path: tmpDir }, context)
+
+    expect(result.isError).toBe(true)
+    expect(result.data).toBe('ripgrep failed (exit 2): rg: regex parse error')
   })
 })
