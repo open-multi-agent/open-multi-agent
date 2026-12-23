@@ -123,7 +123,7 @@ export class FileStore implements MemoryStore {
         metadata: metadata !== undefined ? { ...metadata } : undefined,
         createdAt: existing?.createdAt ?? new Date(),
       })
-      await this.flush()
+      await this.flushOrRestore(key, existing)
     })
   }
 
@@ -150,7 +150,7 @@ export class FileStore implements MemoryStore {
         metadata: metadata !== undefined ? { ...metadata } : undefined,
         createdAt: existing?.createdAt ?? new Date(),
       })
-      await this.flush()
+      await this.flushOrRestore(key, existing)
       return true
     })
     this.writeChain = run.then(
@@ -181,7 +181,7 @@ export class FileStore implements MemoryStore {
         createdAt: existing?.createdAt ?? new Date(),
         expiresAtTurn,
       })
-      await this.flush()
+      await this.flushOrRestore(key, existing)
     })
   }
 
@@ -198,8 +198,15 @@ export class FileStore implements MemoryStore {
   async delete(key: string): Promise<void> {
     await this.enqueue(async () => {
       await this.ensureLoaded()
-      if (this.data.delete(key)) {
-        await this.flush()
+      if (this.data.has(key)) {
+        const before = new Map(this.data)
+        this.data.delete(key)
+        try {
+          await this.flush()
+        } catch (err) {
+          this.restoreEntries(before)
+          throw err
+        }
       }
     })
   }
@@ -208,8 +215,14 @@ export class FileStore implements MemoryStore {
   async clear(): Promise<void> {
     await this.enqueue(async () => {
       await this.ensureLoaded()
+      const before = new Map(this.data)
       this.data.clear()
-      await this.flush()
+      try {
+        await this.flush()
+      } catch (err) {
+        this.restoreEntries(before)
+        throw err
+      }
     })
   }
 
@@ -334,6 +347,30 @@ export class FileStore implements MemoryStore {
       () => undefined,
     )
     return run
+  }
+
+  /**
+   * Flushes after changing `key`. When the flush fails, nothing reached disk,
+   * so `key` goes back to `previous` (or is removed if it was absent) and the
+   * error is rethrown. Otherwise memory would report a write that was never
+   * persisted, and a later successful flush would persist it anyway.
+   * Overwriting keeps a key's position, so restoring in place keeps insertion
+   * order. delete and clear restore a copy of the entries taken beforehand.
+   */
+  private async flushOrRestore(key: string, previous: MemoryEntry | undefined): Promise<void> {
+    try {
+      await this.flush()
+    } catch (err) {
+      if (previous !== undefined) this.data.set(key, previous)
+      else this.data.delete(key)
+      throw err
+    }
+  }
+
+  /** Replaces the in-memory entries with `entries`, in their original order. */
+  private restoreEntries(entries: Map<string, MemoryEntry>): void {
+    this.data.clear()
+    for (const [k, entry] of entries) this.data.set(k, entry)
   }
 
   private async flush(): Promise<void> {
