@@ -407,6 +407,72 @@ describe('checkpoint v5', () => {
     expect(result.tasks?.[0]?.status).toBe('completed')
   })
 
+  it('hands a journaled final answer to the next agent without repeating the tool', async () => {
+    const store = new CrashingStore()
+    const journal = new InMemoryRunJournal()
+    const effects: string[] = []
+    const worker = sequencedAdapter([toolUseResponse('tu-1', 'A'), textResponse('receipt 123')])
+    const reviewerInputs: string[] = []
+    const tool = defineTool({
+      name: 'commit_effect',
+      description: 'Commit a labelled side effect.',
+      inputSchema: z.object({ label: z.string() }),
+      execute: async ({ label }) => {
+        effects.push(label)
+        // The last snapshot still has this call pending. Only the journal
+        // records its result and the worker's subsequent final response.
+        store.crashed = true
+        return { data: 'committed', isError: false }
+      },
+    })
+    const team = (adapter: LLMAdapter) => new Team({
+      name: 'team',
+      sharedMemoryStore: new InMemoryStore(),
+      agents: [
+        { name: 'worker', model: 'mock-model', adapter, customTools: [tool] },
+        {
+          name: 'reviewer', model: 'mock-model',
+          adapter: {
+            ...worker.adapter,
+            async chat(messages) {
+              reviewerInputs.push(JSON.stringify(messages))
+              return textResponse('reviewed')
+            },
+          },
+        },
+      ],
+    })
+    const abort = new AbortController()
+    await new OpenMultiAgent({
+      onProgress(event) {
+        if (event.type === 'task_complete') abort.abort()
+      },
+    }).runTasks(team(worker.adapter), [
+      ...tasks,
+      { title: 'review', description: 'Check the receipt', assignee: 'reviewer', dependsOn: ['only'] },
+    ], { checkpoint: { store }, journal, abortSignal: abort.signal })
+    expect(worker.calls()).toBe(2)
+    expect(effects).toEqual(['A'])
+    expect(reviewerInputs).toEqual([])
+
+    store.crashed = false
+    const retry = sequencedAdapter([textResponse('different receipt')])
+    const restore = () => new OpenMultiAgent().restore(team(retry.adapter), {
+      checkpoint: { store }, journal,
+    })
+    const result = await restore()
+    expect(result.tasks?.map(task => task.status)).toEqual(['completed', 'completed'])
+    expect(effects).toEqual(['A'])
+    expect(retry.calls()).toBe(0)
+    expect(reviewerInputs).toHaveLength(1)
+    expect(reviewerInputs[0]).toContain('receipt 123')
+
+    await restore()
+    expect(effects).toEqual(['A'])
+    expect(retry.calls()).toBe(0)
+    expect(reviewerInputs).toHaveLength(1)
+  })
+
   it('re-executes the same tool when the journal is not supplied', async () => {
     const crashed = await crashAfterCommit()
 
@@ -531,6 +597,54 @@ describe('journal tail fold', () => {
 
     expect(fold.discardReason).toMatch(/cannot resume from/)
     expect(fold.foldedEvents).toBe(0)
+  })
+
+  it('recovers final text, usage, lineage and truncation across interleaved tasks', () => {
+    const fold = foldJournalTail([staleInFlight()], [
+      {
+        ...baseEvent(5), type: 'assistant/message', origin: 'response',
+        message: {
+          role: 'assistant',
+          content: [{ type: 'text', text: 'part' }, { type: 'text', text: 'ial' }],
+        },
+        stopReason: 'max_tokens', usage: { input_tokens: 2, output_tokens: 3 },
+      },
+      commitEvent(6, 'other'),
+      { ...baseEvent(7), type: 'turn/end', turn: 2, outcome: 'completed' },
+    ], 4, 'run-1')
+
+    expect(fold.discardReason).toBeUndefined()
+    expect(fold.tasks[0]).toMatchObject({
+      phase: 'completed', finalOutput: 'partial', truncated: true,
+      journalSeq: 7, turns: 2, tokenUsage: { input_tokens: 3, output_tokens: 4 },
+    })
+    expect(fold.tasks[0]?.conversationLineage?.at(-1)).toEqual([[5], [5]])
+  })
+
+  it('rejects a completion without its own terminal model response', () => {
+    const answer = {
+      ...baseEvent(6), type: 'assistant/message', origin: 'response',
+      message: { role: 'assistant', content: [{ type: 'text', text: 'done' }] },
+    } as const
+    const end = { ...baseEvent(7), type: 'turn/end', turn: 2, outcome: 'completed' } as const
+    const invalid: RunEvent[][] = [
+      [end],
+      [{ ...answer, origin: 'seed' }, { ...end, turn: 1 }],
+      [answer, { ...end, turn: 3 }],
+      [answer, { ...end, attempt: 2 }],
+      [{ ...answer, runId: 'other' }, { ...end, runId: 'other' }],
+      [assistantToolUseEvent(6), end],
+      [answer, end, { ...end, seq: 8 }],
+    ]
+    for (const events of invalid) {
+      const snapshot = [staleInFlight()]
+      const fold = foldJournalTail(snapshot, events, 4, 'run-1')
+      expect(fold.discardReason).toBeDefined()
+      expect(fold.tasks).toBe(snapshot)
+    }
+    const input = { ...baseEvent(5), type: 'user/message', origin: 'input',
+      message: { role: 'user', content: [{ type: 'text', text: 'continue' }] } } as const
+    expect(foldJournalTail([inFlight()], [input, answer, end], 4).discardReason).toBeDefined()
   })
 
   it('ignores events belonging to another task or a delegated child', () => {

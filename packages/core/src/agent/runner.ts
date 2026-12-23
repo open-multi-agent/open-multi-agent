@@ -64,6 +64,7 @@ import {
   describeOutputLimit,
   hitOutputLimit,
 } from './output-truncation.js'
+import { extractText } from './response-content.js'
 import { findRewrite, releaseThinking, type ReleasedBlock } from './stale-thinking.js'
 import { emitTrace, generateSpanId } from '../utils/trace.js'
 import { mergeAbortSignals } from '../utils/abort.js'
@@ -339,14 +340,6 @@ export interface AgentBackend {
 // ---------------------------------------------------------------------------
 // Internal helpers
 // ---------------------------------------------------------------------------
-
-/** Extract every TextBlock from a content array and join them. */
-function extractText(content: readonly ContentBlock[]): string {
-  return content
-    .filter((b): b is TextBlock => b.type === 'text')
-    .map(b => b.text)
-    .join('')
-}
 
 /**
  * Render tool arguments as a single span attribute. Trace attributes are

@@ -196,6 +196,13 @@ after a tool commit but before `turn/end`. A matching `turn/end` records the
 same turn number. Seed messages and requests that fail before returning a
 response do not consume a turn.
 
+If the journal contains the final assistant response and its matching
+`turn/end` with outcome `completed`, restore can finish the worker from that
+answer and pass it to dependent tasks. This preserves earlier tool commits
+even when the last snapshot still lists the call as pending. The response
+and completion must come from the same run, task, agent, attempt and turn,
+with no open tool calls. A response alone cannot establish completion.
+
 Folding is defensive. An event has to name a task the snapshot is resuming
 (matched on task **and** assignee, so a delegated child's events never land in
 its parent's state), extend the journal append-only, be anchored by the state it
