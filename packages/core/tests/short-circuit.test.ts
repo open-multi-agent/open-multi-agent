@@ -27,6 +27,10 @@ describe('isSimpleGoal', () => {
       'List apples, oranges, pears, plums, and grapes',
       '你好，回一个字：哈',
       'Fix the typo in the README',
+      'If the check fails, then write a warning',
+      'Explain how to read orders.csv, then write revenue.md',
+      'Read the rows for Monday, then Tuesday',
+      'Write "Read the file, then review it" on the label',
     ]
 
     for (const goal of simpleGoals) {
@@ -39,6 +43,15 @@ describe('isSimpleGoal', () => {
   describe('returns false for complex goals', () => {
     it('goal with explicit sequencing (first…then)', () => {
       expect(isSimpleGoal('First design the API schema, then implement the endpoints')).toBe(false)
+    })
+
+    it.each([
+      'Read orders.csv, then write revenue.md',
+      'Read "sales data.csv", then write revenue.md',
+      'Please analyze the data, THEN review the findings',
+      'Build it, then test it',
+    ])('recognizes consecutive actions without a first marker: "%s"', (goal) => {
+      expect(isSimpleGoal(goal)).toBe(false)
     })
 
     it('goal with numbered steps', () => {
@@ -487,6 +500,28 @@ describe('runTeam short-circuit', () => {
     expect(result.success).toBe(true)
     // Complex goal should go through coordinator
     expect(result.agentResults.has('coordinator')).toBe(true)
+  })
+
+  it('lets the coordinator assign the write step after a read-only analysis (#829)', async () => {
+    mockAdapterResponses = [
+      JSON.stringify([
+        { title: 'Analyze', description: 'Calculate revenue', assignee: 'analyst' },
+        { title: 'Write', description: 'Save the total', assignee: 'writer', dependsOn: ['Analyze'] },
+      ]),
+      'Done',
+    ]
+    const oma = new OpenMultiAgent({ defaultModel: 'mock-model' })
+    const team = oma.createTeam('t', teamCfg([
+      { ...agentConfig('analyst', 'Work out figures from the evidence and check them.'), tools: ['file_read'] },
+      { ...agentConfig('writer', 'Write the requested file.'), tools: ['file_read', 'file_write'] },
+    ]))
+
+    const result = await oma.runTeam(team, 'Work out revenue per region from orders.csv, then write revenue.md with the total.')
+
+    expect(result.success).toBe(true)
+    expect(result.routingDecision?.mode).toBe('team')
+    expect(result.agentResults.has('analyst')).toBe(true)
+    expect(result.agentResults.has('writer')).toBe(true)
   })
 
   it('selects best-matching agent for simple goals', async () => {
