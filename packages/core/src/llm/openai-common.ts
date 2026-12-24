@@ -16,6 +16,7 @@ import type {
   ChatCompletionToolMessageParam,
   ChatCompletionUserMessageParam,
 } from 'openai/resources/chat/completions/index.js'
+import type { CompletionUsage } from 'openai/resources/completions.js'
 
 import type {
   ContentBlock,
@@ -25,12 +26,14 @@ import type {
   ReasoningBlock,
   TextBlock,
   ThinkingConfig,
+  TokenUsage,
   ToolResultContentPart,
   ToolUseBlock,
 } from '../types.js'
 import { UnsupportedToolCallError, UnsupportedToolResultContentError } from '../errors.js'
 import { extractToolCallsFromText } from '../tool/text-tool-extractor.js'
 import { toolResultContentParts } from '../tool/result.js'
+import { callUsage } from '../utils/usage.js'
 import { reasoningBlockToInlineText, resolveReasoningOutboundMaxChars, type ReasoningOutboundOptions } from './reasoning-fallback.js'
 
 // ---------------------------------------------------------------------------
@@ -614,11 +617,30 @@ export function fromOpenAICompletion(
     content,
     model: completion.model,
     stop_reason: stopReason,
-    usage: {
-      input_tokens: completion.usage?.prompt_tokens ?? 0,
-      output_tokens: completion.usage?.completion_tokens ?? 0,
-    },
+    usage: fromOpenAIUsage(completion.usage),
   }
+}
+
+/**
+ * Convert a Chat Completions `usage` object, from a response or the last chunk
+ * of a stream. Its `prompt_tokens` already includes cached tokens.
+ *
+ * The OpenAI format puts cache hits in `prompt_tokens_details`. DeepSeek also
+ * sends `prompt_cache_hit_tokens` and Moonshot a top-level `cached_tokens`,
+ * which are read when the nested field is missing.
+ */
+export function fromOpenAIUsage(usage: CompletionUsage | null | undefined): TokenUsage {
+  const reported = usage as (CompletionUsage & {
+    readonly prompt_cache_hit_tokens?: number
+    readonly cached_tokens?: number
+  }) | null | undefined
+  return callUsage(
+    reported?.prompt_tokens ?? 0,
+    reported?.completion_tokens ?? 0,
+    reported?.prompt_tokens_details?.cached_tokens
+      ?? reported?.prompt_cache_hit_tokens
+      ?? reported?.cached_tokens,
+  )
 }
 
 /**

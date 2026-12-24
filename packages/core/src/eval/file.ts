@@ -43,6 +43,8 @@ const scorerIdentitySchema = z.object({
 const tokenUsageSchema = z.object({
   input_tokens: z.number().int().nonnegative(),
   output_tokens: z.number().int().nonnegative(),
+  // Usage can come from a custom target, so an unusable count is dropped, not refused.
+  cache_read_input_tokens: z.number().int().nonnegative().optional().catch(undefined),
 })
 
 const costSchema = z.object({

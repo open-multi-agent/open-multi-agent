@@ -8,6 +8,7 @@
  * per-task prompt construction ({@link buildTaskPrompt}).
  */
 
+import { randomUUID } from 'node:crypto'
 import type { RunOptions } from '../agent/runner.js'
 import type {
   AgentConfig,
@@ -49,7 +50,8 @@ import {
 } from './run-context.js'
 import { InvalidTaskRequirementsError } from '../errors.js'
 import { validateTaskRequirements } from './agent-selector.js'
-import { recordRunUsage, buildCostEstimateContext } from './budget.js'
+import { recordRunUsage, buildCostEstimateContext, closeBudget, findExceededBudget } from './budget.js'
+import { addUsage, subtractUsage } from '../utils/usage.js'
 import {
   routeMatches,
   withModelRoute,
@@ -285,6 +287,13 @@ export async function saveRunCheckpoint(queue: TaskQueue, ctx: RunContext): Prom
       messageBus: ctx.team.snapshotMessageBus(),
       ...(sharedMem ? { turnCount: sharedMem.getTurnCount() } : {}),
       completedTaskResults,
+      spent: [...active.countedInFlight.values()].reduce(
+        (rest, counted) => ({
+          usage: subtractUsage(rest.usage, counted.usage),
+          cost: Math.max(0, rest.cost - counted.cost),
+        }),
+        { usage: ctx.cumulativeUsage, cost: ctx.cumulativeCost },
+      ),
       pendingApprovals: [...pendingApprovals.values()],
       approvalDecisions: [...active.approvalDecisions.values()],
     }
@@ -829,6 +838,9 @@ export async function executeQueue(
     requestStop('Skipped: run aborted.')
   }
 
+  // Called on every pass of the loop, so it may request a stop only once. Each
+  // request wakes the loop, and a loop that is always awake never yields to the
+  // timers and I/O its in-flight tasks are waiting for.
   const requestTerminalGateStop = (): boolean => {
     const dispatchGate = evaluateDispatchGate(ctx, inFlight.size)
     if (dispatchGate === 'abort') {
@@ -845,7 +857,9 @@ export async function executeQueue(
       return true
     }
     if (dispatchGate === 'budget') {
-      requestStop(ctx.budgetExceededReason ?? 'Skipped: token budget exceeded.')
+      if (!stopDispatch) {
+        requestStop(ctx.budgetExceededReason ?? 'Skipped: token budget exceeded.')
+      }
       return true
     }
     return false
@@ -907,6 +921,19 @@ export async function executeQueue(
   }
 
   try {
+    // A restored run can already be over a budget. What was running may finish, as
+    // it would have if the run had not stopped. Nothing else starts.
+    const exceeded = ctx.checkpoint?.restoredSpent ? findExceededBudget(ctx, 'restore') : undefined
+    if (exceeded) {
+      for (const { id } of queue.list()) {
+        const status = queue.get(id)!.status
+        if ((status === 'pending' || status === 'blocked') && !ctx.checkpoint!.dispatchedTaskIds!.has(id)) {
+          queue.skip(id, exceeded.message)
+        }
+      }
+      if (queue.isComplete()) closeBudget(ctx, exceeded, 'restore')
+    }
+
     while (true) {
       // Legacy approval is checked only between complete rounds.
       if (legacyRoundMode && ctx.abortSignal?.aborted) {
@@ -941,7 +968,8 @@ export async function executeQueue(
           dispatchErrors.length = 0
         }
 
-        if (ctx.outcomeStatus?.code === 'suspended') requestSuspend()
+        // Not requestSuspend(): that would wake the loop again on every pass.
+        if (ctx.outcomeStatus?.code === 'suspended') suspendDispatch = true
 
         // A durable suspension drains work that was already admitted but
         // preserves every not-yet-started task for restore.
@@ -1045,7 +1073,12 @@ export async function executeQueue(
           }
         }
 
-        if (config.onTaskDispatch && assigned.assignee) {
+        // Resuming a task is not a new dispatch, so nobody is asked about it again.
+        if (
+          config.onTaskDispatch
+          && assigned.assignee
+          && !ctx.checkpoint?.dispatchedTaskIds?.has(assigned.id)
+        ) {
           const taskSnapshot = queue.snapshot().tasks.find((task) => task.id === assigned.id)
           if (!taskSnapshot) throw new Error(`Task "${assigned.id}" has no approval snapshot.`)
           const content = {
@@ -1369,6 +1402,8 @@ export async function executeQueue(
           identity: ctx.identity,
           runId: ctx.runId,
           taskId: task.id,
+          // One per dispatch, so a gate sees a restored task as new work.
+          executionId: randomUUID(),
           traceAgent: assignee,
           ...(ctx.traceRuntime ? {
             traceRuntime: ctx.traceRuntime,
@@ -1542,6 +1577,7 @@ export async function executeQueue(
           const costAttempts = routedConfigs.length > 1
             ? attemptUsages
             : [{ usage: result.tokenUsage, config: workerEffectiveConfig }]
+          const costBefore = ctx.cumulativeCost
           for (const attemptUsage of costAttempts) {
             const budgetError = recordRunUsage(ctx, attemptUsage.usage, buildCostEstimateContext({
               agentName: assignee,
@@ -1554,6 +1590,10 @@ export async function executeQueue(
               taskSpan?.event('budget_exhausted', {})
             }
           }
+          ctx.checkpoint?.countedInFlight.set(task.id, {
+            usage: costAttempts.reduce((sum, { usage }) => addUsage(sum, usage), ZERO_USAGE),
+            cost: ctx.cumulativeCost - costBefore,
+          })
         } catch (error) {
           const message = errorMessage(error)
           ctx.agentResults.set(`${assignee}:${task.id}`, {
@@ -1638,6 +1678,7 @@ export async function executeQueue(
           }
 
           ctx.checkpoint?.inFlightTasks.delete(task.id)
+          ctx.checkpoint?.countedInFlight.delete(task.id)
           const completedTask = queue.complete(task.id, effective.output)
           completedThisRound.push(completedTask)
           await saveRunCheckpoint(queue, ctx)
@@ -1664,6 +1705,7 @@ export async function executeQueue(
         } else {
           await applyRecoveryAtOutcome(queue, task, result, undefined, ctx)
           ctx.checkpoint?.inFlightTasks.delete(task.id)
+          ctx.checkpoint?.countedInFlight.delete(task.id)
           queue.fail(task.id, result.output)
           taskSpan?.end({
             status: result.status ?? statusOnly('error', result.output),

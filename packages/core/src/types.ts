@@ -233,13 +233,21 @@ export type AgentRunInput = string | readonly LLMMessage[]
  */
 export type AgentPromptInput = string | readonly ContentBlock[]
 
-/** Context management strategy for long-running agent conversations. */
+/**
+ * Context management strategy for long-running agent conversations.
+ *
+ * Token counts here (`maxTokens`, and `estimatedTokens` for a custom function)
+ * are the input tokens the provider reported for the previous call, including
+ * the system prompt and tool definitions, plus an estimate of what the
+ * conversation gained since. Without a report, as on the first call of a run,
+ * the whole conversation is estimated at four characters per token.
+ */
 export type ContextStrategy =
   | { type: 'sliding-window'; maxTurns: number }
   | { type: 'summarize'; maxTokens: number; summaryModel?: string }
   | {
       type: 'compact'
-      /** Estimated token threshold that triggers compaction. Compaction is skipped when below this. */
+      /** Token threshold that triggers compaction. Compaction is skipped when below this. */
       maxTokens: number
       /** Number of recent turn pairs (assistant+user) to keep intact. Default: 4. */
       preserveRecentTurns?: number
@@ -263,10 +271,16 @@ export type ContextStrategy =
     ) => Promise<LLMMessage[]> | LLMMessage[]
   }
 
-/** Token accounting for a single API call. */
+/** Token accounting for one API call, or the sum of several. */
 export interface TokenUsage {
+  /** All input tokens, including those read from or written to a prompt cache. */
   readonly input_tokens: number
   readonly output_tokens: number
+  /**
+   * The part of `input_tokens` the provider read from its prompt cache. Absent
+   * when the provider did not report it, so `0` means a reported miss.
+   */
+  readonly cache_read_input_tokens?: number
 }
 
 /**
@@ -477,6 +491,12 @@ export interface ApprovalDecisionRecord {
   readonly scope: ApprovalScope
   readonly requestHash: string
   readonly decision: 'approved' | 'rejected'
+  /**
+   * The reviewer's explanation of a rejection, verbatim. For a rejected tool
+   * call the model reads it in the denied tool result. It is not part of the
+   * reviewed content or its hash.
+   */
+  readonly reason?: string
   readonly reviewer: ApprovalReviewer
   readonly decidedAt: string
 }
@@ -494,6 +514,13 @@ export interface ApprovalDecisionInput {
   /** Reviewer-side optimistic binding to the exact request that was inspected. */
   readonly requestHash: string
   readonly decision: 'approve' | 'reject'
+  /**
+   * Plain-text explanation of a rejection, up to `MAX_APPROVAL_REASON_CHARS`
+   * characters. A blank string counts as no reason. It is refused with
+   * `approve`, which runs exactly the reviewed content: a condition written
+   * here would have no effect.
+   */
+  readonly reason?: string
   readonly reviewer: ApprovalReviewer
 }
 
@@ -690,6 +717,20 @@ export interface ToolCallContext {
   readonly taskId?: string
   /** Stable model-issued ID for this tool call, when available. */
   readonly toolCallId?: string
+  /**
+   * Identifies the work this call belongs to: one task, including its retries
+   * and the agents it delegates to, or one agent run outside a task.
+   * `restore()` continues a task under a new ID.
+   */
+  readonly executionId?: string
+  /**
+   * True when `suspend` can pause the run at this call. Otherwise `suspend`
+   * fails the call: in a task without a checkpoint, in an agent reached through
+   * `delegate_to_agent`, and outside a task. Two conditions are only checked
+   * when the call suspends, and end the run with an error when they do not hold:
+   * the store supports `compareAndSet`, and `input` is plain JSON.
+   */
+  readonly canSuspend?: boolean
 }
 
 /** Decision returned by the optional per-call tool gate. */
@@ -2580,6 +2621,13 @@ export interface RestoreOptions extends RunTasksOptions {
    * `synthesis_failed` event.
    */
   readonly coordinator?: CoordinatorConfig
+  /**
+   * Judge roster used to resume a `runTeam` run. Re-supply the
+   * {@link RunTeamOptions.verifyJudges} of the original call: without it,
+   * restore throws when an unfinished task has to be verified. A `runTasks`
+   * run ignores it: pass the original tasks to `restore()` instead.
+   */
+  readonly verifyJudges?: readonly AgentConfig[]
 }
 
 /** Serializable form of a {@link MemoryEntry}. */
@@ -2642,6 +2690,12 @@ export interface TaskSnapshot {
   readonly retryBackoff?: number
   readonly supersededByRevision?: number
   readonly recoveredByRevision?: number
+  /**
+   * Present when the task's result has to be verified. Judges, `verdictSchema`,
+   * and `judgePrompt` are live configuration, which
+   * {@link OpenMultiAgent.restore} needs to be given again.
+   */
+  readonly verify?: Pick<ConsensusVerifyOptions, 'mode' | 'quorum' | 'maxRounds' | 'onDissent'>
 }
 
 /** Legacy serializable state of a {@link TaskQueue}. */
@@ -2753,6 +2807,14 @@ export interface InFlightTaskCheckpoint {
   readonly budgetExceeded?: boolean
   /** Whether the last model response stopped at its output token limit. */
   readonly truncated?: boolean
+  /**
+   * Input tokens the provider reported for the last request, and how many of
+   * {@link conversationMessages}, from the first on, it carried. A restored task
+   * needs both to keep comparing its `contextStrategy` threshold with reported
+   * usage. Written only when that strategy has a token threshold and usage was
+   * reported.
+   */
+  readonly lastRequest?: { readonly inputTokens: number; readonly messageCount: number }
 }
 
 interface CheckpointSnapshotBase {
@@ -2771,6 +2833,12 @@ interface CheckpointSnapshotBase {
    */
   readonly turnCount?: number
   readonly completedTaskResults: readonly CompletedTaskCheckpoint[]
+  /**
+   * What the run has counted toward its budgets, without the tasks in
+   * `inFlightTasks`: those are counted when they finish. Checkpoints from version
+   * 1.28.1 and earlier do not have it.
+   */
+  readonly spent?: { readonly usage: TokenUsage; readonly cost: number }
 }
 
 /** Legacy checkpoint schema, retained for read compatibility. */

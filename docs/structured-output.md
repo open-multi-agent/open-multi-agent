@@ -33,7 +33,10 @@ Every agent with an `outputSchema` uses this path, in both modes:
 4. When parsing or validation fails, the agent asks once more with the error
    message appended to the conversation. A second failure returns a failed
    result with `StructuredOutputValidationError`; see
-   [errors](errors.md#structuredoutputvalidationerror).
+   [errors](errors.md#structuredoutputvalidationerror). The model may call tools
+   again before it answers. If one of those calls has to wait for
+   [approval](durable-approvals.md), the run suspends, and the reply after
+   `restore()` is checked like a first reply.
 
 `stream()` checks the reply the same way once the first attempt ends, but the
 corrective call is not streamed, so the `text` events a caller has seen may be

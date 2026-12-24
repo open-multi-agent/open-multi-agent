@@ -8,6 +8,7 @@
 
 import { randomUUID } from 'node:crypto'
 import type {
+  ConsensusVerifyOptions,
   PlanPatch,
   PlanRevision,
   Task,
@@ -137,13 +138,22 @@ export class TaskQueue {
    * Restores that resume execution should pass `{ resetInProgress: true }` so
    * a task that was running during a crash becomes runnable again once its
    * dependencies are satisfied.
+   *
+   * A snapshot holds no judges, so a task comes back without its `verify` unless
+   * `verify` maps its ID to one.
    */
   static fromSnapshot(
     snapshot: TaskQueueSnapshot,
-    options: { readonly resetInProgress?: boolean } = {},
+    options: {
+      readonly resetInProgress?: boolean
+      readonly verify?: ReadonlyMap<string, ConsensusVerifyOptions>
+    } = {},
   ): TaskQueue {
     const queue = new TaskQueue()
-    const tasks = snapshot.tasks.map((task) => TaskQueue.taskFromSnapshot(task))
+    const tasks = snapshot.tasks.map((task): Task => {
+      const verify = options.verify?.get(task.id)
+      return { ...TaskQueue.taskFromSnapshot(task), ...(verify !== undefined ? { verify } : {}) }
+    })
     const restored = options.resetInProgress
       ? TaskQueue.resetRestoredInProgress(tasks)
       : tasks
@@ -375,7 +385,11 @@ export class TaskQueue {
 
   /** Roll back an unpublished plan patch while preserving queue listeners. */
   restorePlanSnapshot(snapshot: TaskQueueSnapshot): void {
-    const restored = TaskQueue.fromSnapshot(snapshot)
+    const verify = new Map<string, ConsensusVerifyOptions>()
+    for (const task of this.tasks.values()) {
+      if (task.verify !== undefined) verify.set(task.id, task.verify)
+    }
+    const restored = TaskQueue.fromSnapshot(snapshot, { verify })
     this.tasks.clear()
     for (const task of restored.list()) this.tasks.set(task.id, task)
     this.planRevision = restored.planRevision
@@ -795,6 +809,19 @@ export class TaskQueue {
       ...(task.recoveredByRevision !== undefined
         ? { recoveredByRevision: task.recoveredByRevision }
         : {}),
+      ...(task.verify !== undefined ? { verify: TaskQueue.verifyToSnapshot(task.verify) } : {}),
+    }
+  }
+
+  /** Name every field: whatever else a `verify` holds must not reach a store. */
+  private static verifyToSnapshot(verify: ConsensusVerifyOptions): NonNullable<TaskSnapshot['verify']> {
+    const { mode, quorum, maxRounds, onDissent } = verify
+    return {
+      ...(mode !== undefined ? { mode } : {}),
+      // `maxRounds: Infinity` works in a run but is not JSON, which approvals require.
+      ...(Number.isFinite(quorum) ? { quorum } : {}),
+      ...(Number.isFinite(maxRounds) ? { maxRounds } : {}),
+      ...(onDissent !== undefined ? { onDissent } : {}),
     }
   }
 

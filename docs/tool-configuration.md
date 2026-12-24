@@ -244,6 +244,8 @@ This holds uniformly across `runAgent`, `runTeam` / `runTasks`, the `runTeam` si
 - **`bash` is not sandboxed.** Granting it gives the agent arbitrary shell on the host (see [sandbox and shell execution](sandbox-and-shell.md)). Only the filesystem tools are path-contained.
 - **Tool output flows to your model provider.** Every tool result is appended to the conversation and sent to the configured LLM on the next turn. Anything a tool reads — file contents, command output, fetched pages — leaves your process and reaches the provider. Grant read access deliberately.
 
+**Tool calls from one model turn run at the same time, except file calls on the same path.** `file_read`, `file_write`, and `file_edit` calls that name the same path run one after another in call order, so several edits to one file in one turn all apply. Behind an [`onToolCall`](#per-call-gating-with-ontoolcall) gate, the order is the one in which the gate allows them. `bash` commands and custom tools do not wait for these calls or for each other.
+
 **Custom / runtime tools are exempt from the grant requirement** — registering them _is_ the grant. Tools passed via `customTools` or `agent.addTool()` are always available (they still respect `disallowedTools`); see [_Custom tools_](#custom-tools). **`delegate_to_agent`** (team orchestration handoff) follows the default-deny rule like any other built-in: grant it with `tools: ['delegate_to_agent']` on each agent you want to be able to delegate, and see [_Delegation with `delegate_to_agent`_](#delegation-with-delegate_to_agent) for the extra registration rule that applies to it.
 
 ### Restoring the previous "all tools" behavior
@@ -425,7 +427,7 @@ import type { ToolCallContext, ToolCallDecision } from '@open-multi-agent/core'
 const orchestrator = new OpenMultiAgent({
   // Orchestrator-level default, inherited by any agent that sets no gate of its own.
   onToolCall: async (ctx: ToolCallContext): Promise<ToolCallDecision> => {
-    // ctx: { toolName, input (post-validation), agentName, consequential?, runId?, taskId?, toolCallId? }
+    // ctx: { toolName, input (post-validation), agentName, consequential?, runId?, taskId?, toolCallId?, executionId?, canSuspend? }
     if (ctx.toolName !== 'bash') return { action: 'allow' }
     if (/^\s*rm\b/.test(String(ctx.input.command))) {
       return { action: 'deny', reason: 'rm is blocked' }
@@ -438,7 +440,7 @@ const orchestrator = new OpenMultiAgent({
 Key semantics:
 
 - **`deny` returns a structured error `ToolResult`; it never throws.** The model sees the `reason` as a normal tool error and can adapt (try a safer command, ask the user, stop) rather than crashing the run. A gate that throws or returns an invalid decision is turned into an error result too (fail closed).
-- **`suspend` is durable and returns control.** In a checkpointed built-in LLM task, `{ action: 'suspend' }` saves the exact invocation and returns a top-level `suspended` result. Record a decision with `decideApproval()`, then call `restore()`. Without a resumable checkpoint and atomic store, the call fails closed and the tool does not run. See [durable approvals](durable-approvals.md).
+- **`suspend` is durable and returns control.** In a checkpointed built-in LLM task, `{ action: 'suspend' }` saves the exact invocation and returns a top-level `suspended` result. Record a decision with `decideApproval()`, then call `restore()`. A rejection can carry a [reason](durable-approvals.md#explain-a-rejection), which the model reads like the one from `deny`. Without a resumable checkpoint and atomic store, the call fails closed and the tool does not run. `ctx.canSuspend` tells the gate in advance whether there is one to resume from. See [durable approvals](durable-approvals.md).
 - **Inline human-in-the-loop still works.** `await` your own CLI prompt, Slack button, or web dialog, then return `allow` or `deny` in the same callback lifetime. The framework prescribes no review channel.
 - **Agent overrides orchestrator.** `AgentConfig.onToolCall` beats `OrchestratorConfig.onToolCall` for that agent, so a team can set a default policy while one specialist tightens or relaxes it. A standalone `new Agent({ ..., onToolCall })` wires the gate straight into its executor.
 - **Runs after the name-based grant.** Default-deny / allowlist / denylist resolution runs **first**; a tool that is not granted is refused before the gate is reached, so the gate only ever sees calls to already-reachable tools. Custom tools and MCP tools route through the same executor, so they are gated too.

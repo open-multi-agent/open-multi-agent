@@ -350,6 +350,17 @@
       "level": "advanced"
     },
     {
+      "id": "suspend-after",
+      "path": "patterns/suspend-after.ts",
+      "title": "Suspend After",
+      "description": "Stop an agent that keeps working without progress after a set number of tool calls, then approve or reject with a reason it can act on.",
+      "section": "goal",
+      "goal": "production-controls",
+      "capabilities": ["run-tasks", "custom-tools", "tool-gating"],
+      "format": "script",
+      "level": "advanced"
+    },
+    {
       "id": "plan-replay",
       "path": "patterns/plan-replay.ts",
       "title": "Plan Replay",

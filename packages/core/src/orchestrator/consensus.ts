@@ -22,11 +22,11 @@ import { AgentPool } from '../agent/pool.js'
 import type { Team } from '../team/team.js'
 import { extractJSON, validateOutput } from '../agent/structured-output.js'
 import { emitTrace, generateSpanId } from '../utils/trace.js'
+import { addUsage } from '../utils/usage.js'
 import { statusOnly } from '../observability/status.js'
 import type { TraceRuntime, TraceSpan } from '../observability/runtime.js'
 import {
   ZERO_USAGE,
-  addUsage,
   DEFAULT_MAX_CONCURRENCY,
   DEFAULT_MODEL,
   type RunContext,

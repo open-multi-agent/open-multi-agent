@@ -3,9 +3,9 @@
 An agent loop that is allowed to run forever eventually will. This page
 collects every ceiling OMA enforces on its own execution: how many turns an
 agent may take, how long a run and a single model call may take, when a
-repeating agent is stopped, and how token and cost budgets are accounted and
-enforced. For each one it states the layer it acts on, its default, and exactly
-what a caller observes when it trips.
+repeating agent is stopped, when a task stops to ask a person, and how token and
+cost budgets are accounted and enforced. For each one it states the layer it
+acts on, its default, and exactly what a caller observes when it trips.
 
 Two properties hold across all of them and are easy to get wrong:
 
@@ -24,7 +24,7 @@ Two properties hold across all of them and are easy to get wrong:
 | One LLM call | `maxTokens`, `callTimeoutMs` |
 | One agent turn | `maxTokenBudget` on the agent, `loopDetection` |
 | One agent run | `maxTurns`, `timeoutMs`, `maxTokenBudget` on the agent |
-| One task | Run-level token and cost accounting after each attempt |
+| One task | Run-level token and cost accounting after each attempt, `suspendAfter()` |
 | One orchestrator run | `maxTokenBudget`, `maxCostBudget`, `maxConcurrency`, `maxDelegationDepth` |
 | One team's runs | `maxConcurrency` on `TeamConfig`, narrowing the orchestrator cap |
 
@@ -134,6 +134,88 @@ carries `loopDetected: true`, but like `maxTurns` exhaustion it is **not** a
 failure: `success` stays `true`. Check the flag if a truncated answer must not
 be treated as a finished one.
 
+## Stopping to ask a person: `suspendAfter()`
+
+Loop detection needs an agent to repeat itself. An agent can also be stuck while
+every call is different and none of them fails. `suspendAfter()` builds an
+[`onToolCall`](hooks-and-callbacks.md#ontoolcall) gate that stops a task after a
+fixed amount of work, so a person can decide whether it goes on. The rule is a
+count and a clock. The model has no part in it.
+
+```typescript
+import { OpenMultiAgent, suspendAfter } from '@open-multi-agent/core'
+
+const orchestrator = new OpenMultiAgent({
+  onToolCall: suspendAfter({
+    toolCalls: 40,
+    elapsedMs: 5 * 60_000,
+    gate: applicationToolPolicy, // optional: the gate you already have
+  }),
+})
+```
+
+Set `toolCalls`, `elapsedMs`, or both. The first call past a limit does not run.
+The run ends with `status.code === 'suspended'` and that call in
+`pendingApprovals`, and continues through the usual
+[decide and restore](durable-approvals.md#suspend-decide-and-restore) steps:
+
+- **Approve** to run that same call and let the agent continue.
+- **Reject** with a [reason](durable-approvals.md#explain-a-rejection) to leave
+  the call out. The model reads the reason and can skip the step or try another
+  way.
+
+Either decision starts the count and the clock again.
+
+How the count works:
+
+- **Per task, delegated work included.** Every call that reaches the gate from
+  the task's agent, or from an agent it delegates to, counts, including one that
+  `gate` denies. A [retry](task-scheduling.md#task-retry-boundaries) continues the
+  count. Calls refused before the gate, such as an ungranted tool or invalid
+  input, do not count.
+- **The clock starts at the first counted call** and is read when a call
+  arrives. It never interrupts a running tool or model call; `timeoutMs` and
+  `callTimeoutMs` do that. The time a reviewer takes is not counted.
+- **One question at a time.** When the model issues several calls in one turn,
+  the first one past the limit waits. The others in that turn still run.
+- **Every `restore()` starts at zero.** The gate keeps the count in memory for one
+  execution of the task. After a crash, `restore()` replays completed calls
+  without asking the gate, so a task that had made 39 of 40 calls gets 40 more.
+
+Not every call can wait for a person. Past the limit, one that cannot is refused,
+and the model is told to answer with what it has:
+
+- **An agent reached through `delegate_to_agent`** gets no more calls. The next
+  call of the task that delegated to it waits for a person. If that task makes no
+  more calls, it finishes without asking.
+- **A task without a checkpoint** gets no more calls until it ends.
+- **An agent run outside a task**, such as `runAgent()`, gets no more calls until
+  it ends. Each run has its own count. The judges and revisions of a task's
+  `verify` are such runs, so they do not count toward the task.
+
+Before you rely on it:
+
+- `maxTurns` still ends an agent without asking anyone, and its default is `10`.
+  Raise it on agents that should stop and ask first.
+- To ask, the run needs a checkpoint and a
+  [store that can decide atomically](durable-approvals.md#store-requirements).
+  Any call can be the one that waits, so every tool's validated input has to be
+  [plain JSON](durable-approvals.md#exact-content-binding).
+- An agent with its own `onToolCall` does not use the orchestrator's gate, and
+  each `suspendAfter()` gate keeps its own count. Agents that delegate to each
+  other need to share one gate for the count to cover both.
+- Pass your own gate as `gate` instead of calling the returned gate from it. If
+  calls of one turn reach it at different times, it can ask about each of them.
+- Without `gate`, every call within the limits is allowed.
+  [`requireConsequentialConfirmation`](tool-configuration.md#opt-in-confirmation)
+  takes that `allow` as the confirmation, so pass a `gate` that decides
+  consequential calls.
+
+The request's `reason` tells the reviewer how many calls and seconds the task
+used. Pass `reason: ({ toolCalls, elapsedMs }) => string` to write your own. The
+no-key [`suspend-after`](../packages/core/examples/patterns/suspend-after.ts)
+example shows one approval and one rejection.
+
 ## Token and cost budgets
 
 `maxTokenBudget` caps cumulative input plus output tokens. `maxCostBudget` caps
@@ -194,6 +276,12 @@ For task retry, a budget outcome is **terminal**: `errorInfo.retryable` is
   against the run ceiling exactly like `runAgent()` does.
 - **The coordinator** checks the budget before decomposition output is priced
   and again before synthesis runs.
+- **`restore()`** continues the count, so a run cannot spend its budget again
+  after a crash or an approval. If the run is already over its budget, tasks
+  that were running finish and the others are skipped. To continue such a run,
+  restore it with a higher ceiling. Checkpoints from version 1.28.1 and earlier
+  hold no count: `restore()` adds up the tokens of their completed tasks, and
+  the cost starts at zero.
 
 Reaching the ceiling mid-turn does not leave the conversation malformed. The
 runner defers its break until the pending `tool_result` blocks are appended, so
@@ -208,15 +296,22 @@ none. You supply the pricing.
 ```typescript
 import { OpenMultiAgent, type CostEstimateContext, type TokenUsage } from '@open-multi-agent/core'
 
-const priceTable: Record<string, { input: number; output: number }> = {
-  'claude-sonnet-4-6': { input: 3 / 1_000_000, output: 15 / 1_000_000 },
+const priceTable: Record<string, { input: number; cachedInput: number; output: number }> = {
+  'claude-sonnet-4-6': {
+    input: 3 / 1_000_000,
+    cachedInput: 0.3 / 1_000_000,
+    output: 15 / 1_000_000,
+  },
 }
 
 const orchestrator = new OpenMultiAgent({
   maxCostBudget: 1,
   estimateCost: (usage: TokenUsage, context: CostEstimateContext): number => {
-    const price = priceTable[context.model] ?? { input: 0, output: 0 }
-    return usage.input_tokens * price.input + usage.output_tokens * price.output
+    const price = priceTable[context.model] ?? { input: 0, cachedInput: 0, output: 0 }
+    const cached = usage.cache_read_input_tokens ?? 0
+    return (usage.input_tokens - cached) * price.input
+      + cached * price.cachedInput
+      + usage.output_tokens * price.output
   },
 })
 ```
@@ -234,6 +329,30 @@ and returns the amount to add to the run's estimate. Its `context` carries:
 
 `phase` and `provider` are what make a per-provider or per-stage price table
 possible without threading your own state through the run.
+
+### Prompt-cache hits
+
+`TokenUsage.cache_read_input_tokens` is the part of `input_tokens` that the
+provider read from its prompt cache. Agent and team results, stored run
+summaries, and the `usage` given to `estimateCost` all have it, and each
+model-call span carries it as `oma.usage.cache_read_input_tokens`.
+
+- **It is absent when the provider did not report it.** `0` means the provider
+  reported no hit. A total has the field when at least one of its calls did.
+- **It is never more than `input_tokens`.** A larger count is dropped, because it
+  cannot be part of the input and would make the cost above negative.
+- **`input_tokens` is still the full count**, so token budgets do not change.
+- **Sources:** Anthropic, Bedrock, Gemini, OpenAI, Azure OpenAI, Copilot, and
+  OpenAI-compatible servers that send `prompt_tokens_details.cached_tokens`,
+  `prompt_cache_hit_tokens`, or `cached_tokens`. External agents do not report
+  it.
+- **The AI SDK bridge reports hits only**, and only from providers built for AI
+  SDK 6 or later. Those providers also return 0 when their API reported nothing,
+  so a 0 is left out. Providers built for AI SDK 5 may count cached tokens
+  outside the input, so their count is not used.
+- **Cache writes are not reported separately.** They are part of `input_tokens`.
+  Anthropic charges more for them than for other input, so the estimate above is
+  slightly low for a request that writes to the cache.
 
 ## Concurrency ceiling: `maxConcurrency`
 
@@ -326,6 +445,7 @@ See [CLI reference](cli.md#configuration-files).
 | `loopDetection.maxRepetitions` | Agent turn | `3` | `loop_detected` event; warn once then terminate | `AgentConfig`, `CoordinatorConfig` |
 | `loopDetection.loopDetectionWindow` | Agent turn | `4`, clamped up to `maxRepetitions` | Widens or narrows the detection window | `AgentConfig`, `CoordinatorConfig` |
 | `loopDetection.onLoopDetected` | Agent turn | `'warn'` | Selects warn / terminate / callback | `AgentConfig`, `CoordinatorConfig` |
+| `suspendAfter()` `toolCalls`, `elapsedMs` | One task | none | `status.code: 'suspended'`; the call waits for a decision, or is refused where it cannot | `onToolCall` on `OrchestratorConfig` or `AgentConfig` |
 | `maxTokenBudget` | Agent run | none | `budgetExceeded: true`, `status.code: 'budget_exhausted'` | `AgentConfig` |
 | `maxTokenBudget` | Orchestrator run | none | Same, plus remaining tasks `skipped` | `OrchestratorConfig`, `RunTasksOptions`, `RunTeamOptions` |
 | `maxCostBudget` | Orchestrator run | none | Same as the token budget; requires `estimateCost` | `OrchestratorConfig`, `RunTasksOptions`, `RunTeamOptions` |
@@ -344,6 +464,8 @@ See [CLI reference](cli.md#configuration-files).
 - [Consensus](consensus.md#budget-invariant) and
   [tool configuration](tool-configuration.md) for judge and delegation usage.
 - [External agents](external-agents.md) for backend token accounting.
+- [Durable approvals](durable-approvals.md) for deciding and resuming a task
+  that `suspendAfter()` stopped.
 - [Context management](context-management.md) for bounding input growth rather
   than run length.
 - [Production checklist](production-checklist.md) for where these fit in a

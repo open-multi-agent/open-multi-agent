@@ -35,6 +35,7 @@ import type {
   ContextStrategy,
   ThinkingConfig,
   RunIdentity,
+  ToolCallContext,
   ToolCallGate,
   InFlightTaskCheckpoint,
   PendingToolCallCheckpoint,
@@ -67,8 +68,9 @@ import {
 import { findRewrite, releaseThinking, type ReleasedBlock } from './stale-thinking.js'
 import { emitTrace, generateSpanId } from '../utils/trace.js'
 import { mergeAbortSignals } from '../utils/abort.js'
-import { estimateTokens } from '../utils/tokens.js'
+import { estimateTokens, tokenEstimateShortfall } from '../utils/tokens.js'
 import { redactSensitiveObject, redactSensitiveText } from '../utils/redaction.js'
+import { addUsage, cacheReadAttribute } from '../utils/usage.js'
 import type { TraceRuntime, TraceSpan } from '../observability/runtime.js'
 import { classifyRunFailure } from '../observability/status.js'
 import type { ToolRegistry } from '../tool/framework.js'
@@ -259,6 +261,12 @@ export interface RunOptions {
   readonly runId?: string
   /** Task ID for trace correlation. */
   readonly taskId?: string
+  /**
+   * Work this run belongs to, passed on as {@link ToolCallContext.executionId}.
+   * The orchestrator shares one across a task's retries and the agents it
+   * delegates to. Agent supplies one per run when absent.
+   */
+  readonly executionId?: string
   /** Agent name for trace correlation (overrides RunnerOptions.agentName). */
   readonly traceAgent?: string
   /** Span ID for the current agent run; child LLM/tool spans point at it. */
@@ -468,14 +476,6 @@ function stripMediaBlocksForSummary(messages: LLMMessage[]): LLMMessage[] {
   })
 }
 
-/** Add two {@link TokenUsage} values together, returning a new object. */
-function addTokenUsage(a: TokenUsage, b: TokenUsage): TokenUsage {
-  return {
-    input_tokens: a.input_tokens + b.input_tokens,
-    output_tokens: a.output_tokens + b.output_tokens,
-  }
-}
-
 const ZERO_USAGE: TokenUsage = { input_tokens: 0, output_tokens: 0 }
 
 /** Default minimum content length before tool result compression kicks in. */
@@ -526,6 +526,25 @@ function newContextRewriteDraft(): ContextRewriteDraft {
 /** True when a strategy actually rewrote something worth an event. */
 function hasContextRewrite(rewrite: ContextRewriteDraft): boolean {
   return rewrite.replacements.length > 0 || rewrite.droppedBlocks.length > 0
+}
+
+/**
+ * What remains of the estimate's shortfall once tool results were compressed.
+ *
+ * The last reported count included those results, and nothing says how much of it
+ * was theirs. So take off the most it can have been: one token per character, of
+ * which the estimate drops a quarter by itself, or everything when a result held
+ * media, whose size says nothing about its tokens. Taking off too much only
+ * delays the strategy, while too little would run it for results that are gone.
+ */
+function shortfallWithoutResults(shortfall: number, compressed: ContextRewriteDraft): number {
+  let remaining = shortfall
+  for (const block of compressed.replacements.flatMap((replacement) => replacement.sources)) {
+    if (block.type !== 'tool_result') continue
+    if (toolResultHasMedia(block.content)) return 0
+    remaining -= toolResultContentSize(block.content) * 0.75
+  }
+  return Math.max(0, Math.floor(remaining))
 }
 
 /** Union of the journal events that produced `blocks`, ascending and unique. */
@@ -627,6 +646,9 @@ interface ToolExecution {
   /** Filled after the pending runner state and primary record are durable. */
   readonly approvalRequest?: ApprovalRequest
 }
+
+/** What a per-call gate learns about the run around the call. */
+type GateContext = Pick<ToolCallContext, 'executionId' | 'canSuspend'>
 
 // ---------------------------------------------------------------------------
 // AgentRunner
@@ -878,6 +900,7 @@ export class AgentRunner implements AgentBackend {
         attributes: {
           'oma.usage.input_tokens': response.usage.input_tokens,
           'oma.usage.output_tokens': response.usage.output_tokens,
+          ...cacheReadAttribute(response.usage),
         },
         ...(legacyEvent ? { legacyEvent } : {}),
       })
@@ -924,6 +947,7 @@ export class AgentRunner implements AgentBackend {
 
   private async summarizeMessages(
     messages: LLMMessage[],
+    contextTokens: number,
     maxTokens: number,
     summaryModel: string | undefined,
     baseChatOptions: LLMChatOptions,
@@ -931,8 +955,7 @@ export class AgentRunner implements AgentBackend {
     options: RunOptions,
     rewrite?: ContextRewriteDraft,
   ): Promise<{ messages: LLMMessage[]; usage: TokenUsage }> {
-    const estimated = estimateTokens(messages)
-    if (estimated <= maxTokens || messages.length < 4) {
+    if (contextTokens <= maxTokens || messages.length < 4) {
       return { messages, usage: ZERO_USAGE }
     }
 
@@ -1069,6 +1092,7 @@ export class AgentRunner implements AgentBackend {
   private async applyContextStrategy(
     messages: LLMMessage[],
     strategy: ContextStrategy,
+    shortfall: number,
     baseChatOptions: LLMChatOptions,
     turns: number,
     options: RunOptions,
@@ -1081,9 +1105,12 @@ export class AgentRunner implements AgentBackend {
       }
     }
 
+    const contextTokens = estimateTokens(messages) + shortfall
+
     if (strategy.type === 'summarize') {
       return this.summarizeMessages(
         messages,
+        contextTokens,
         strategy.maxTokens,
         strategy.summaryModel,
         baseChatOptions,
@@ -1094,11 +1121,13 @@ export class AgentRunner implements AgentBackend {
     }
 
     if (strategy.type === 'compact') {
-      return { messages: this.compactMessages(messages, strategy, rewrite), usage: ZERO_USAGE }
+      return {
+        messages: this.compactMessages(messages, contextTokens, strategy, rewrite),
+        usage: ZERO_USAGE,
+      }
     }
 
-    const estimated = estimateTokens(messages)
-    const compressed = await strategy.compress(messages, estimated)
+    const compressed = await strategy.compress(messages, contextTokens)
     if (!Array.isArray(compressed) || compressed.length === 0) {
       throw new Error('contextStrategy.custom.compress must return a non-empty LLMMessage[]')
     }
@@ -1220,6 +1249,19 @@ export class AgentRunner implements AgentBackend {
     let pendingToolResultText = restored?.pendingToolResultText
     let loopWarned = restored?.loopWarned ?? false
 
+    // A strategy with a token threshold compares it with what the provider
+    // counted for the last request plus the estimated change since. That is the
+    // estimate of the conversation plus its shortfall on the last request, which
+    // stays zero until a call has reported usage.
+    const hasTokenThreshold = this.options.contextStrategy !== undefined
+      && this.options.contextStrategy.type !== 'sliding-window'
+    let lastRequest = hasTokenThreshold ? restored?.lastRequest : undefined
+    let shortfall = lastRequest !== undefined
+      ? tokenEstimateShortfall(
+          conversationMessages.slice(0, lastRequest.messageCount), lastRequest.inputTokens,
+        )
+      : 0
+
     // Whether this model rejects thinking replayed after a changed history.
     const thinkingIsBound = bindsThinkingToHistory(this.options.model)
     // Once this run rewrote its working copy, new thinking is bound to that
@@ -1287,6 +1329,16 @@ export class AgentRunner implements AgentBackend {
     // still emit a tool_use for an ungranted name; gate execution on this set
     // so a registered-but-ungranted tool can never run silently.
     const grantedToolNames = new Set(toolDefs.map((t) => t.name))
+    const gateContext: GateContext = {
+      ...(options.executionId !== undefined ? { executionId: options.executionId } : {}),
+      ...(options.onCheckpoint !== undefined
+        && options.onApprovalPrepare !== undefined
+        && options.onApprovalRequest !== undefined
+        && options.taskId !== undefined
+        && options.runId !== undefined
+        ? { canSuspend: true }
+        : {}),
+    }
 
     // Per-call abortSignal takes precedence over the static one.
     const effectiveAbortSignal = options.abortSignal ?? this.options.abortSignal
@@ -1334,6 +1386,7 @@ export class AgentRunner implements AgentBackend {
         ...(loopDetected ? { loopDetected: true } : {}),
         ...(budgetExceeded ? { budgetExceeded: true } : {}),
         ...(truncated ? { truncated: true } : {}),
+        ...(lastRequest !== undefined ? { lastRequest } : {}),
       }
       try {
         await options.onCheckpoint(state)
@@ -1454,6 +1507,7 @@ export class AgentRunner implements AgentBackend {
               pending.call,
               grantedToolNames,
               toolContext,
+              gateContext,
               options,
               pending.approvalRequest && pending.approvalDecision
                 ? {
@@ -1527,10 +1581,10 @@ export class AgentRunner implements AgentBackend {
           for (const execution of executions) {
             const usage = execution.commit.delegationUsage
             if (usage !== undefined) {
-              totalUsage = addTokenUsage(totalUsage, usage)
+              totalUsage = addUsage(totalUsage, usage)
               delegationTurnUsage = delegationTurnUsage === undefined
                 ? usage
-                : addTokenUsage(delegationTurnUsage, usage)
+                : addUsage(delegationTurnUsage, usage)
             }
           }
 
@@ -1629,9 +1683,10 @@ export class AgentRunner implements AgentBackend {
         // Compress consumed tool results before context strategy (lightweight,
         // no LLM calls) so the strategy operates on already-reduced messages.
         if (this.options.compressToolResults && nextTurn > 1) {
-          const rewrite = journal ? newContextRewriteDraft() : undefined
+          const rewrite = journal || shortfall > 0 ? newContextRewriteDraft() : undefined
           const before = snapshotHistory()
           conversationMessages = this.compressConsumedToolResults(conversationMessages, rewrite)
+          if (rewrite) shortfall = shortfallWithoutResults(shortfall, rewrite)
           if (journal && rewrite && hasContextRewrite(rewrite)) {
             this.recordContextRewrite(journal, journalScope, 'compress-tool-results', rewrite)
           }
@@ -1646,13 +1701,14 @@ export class AgentRunner implements AgentBackend {
           const compacted = await this.applyContextStrategy(
             conversationMessages,
             this.options.contextStrategy,
+            shortfall,
             baseChatOptions,
             nextTurn,
             options,
             rewrite,
           )
           conversationMessages = compacted.messages
-          totalUsage = addTokenUsage(totalUsage, compacted.usage)
+          totalUsage = addUsage(totalUsage, compacted.usage)
           if (journal && rewrite && hasContextRewrite(rewrite)) {
             const seq = this.recordContextRewrite(journal, journalScope, strategyKind, rewrite)
             // The memo is keyed on the old portion, so a later cache hit rebuilds
@@ -1685,9 +1741,18 @@ export class AgentRunner implements AgentBackend {
           conversationMessages, baseChatOptions, responseFormat, options, nextTurn,
         )
 
-        totalUsage = addTokenUsage(totalUsage, response.usage)
+        totalUsage = addUsage(totalUsage, response.usage)
         turns = nextTurn
         truncated = hitOutputLimit(response.stop_reason)
+        if (hasTokenThreshold) {
+          // Replaced on every call, reported or not, so a count taken before a
+          // rewrite is never applied to the history the rewrite left behind.
+          const { input_tokens: inputTokens } = response.usage
+          lastRequest = inputTokens > 0
+            ? { inputTokens, messageCount: conversationMessages.length }
+            : undefined
+          shortfall = tokenEstimateShortfall(conversationMessages, inputTokens)
+        }
 
         // ------------------------------------------------------------------
         // Step 2: Build the assistant message from the response content.
@@ -2023,6 +2088,7 @@ export class AgentRunner implements AgentBackend {
     block: ToolUseBlock,
     grantedToolNames: ReadonlySet<string>,
     toolContext: ToolUseContext,
+    gateContext: GateContext,
     options: RunOptions,
     durableApproval?: {
       readonly request: ApprovalRequest
@@ -2084,6 +2150,7 @@ export class AgentRunner implements AgentBackend {
           executionContext,
           {
             onToolCall: this.options.onToolCall,
+            ...gateContext,
             ...(durableApproval ? { durableApproval } : {}),
           },
         )
@@ -2095,12 +2162,7 @@ export class AgentRunner implements AgentBackend {
     }
 
     const approvalContent = result.metadata?.approvalRequestContent
-    const canSuspend = approvalContent !== undefined
-      && options.onCheckpoint !== undefined
-      && options.onApprovalPrepare !== undefined
-      && options.onApprovalRequest !== undefined
-      && options.taskId !== undefined
-      && options.runId !== undefined
+    const canSuspend = approvalContent !== undefined && gateContext.canSuspend === true
     if (approvalContent !== undefined && !canSuspend) {
       const { approvalRequestContent: _approvalRequestContent, ...metadata } = result.metadata ?? {}
       result = {
@@ -2245,11 +2307,11 @@ export class AgentRunner implements AgentBackend {
    */
   private compactMessages(
     messages: LLMMessage[],
+    contextTokens: number,
     strategy: Extract<ContextStrategy, { type: 'compact' }>,
     rewrite?: ContextRewriteDraft,
   ): LLMMessage[] {
-    const estimated = estimateTokens(messages)
-    if (estimated <= strategy.maxTokens) {
+    if (contextTokens <= strategy.maxTokens) {
       return messages
     }
 

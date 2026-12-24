@@ -4,6 +4,15 @@
 
 ### Added
 
+- `TokenUsage` has an optional `cache_read_input_tokens`, the part of
+  `input_tokens` that the provider read from its prompt cache. Every built-in
+  adapter fills it in when its provider reports it, usage totals keep it, and
+  model-call spans carry it as `oma.usage.cache_read_input_tokens`. It is absent
+  when nothing was reported. `input_tokens` is still the full count, so budgets
+  do not change. A custom adapter that returns Anthropic's own `usage` object no
+  longer type-checks, because the count there can be `null`; map the fields
+  instead. See
+  [docs/budgets-and-limits.md](docs/budgets-and-limits.md#prompt-cache-hits).
 - `serveMCP()` and `createMCPServer()` in `@open-multi-agent/core/mcp` publish
   an `Agent`, an `AgentConfig`, or a `Team` as MCP tools, so MCP clients such as
   Claude Desktop and Cursor can call them. `serveMCP()` serves over stdio, and
@@ -15,6 +24,74 @@
   progress notifications. Like
   `connectMCPTools()`, it loads the optional `@modelcontextprotocol/sdk` peer
   lazily. See [docs/mcp.md](docs/mcp.md#serving-agents-and-teams-over-mcp).
+- `decideApproval()` accepts a `reason` with a rejection. After a rejected tool
+  call, the model reads it in the denied tool result and can submit a changed
+  call, which is a new approval request. Rejecting a plan, round, or task
+  dispatch still ends the run, and the reason is on
+  `TeamRunResult.approvalDecisions`. A reason has at most
+  `MAX_APPROVAL_REASON_CHARS` (4,000) characters and is refused with an
+  approval. A rejection without one behaves as before, and approval records
+  from earlier versions still restore. See
+  [docs/durable-approvals.md](docs/durable-approvals.md#explain-a-rejection).
+- `suspendAfter()` builds an `onToolCall` gate that suspends a task once it has
+  made `toolCalls` tool calls, or worked for `elapsedMs`, since it started or a
+  person last decided. It covers an agent that is stuck without repeating
+  itself, which `loopDetection` cannot see. Approving runs the held call,
+  rejecting shows the model the reviewer's reason, and both start the count
+  again. It can wrap an existing gate. The count covers a task and the agents it
+  delegates to, and starts at zero after every `restore()`. Past the limit, a
+  call that cannot suspend is refused. See
+  [docs/budgets-and-limits.md](docs/budgets-and-limits.md#stopping-to-ask-a-person-suspendafter).
+- `ToolCallContext`, the argument of an `onToolCall` gate, has two new optional
+  fields. `canSuspend` is true when `suspend` can pause the run at that call,
+  which it cannot in a task without a checkpoint, in an agent reached through
+  `delegate_to_agent`, or outside a task. `executionId` is shared by all calls of
+  one task, including its retries and the agents it delegates to, so a gate can
+  keep state per task. See
+  [docs/hooks-and-callbacks.md](docs/hooks-and-callbacks.md#ontoolcall).
+
+### Fixed
+
+- `restore()` now continues to count toward `maxTokenBudget` and `maxCostBudget`.
+  Before, every restore started both at zero, so a run that was stopped for
+  approvals or crashed could spend its whole budget again each time. See
+  [docs/budgets-and-limits.md](docs/budgets-and-limits.md#where-accounting-happens).
+- `restore()` now verifies the unfinished tasks that have `verify`. Before, it
+  dropped their `verify` config, so they completed without being judged and
+  without a warning. The config comes from the tasks you pass or, for a
+  `runTeam` run, from the new `RestoreOptions.verifyJudges`. If it is missing,
+  `restore()` throws an error with code `VERIFY_CONFIG_MISSING` before anything
+  runs. Rolling back a plan patch that could not be saved no longer drops
+  `verify` either. See
+  [docs/checkpoint.md](docs/checkpoint.md#tasks-with-verify).
+- `restore()` no longer asks `onTaskDispatch` again about a task that was already
+  running. With a gate that returns `suspend`, the second request could not be
+  restored after its approval (`APPROVAL_STALE_DECISION`), so a run that used
+  both dispatch and tool approvals never finished. See
+  [docs/durable-approvals.md](docs/durable-approvals.md#rejection-and-recovery-semantics).
+
+### Compatibility
+
+- Restoring a run that stopped at its budget no longer gives it a new one. Raise
+  `maxTokenBudget` or `maxCostBudget` to continue it.
+- To restore a run whose unfinished tasks have `verify`, pass the original tasks
+  or `verifyJudges` again. Checkpoints written by 1.28.1 and earlier do not
+  record `verify`: they restore as before, and are verified only if you pass the
+  tasks.
+
+### Changed
+
+- `contextStrategy` token thresholds (`maxTokens` on `summarize` and `compact`,
+  and the `estimatedTokens` passed to `custom`) now use the input tokens the
+  provider reported for the last call plus an estimate of what was added since.
+  Before, they only estimated the messages at four characters per token, which
+  undercounts Chinese text and leaves out the system prompt and tool
+  definitions. Strategies therefore run earlier. If you tuned `maxTokens` on
+  the old estimate, raise it, and keep it above the system prompt, tool
+  definitions, and kept turns together: below that, `summarize` makes a summary
+  call before every turn. The estimate still applies to the first call of each
+  run, so also of each `prompt()`, and to providers that report no usage. See
+  [docs/context-management.md](docs/context-management.md#when-a-token-threshold-is-reached).
 
 ## 1.28.1 - 2026-12-18
 

@@ -106,6 +106,24 @@ await orchestrator.restore(team, plan,  { checkpoint: { store } })  // PlanArtif
 await orchestrator.restore(team,        { checkpoint: { store } })  // resume-only, no-op on empty store
 ```
 
+### Tasks with `verify`
+
+A checkpoint records that a task has to be [verified](consensus.md#per-task-verify-hook), but it does not store the judges, `verdictSchema`, or `judgePrompt`. Pass them again:
+
+```typescript
+// runTasks: the original tasks, with their verify config
+await orchestrator.restore(resumedTeam, tasks, { checkpoint: { store } })
+
+// runTeam: the original judges. The settings the coordinator chose are in the checkpoint.
+await orchestrator.restore(resumedTeam, { checkpoint: { store }, coordinator, verifyJudges: [judgeA, judgeB] })
+```
+
+Tasks are matched to the checkpoint by title, equal titles in order, and only their `verify` is used. A task that a [plan patch](adaptive-recovery.md) added brought its own judges, so pass a task with its title too, also for a `runTeam` run.
+
+If the config of an unfinished task is missing, `restore()` throws an error with code `VERIFY_CONFIG_MISSING` that names the task. It does so before anything runs or is written, so you can restore the same checkpoint once you pass the config. Finished tasks need nothing, and a task that stopped while its judges ran is judged again from the first round.
+
+Checkpoints from version 1.28.1 and earlier do not record `verify`. Tasks you pass are still verified, but `verifyJudges` has no effect and a missing config goes unnoticed.
+
 ## What gets saved
 
 At each safe in-flight runner boundary and after each successfully completed task, the orchestrator writes the latest `CheckpointSnapshot`:
@@ -134,7 +152,10 @@ At each safe in-flight runner boundary and after each successfully completed tas
   need execution. Model-visible image/file tool results are part of those
   messages: inline base64 is embedded in checkpoint JSON, while URL references
   are stored as URLs. Application-owned `ToolResult.data` is not part of the
-  conversation unless the application separately puts it there.
+  conversation unless the application separately puts it there. When the
+  worker's `contextStrategy` has a
+  [token threshold](context-management.md#when-a-token-threshold-is-reached),
+  the input tokens reported for its last model call are stored too.
 - **Approval continuation state** — exact pending approval requests plus the
   decisions already consumed by this logical run. The authoritative request /
   decision row is stored separately under `__oma_approval__/<requestId>` and is
@@ -142,6 +163,12 @@ At each safe in-flight runner boundary and after each successfully completed tas
 - **Task handoff/provenance config** — `dependencyPayload`, logical `role`, and
   validated task `metadata` remain on the queue snapshot, so resumed consumers
   use the same data-flow and trace references as the original run.
+- **Budget count** — the tokens and estimated cost the run has counted toward its
+  [budgets](budgets-and-limits.md#where-accounting-happens). A task that is still
+  running is counted when it finishes.
+- **Verification** — for a task with `verify`, that it has to be verified, and
+  its `mode`, `quorum`, `maxRounds`, and `onDissent`. See
+  [Tasks with `verify`](#tasks-with-verify).
 - **Journal watermark (schema v5 only)** — `journalWatermarkSeq`, the highest
   [run journal](run-journal.md) sequence this snapshot folds, plus an
   informational `journalRef` naming the backend. Each in-flight entry also
@@ -183,13 +210,13 @@ entry with no `journalSeq` (written before the field existed) falls back to the
 snapshot-wide watermark, which is safe but folds less.
 
 The fold is deliberately narrow. It folds **only in-flight runner state**:
-assistant and user messages appended to a conversation, the turn counter,
-pending calls from `tool/call`, and committed results from
-`tool/result`. It does **not** fold `task/status`, `memory/set`, or
-`approval/request` / `approval/decision` — the queue, the shared-memory store,
-and the durable approval ledger are each already the authority for those, and a
-second source of truth for them would be a way to disagree, not a way to
-recover.
+assistant and user messages appended to a conversation, the turn counter, token
+usage, the input tokens reported for a replayed model call, pending calls from
+`tool/call`, and committed results from `tool/result`. It does **not** fold
+`task/status`, `memory/set`, or `approval/request` / `approval/decision` — the
+queue, the shared-memory store, and the durable approval ledger are each already
+the authority for those, and a second source of truth for them would be a way to
+disagree, not a way to recover.
 
 A replayed model response counts toward `maxTurns` even if the process stopped
 after a tool commit but before `turn/end`. A matching `turn/end` records the
