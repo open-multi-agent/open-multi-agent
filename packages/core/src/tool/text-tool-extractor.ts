@@ -215,9 +215,10 @@ export function extractToolCallsFromText(
   const hermesResults = extractHermesToolCalls(text, nameSet)
   if (hermesResults.length > 0) return hermesResults
 
-  // Strategy 2: Strip code fences, then extract JSON objects
-  const stripped = text.replace(/```(?:json)?\s*\n?([\s\S]*?)\n?\s*```/g, '$1')
-  const jsonObjects = extractJSONObjects(stripped)
+  // Strategy 2: JSON objects anywhere in the text. A code fence around a call
+  // needs no handling, and must not be stripped: fences also occur inside
+  // arguments, such as the Markdown content of a file_write call.
+  const jsonObjects = extractJSONObjects(text)
 
   const results: ToolUseBlock[] = []
   for (const obj of jsonObjects) {
