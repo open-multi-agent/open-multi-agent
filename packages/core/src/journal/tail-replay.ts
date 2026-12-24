@@ -238,6 +238,8 @@ function fromDraft(draft: TaskDraft): InFlightTaskCheckpoint {
     ...(draft.base.loopWarned ? { loopWarned: true } : {}),
     ...(draft.base.loopDetected ? { loopDetected: true } : {}),
     ...(draft.base.budgetExceeded ? { budgetExceeded: true } : {}),
+    // The fold only appends, so this still covers the same leading messages.
+    ...(draft.base.lastRequest !== undefined ? { lastRequest: draft.base.lastRequest } : {}),
   }
 }
 

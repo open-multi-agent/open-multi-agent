@@ -38,3 +38,22 @@ export function estimateTokens(messages: LLMMessage[]): number {
   // Conservative English heuristic: ~4 chars per token.
   return Math.ceil(chars / 4)
 }
+
+/**
+ * Input tokens a provider counted for a request beyond {@link estimateTokens}
+ * of its messages: text the heuristic undercounts, such as Chinese or JSON,
+ * plus the system prompt and tool definitions, which it never sees.
+ *
+ * Adding this to the estimate of the same conversation once it has changed
+ * gives the reported count plus the estimated size of the change.
+ *
+ * Zero when the provider reported nothing, and also when it reported less than
+ * the estimate. A server may count only the part of the prompt it did not read
+ * from its cache, and inline media is far larger than its token count, so a low
+ * report must not make a context strategy run later than the estimate would.
+ */
+export function tokenEstimateShortfall(messages: LLMMessage[], inputTokens: number): number {
+  const estimate = estimateTokens(messages)
+  // Written as a comparison so a missing or NaN report counts as none.
+  return inputTokens > estimate ? inputTokens - estimate : 0
+}

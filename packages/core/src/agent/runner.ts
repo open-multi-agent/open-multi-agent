@@ -67,7 +67,7 @@ import {
 import { findRewrite, releaseThinking, type ReleasedBlock } from './stale-thinking.js'
 import { emitTrace, generateSpanId } from '../utils/trace.js'
 import { mergeAbortSignals } from '../utils/abort.js'
-import { estimateTokens } from '../utils/tokens.js'
+import { estimateTokens, tokenEstimateShortfall } from '../utils/tokens.js'
 import { redactSensitiveObject, redactSensitiveText } from '../utils/redaction.js'
 import type { TraceRuntime, TraceSpan } from '../observability/runtime.js'
 import { classifyRunFailure } from '../observability/status.js'
@@ -237,6 +237,13 @@ export interface RunOptions {
    * interrupted task. Custom backends may ignore it.
    */
   readonly resumeState?: InFlightTaskCheckpoint
+  /**
+   * Internal: how far the token estimate falls short of the caller's whole
+   * history, so the next run over that history (another `prompt()`, or a
+   * structured-output retry) starts from it. The runner updates it in place.
+   * Custom backends may ignore it.
+   */
+  readonly historyShortfall?: { tokens: number }
   /**
    * Internal durable-boundary callback. The runner awaits it before crossing a
    * recoverable message/tool boundary; failures must be isolated by the caller.
@@ -924,6 +931,7 @@ export class AgentRunner implements AgentBackend {
 
   private async summarizeMessages(
     messages: LLMMessage[],
+    contextTokens: number,
     maxTokens: number,
     summaryModel: string | undefined,
     baseChatOptions: LLMChatOptions,
@@ -931,8 +939,7 @@ export class AgentRunner implements AgentBackend {
     options: RunOptions,
     rewrite?: ContextRewriteDraft,
   ): Promise<{ messages: LLMMessage[]; usage: TokenUsage }> {
-    const estimated = estimateTokens(messages)
-    if (estimated <= maxTokens || messages.length < 4) {
+    if (contextTokens <= maxTokens || messages.length < 4) {
       return { messages, usage: ZERO_USAGE }
     }
 
@@ -1069,6 +1076,7 @@ export class AgentRunner implements AgentBackend {
   private async applyContextStrategy(
     messages: LLMMessage[],
     strategy: ContextStrategy,
+    shortfall: number,
     baseChatOptions: LLMChatOptions,
     turns: number,
     options: RunOptions,
@@ -1081,9 +1089,12 @@ export class AgentRunner implements AgentBackend {
       }
     }
 
+    const contextTokens = estimateTokens(messages) + shortfall
+
     if (strategy.type === 'summarize') {
       return this.summarizeMessages(
         messages,
+        contextTokens,
         strategy.maxTokens,
         strategy.summaryModel,
         baseChatOptions,
@@ -1094,11 +1105,13 @@ export class AgentRunner implements AgentBackend {
     }
 
     if (strategy.type === 'compact') {
-      return { messages: this.compactMessages(messages, strategy, rewrite), usage: ZERO_USAGE }
+      return {
+        messages: this.compactMessages(messages, contextTokens, strategy, rewrite),
+        usage: ZERO_USAGE,
+      }
     }
 
-    const estimated = estimateTokens(messages)
-    const compressed = await strategy.compress(messages, estimated)
+    const compressed = await strategy.compress(messages, contextTokens)
     if (!Array.isArray(compressed) || compressed.length === 0) {
       throw new Error('contextStrategy.custom.compress must return a non-empty LLMMessage[]')
     }
@@ -1220,6 +1233,19 @@ export class AgentRunner implements AgentBackend {
     let pendingToolResultText = restored?.pendingToolResultText
     let loopWarned = restored?.loopWarned ?? false
 
+    // A strategy with a token threshold compares it with what the provider
+    // counted for the last request plus the estimated change since. That is the
+    // estimate of the conversation plus its shortfall on the last request, which
+    // stays zero until a call has reported usage.
+    const hasTokenThreshold = this.options.contextStrategy !== undefined
+      && this.options.contextStrategy.type !== 'sliding-window'
+    let lastRequest = hasTokenThreshold ? restored?.lastRequest : undefined
+    let shortfall = lastRequest !== undefined
+      ? tokenEstimateShortfall(
+          conversationMessages.slice(0, lastRequest.messageCount), lastRequest.inputTokens,
+        )
+      : options.historyShortfall?.tokens ?? 0
+
     // Whether this model rejects thinking replayed after a changed history.
     const thinkingIsBound = bindsThinkingToHistory(this.options.model)
     // Once this run rewrote its working copy, new thinking is bound to that
@@ -1334,6 +1360,7 @@ export class AgentRunner implements AgentBackend {
         ...(loopDetected ? { loopDetected: true } : {}),
         ...(budgetExceeded ? { budgetExceeded: true } : {}),
         ...(truncated ? { truncated: true } : {}),
+        ...(lastRequest !== undefined ? { lastRequest } : {}),
       }
       try {
         await options.onCheckpoint(state)
@@ -1646,6 +1673,7 @@ export class AgentRunner implements AgentBackend {
           const compacted = await this.applyContextStrategy(
             conversationMessages,
             this.options.contextStrategy,
+            shortfall,
             baseChatOptions,
             nextTurn,
             options,
@@ -1688,6 +1716,23 @@ export class AgentRunner implements AgentBackend {
         totalUsage = addTokenUsage(totalUsage, response.usage)
         turns = nextTurn
         truncated = hitOutputLimit(response.stop_reason)
+        if (hasTokenThreshold) {
+          // Replaced on every call, reported or not, so a count taken before a
+          // rewrite is never applied to the history the rewrite left behind.
+          const { input_tokens: inputTokens } = response.usage
+          lastRequest = inputTokens > 0
+            ? { inputTokens, messageCount: conversationMessages.length }
+            : undefined
+          shortfall = tokenEstimateShortfall(conversationMessages, inputTokens)
+          // The next run over this history sends it unrewritten, so keep only a
+          // count that was taken of it.
+          if (
+            options.historyShortfall !== undefined
+            && estimateTokens(conversationMessages) === estimateTokens([...initialMessages, ...newMessages])
+          ) {
+            options.historyShortfall.tokens = shortfall
+          }
+        }
 
         // ------------------------------------------------------------------
         // Step 2: Build the assistant message from the response content.
@@ -2245,11 +2290,11 @@ export class AgentRunner implements AgentBackend {
    */
   private compactMessages(
     messages: LLMMessage[],
+    contextTokens: number,
     strategy: Extract<ContextStrategy, { type: 'compact' }>,
     rewrite?: ContextRewriteDraft,
   ): LLMMessage[] {
-    const estimated = estimateTokens(messages)
-    if (estimated <= strategy.maxTokens) {
+    if (contextTokens <= strategy.maxTokens) {
       return messages
     }
 
