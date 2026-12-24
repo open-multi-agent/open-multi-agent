@@ -252,6 +252,12 @@ function validateRecord(record: unknown, index: number): asserts record is EvalR
       objectValue(record['usage']['tokens'], `${prefix}.usage.tokens`)
       nonNegativeInteger(record['usage']['tokens']['input_tokens'], `${prefix}.usage.tokens.input_tokens`)
       nonNegativeInteger(record['usage']['tokens']['output_tokens'], `${prefix}.usage.tokens.output_tokens`)
+      if (record['usage']['tokens']['cache_read_input_tokens'] !== undefined) {
+        nonNegativeInteger(
+          record['usage']['tokens']['cache_read_input_tokens'],
+          `${prefix}.usage.tokens.cache_read_input_tokens`,
+        )
+      }
     }
     if (record['usage']['cost'] !== undefined) {
       objectValue(record['usage']['cost'], `${prefix}.usage.cost`)

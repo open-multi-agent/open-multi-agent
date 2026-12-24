@@ -263,10 +263,16 @@ export type ContextStrategy =
     ) => Promise<LLMMessage[]> | LLMMessage[]
   }
 
-/** Token accounting for a single API call. */
+/** Token accounting for one API call, or the sum of several. */
 export interface TokenUsage {
+  /** All input tokens, including those read from or written to a prompt cache. */
   readonly input_tokens: number
   readonly output_tokens: number
+  /**
+   * The part of `input_tokens` the provider read from its prompt cache. Absent
+   * when the provider did not report it, so `0` means a reported miss.
+   */
+  readonly cache_read_input_tokens?: number
 }
 
 /**

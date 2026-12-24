@@ -94,6 +94,7 @@ import {
 } from '../llm/egress.js'
 import { emitTrace, generateSpanId } from '../utils/trace.js'
 import { mergeAbortSignals, type MergedAbortSignal } from '../utils/abort.js'
+import { addUsage, cacheReadAttribute } from '../utils/usage.js'
 import { defaultWorkspaceDir } from '../tool/built-in/path-safety.js'
 import { Team } from '../team/team.js'
 import { TaskQueue } from '../task/queue.js'
@@ -155,7 +156,6 @@ import {
   DEFAULT_MAX_CONCURRENCY,
   DEFAULT_MAX_DELEGATION_DEPTH,
   DEFAULT_MODEL,
-  addUsage,
   createRunFacts,
   identityOptionsForRun,
   metadataAttributes,
@@ -808,6 +808,7 @@ export class OpenMultiAgent {
             ? {
                 'gen_ai.usage.input_tokens': result.usage.input_tokens,
                 'gen_ai.usage.output_tokens': result.usage.output_tokens,
+                ...cacheReadAttribute(result.usage),
               }
             : {}),
           'oma.routing.semantic.duration_ms': Math.max(0, Date.now() - startedAt),
@@ -851,6 +852,7 @@ export class OpenMultiAgent {
             ? {
                 'gen_ai.usage.input_tokens': validationFailure.usage.input_tokens,
                 'gen_ai.usage.output_tokens': validationFailure.usage.output_tokens,
+                ...cacheReadAttribute(validationFailure.usage),
               }
             : {}),
           ...(validationFailure?.model !== undefined

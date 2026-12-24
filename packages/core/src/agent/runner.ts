@@ -69,6 +69,7 @@ import { emitTrace, generateSpanId } from '../utils/trace.js'
 import { mergeAbortSignals } from '../utils/abort.js'
 import { estimateTokens } from '../utils/tokens.js'
 import { redactSensitiveObject, redactSensitiveText } from '../utils/redaction.js'
+import { addUsage, cacheReadAttribute } from '../utils/usage.js'
 import type { TraceRuntime, TraceSpan } from '../observability/runtime.js'
 import { classifyRunFailure } from '../observability/status.js'
 import type { ToolRegistry } from '../tool/framework.js'
@@ -466,14 +467,6 @@ function stripMediaBlocksForSummary(messages: LLMMessage[]): LLMMessage[] {
     })
     return { role: msg.role, content: newContent }
   })
-}
-
-/** Add two {@link TokenUsage} values together, returning a new object. */
-function addTokenUsage(a: TokenUsage, b: TokenUsage): TokenUsage {
-  return {
-    input_tokens: a.input_tokens + b.input_tokens,
-    output_tokens: a.output_tokens + b.output_tokens,
-  }
 }
 
 const ZERO_USAGE: TokenUsage = { input_tokens: 0, output_tokens: 0 }
@@ -878,6 +871,7 @@ export class AgentRunner implements AgentBackend {
         attributes: {
           'oma.usage.input_tokens': response.usage.input_tokens,
           'oma.usage.output_tokens': response.usage.output_tokens,
+          ...cacheReadAttribute(response.usage),
         },
         ...(legacyEvent ? { legacyEvent } : {}),
       })
@@ -1527,10 +1521,10 @@ export class AgentRunner implements AgentBackend {
           for (const execution of executions) {
             const usage = execution.commit.delegationUsage
             if (usage !== undefined) {
-              totalUsage = addTokenUsage(totalUsage, usage)
+              totalUsage = addUsage(totalUsage, usage)
               delegationTurnUsage = delegationTurnUsage === undefined
                 ? usage
-                : addTokenUsage(delegationTurnUsage, usage)
+                : addUsage(delegationTurnUsage, usage)
             }
           }
 
@@ -1652,7 +1646,7 @@ export class AgentRunner implements AgentBackend {
             rewrite,
           )
           conversationMessages = compacted.messages
-          totalUsage = addTokenUsage(totalUsage, compacted.usage)
+          totalUsage = addUsage(totalUsage, compacted.usage)
           if (journal && rewrite && hasContextRewrite(rewrite)) {
             const seq = this.recordContextRewrite(journal, journalScope, strategyKind, rewrite)
             // The memo is keyed on the old portion, so a later cache hit rebuilds
@@ -1685,7 +1679,7 @@ export class AgentRunner implements AgentBackend {
           conversationMessages, baseChatOptions, responseFormat, options, nextTurn,
         )
 
-        totalUsage = addTokenUsage(totalUsage, response.usage)
+        totalUsage = addUsage(totalUsage, response.usage)
         turns = nextTurn
         truncated = hitOutputLimit(response.stop_reason)
 

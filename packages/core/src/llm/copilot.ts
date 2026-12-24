@@ -39,6 +39,7 @@ import type {
   LLMToolDef,
   StreamEvent,
   TextBlock,
+  TokenUsage,
   ToolUseBlock,
   EgressPolicy,
 } from '../types.js'
@@ -46,6 +47,7 @@ import type {
 import {
   toOpenAITool,
   fromOpenAICompletion,
+  fromOpenAIUsage,
   normalizeFinishReason,
   buildOpenAIMessageList,
   toOpenAISdkReasoningEffort,
@@ -398,8 +400,7 @@ export class CopilotAdapter implements LLMAdapter {
     let completionModel = ''
     let finalFinishReason: string = 'stop'
     let sawFinishReason = false
-    let inputTokens = 0
-    let outputTokens = 0
+    let usage: TokenUsage = { input_tokens: 0, output_tokens: 0 }
     const toolCallBuffers = new Map<
       number,
       { id: string; name: string; argsJson: string }
@@ -414,8 +415,7 @@ export class CopilotAdapter implements LLMAdapter {
         completionModel = chunk.model
 
         if (chunk.usage !== null && chunk.usage !== undefined) {
-          inputTokens = chunk.usage.prompt_tokens
-          outputTokens = chunk.usage.completion_tokens
+          usage = fromOpenAIUsage(chunk.usage)
         }
 
         const choice: ChatCompletionChunk.Choice | undefined = chunk.choices?.[0]
@@ -514,7 +514,7 @@ export class CopilotAdapter implements LLMAdapter {
         stop_reason: refused && finalToolUseBlocks.length === 0 && finalFinishReason === 'stop'
           ? 'content_filter'
           : normalizeFinishReason(finalFinishReason),
-        usage: { input_tokens: inputTokens, output_tokens: outputTokens },
+        usage,
       }
 
       const doneEvent: StreamEvent = { type: 'done', data: finalResponse }

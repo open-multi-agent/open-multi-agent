@@ -51,6 +51,7 @@ import type {
   StreamEvent,
   TextBlock,
   ThinkingConfig,
+  TokenUsage,
   ToolResultContentPart,
   ToolResultBlock,
   ToolUseBlock,
@@ -67,6 +68,7 @@ import { assertValidMessages } from './validate.js'
 import { createEgressFetch } from './egress.js'
 import { UnsupportedContentBlockError, UnsupportedToolResultContentError } from '../errors.js'
 import { toolResultContentParts } from '../tool/result.js'
+import { callUsage } from '../utils/usage.js'
 
 // ---------------------------------------------------------------------------
 // Internal helpers
@@ -408,10 +410,11 @@ function mapAnthropicStopReason(reason: string | null | undefined): string {
  * Anthropic reports cached prompt tokens separately from `input_tokens`.
  * Add them back so `input_tokens` stays the total prompt size.
  */
-function totalInputTokens(usage: Anthropic.Messages.Usage): number {
-  return usage.input_tokens
+function fromAnthropicUsage(usage: Anthropic.Messages.Usage): TokenUsage {
+  const inputTokens = usage.input_tokens
     + (usage.cache_creation_input_tokens ?? 0)
     + (usage.cache_read_input_tokens ?? 0)
+  return callUsage(inputTokens, usage.output_tokens, usage.cache_read_input_tokens)
 }
 
 /** Messages API version the installed SDK 1.x is built for. */
@@ -587,10 +590,7 @@ export class AnthropicAdapter implements LLMAdapter {
       content,
       model: response.model,
       stop_reason: mapAnthropicStopReason(response.stop_reason),
-      usage: {
-        input_tokens: totalInputTokens(response.usage),
-        output_tokens: response.usage.output_tokens,
-      },
+      usage: fromAnthropicUsage(response.usage),
     }
   }
 
@@ -720,10 +720,7 @@ export class AnthropicAdapter implements LLMAdapter {
         content,
         model: finalMessage.model,
         stop_reason: mapAnthropicStopReason(finalMessage.stop_reason),
-        usage: {
-          input_tokens: totalInputTokens(finalMessage.usage),
-          output_tokens: finalMessage.usage.output_tokens,
-        },
+        usage: fromAnthropicUsage(finalMessage.usage),
       }
 
       const doneEvent: StreamEvent = { type: 'done', data: finalResponse }

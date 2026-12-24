@@ -20,15 +20,22 @@ const PROVIDER_KEYS = ['oma.llm.provider', 'oma.provider', 'gen_ai.provider.name
 const RUN_METADATA_PREFIX = 'oma.meta.'
 const RUN_METADATA_OVERRIDE_ATTRIBUTE = 'oma.meta._overridden'
 
-function numberAttribute(
+function optionalNumberAttribute(
   attributes: Readonly<Record<string, TraceAttributeValue>>,
   keys: readonly string[],
-): number {
+): number | undefined {
   for (const key of keys) {
     const value = attributes[key]
     if (typeof value === 'number' && Number.isFinite(value)) return value
   }
-  return 0
+  return undefined
+}
+
+function numberAttribute(
+  attributes: Readonly<Record<string, TraceAttributeValue>>,
+  keys: readonly string[],
+): number {
+  return optionalNumberAttribute(attributes, keys) ?? 0
 }
 
 function stringAttributes(
@@ -82,10 +89,11 @@ export function materializeRun(recordsInput: readonly TraceRecord[], includeReco
   const tokens = {
     input_tokens: 0,
     output_tokens: 0,
-    cache_read_input_tokens: 0,
     cache_creation_input_tokens: 0,
     reasoning_output_tokens: 0,
   }
+  // Undefined until a call reports it, as in `TokenUsage`.
+  let cacheReadTokens: number | undefined
 
   for (const record of records) {
     const key = `${record.traceId}:${record.spanId}`
@@ -109,7 +117,8 @@ export function materializeRun(recordsInput: readonly TraceRecord[], includeReco
     ) {
       tokens.input_tokens += numberAttribute(attrs, INPUT_TOKEN_KEYS)
       tokens.output_tokens += numberAttribute(attrs, OUTPUT_TOKEN_KEYS)
-      tokens.cache_read_input_tokens += numberAttribute(attrs, CACHE_READ_KEYS)
+      const cacheRead = optionalNumberAttribute(attrs, CACHE_READ_KEYS)
+      if (cacheRead !== undefined) cacheReadTokens = (cacheReadTokens ?? 0) + cacheRead
       tokens.cache_creation_input_tokens += numberAttribute(attrs, CACHE_CREATE_KEYS)
       tokens.reasoning_output_tokens += numberAttribute(attrs, REASONING_KEYS)
       const amount = numberAttribute(attrs, ['oma.cost.amount'])
@@ -206,7 +215,7 @@ export function materializeRun(recordsInput: readonly TraceRecord[], includeReco
   const tokenSummary: RunTokenSummary = {
     input_tokens: tokens.input_tokens,
     output_tokens: tokens.output_tokens,
-    ...(tokens.cache_read_input_tokens ? { cache_read_input_tokens: tokens.cache_read_input_tokens } : {}),
+    ...(cacheReadTokens !== undefined ? { cache_read_input_tokens: cacheReadTokens } : {}),
     ...(tokens.cache_creation_input_tokens ? { cache_creation_input_tokens: tokens.cache_creation_input_tokens } : {}),
     ...(tokens.reasoning_output_tokens ? { reasoning_output_tokens: tokens.reasoning_output_tokens } : {}),
   }

@@ -30,6 +30,7 @@ import {
   type ReasoningOutboundOptions,
 } from './reasoning-fallback.js'
 import { toolResultContentParts } from '../tool/result.js'
+import { callUsage } from '../utils/usage.js'
 
 // ---------------------------------------------------------------------------
 // Message conversion — OMA <-> AI SDK ModelMessage
@@ -204,11 +205,19 @@ function mapFinishReason(reason: string, hasToolCalls: boolean): string {
   return normalizeFinishReason(mapped === 'tool_calls' ? 'tool_calls' : mapped === 'content_filter' ? 'content_filter' : mapped)
 }
 
-function usageToOma(u: { inputTokens?: number | undefined; outputTokens?: number | undefined }): TokenUsage {
-  return {
-    input_tokens: u.inputTokens ?? 0,
-    output_tokens: u.outputTokens ?? 0,
-  }
+/** The parts of the AI SDK's usage that OMA reads. */
+interface AiSdkUsage {
+  readonly inputTokens?: number | undefined
+  readonly outputTokens?: number | undefined
+  /**
+   * AI SDK 6 and later. AI SDK 5 has `cachedInputTokens` instead, which some
+   * providers count inside `inputTokens` and others beside it, so it is not read.
+   */
+  readonly inputTokenDetails?: { readonly cacheReadTokens?: number | undefined }
+}
+
+function usageToOma(u: AiSdkUsage): TokenUsage {
+  return callUsage(u.inputTokens ?? 0, u.outputTokens ?? 0, u.inputTokenDetails?.cacheReadTokens)
 }
 
 function buildLlmResponseFromGenerateText(result: {
@@ -216,7 +225,7 @@ function buildLlmResponseFromGenerateText(result: {
   readonly reasoningText: string | undefined
   readonly toolCalls: ReadonlyArray<{ toolCallId: string; toolName: string; input: unknown }>
   readonly finishReason: string
-  readonly usage: { inputTokens?: number; outputTokens?: number }
+  readonly usage: AiSdkUsage
   readonly response: { id?: string; modelId?: string }
 }): LLMResponse {
   const content: ContentBlock[] = []

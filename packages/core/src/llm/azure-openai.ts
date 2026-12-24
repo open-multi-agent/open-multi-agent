@@ -52,6 +52,7 @@ import type {
   LLMStreamOptions,
   StreamEvent,
   TextBlock,
+  TokenUsage,
   ToolUseBlock,
   EgressPolicy,
 } from '../types.js'
@@ -59,6 +60,7 @@ import type {
 import {
   toOpenAITool,
   fromOpenAICompletion,
+  fromOpenAIUsage,
   normalizeFinishReason,
   buildOpenAIMessageList,
   openAIMaxTokensParam,
@@ -227,8 +229,7 @@ export class AzureOpenAIAdapter implements LLMAdapter {
     let completionModel = ''
     let finalFinishReason: string = 'stop'
     let sawFinishReason = false
-    let inputTokens = 0
-    let outputTokens = 0
+    let usage: TokenUsage = { input_tokens: 0, output_tokens: 0 }
 
     // tool_calls are streamed piecemeal; key = tool call index
     const toolCallBuffers = new Map<
@@ -248,8 +249,7 @@ export class AzureOpenAIAdapter implements LLMAdapter {
 
         // Usage is only populated in the final chunk when stream_options.include_usage is set.
         if (chunk.usage !== null && chunk.usage !== undefined) {
-          inputTokens = chunk.usage.prompt_tokens
-          outputTokens = chunk.usage.completion_tokens
+          usage = fromOpenAIUsage(chunk.usage)
         }
 
         const choice: ChatCompletionChunk.Choice | undefined = chunk.choices?.[0]
@@ -371,7 +371,7 @@ export class AzureOpenAIAdapter implements LLMAdapter {
         content: doneContent,
         model: completionModel,
         stop_reason: resolvedStopReason,
-        usage: { input_tokens: inputTokens, output_tokens: outputTokens },
+        usage,
       }
 
       const doneEvent: StreamEvent = { type: 'done', data: finalResponse }

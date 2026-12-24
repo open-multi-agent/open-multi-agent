@@ -1,11 +1,10 @@
 /**
  * Loopback recording proxy for OpenAI-compatible providers.
  *
- * Why this exists: OMA's `TokenUsage` is `{ input_tokens, output_tokens }` and
- * carries no cache or per-model breakdown, but the benchmark has to report
- * `cached_tokens` and has to price a group-A run whose tasks deliberately use
- * two different model tiers. Recording usage at the HTTP boundary gives both,
- * and doubles as an independent check on the framework's own accounting.
+ * Why this exists: OMA's `TokenUsage` carries no per-model breakdown, but the
+ * benchmark has to price a group-A run whose tasks deliberately use two
+ * different model tiers. Recording usage at the HTTP boundary gives that, and
+ * doubles as an independent check on the framework's own accounting.
  *
  * Every request is forwarded verbatim; the proxy never rewrites a body.
  */

@@ -11,6 +11,7 @@
  */
 
 import { cutOffToolCallId } from '../agent/output-truncation.js'
+import { addUsage } from '../utils/usage.js'
 import type {
   InFlightTaskCheckpoint,
   LLMMessage,
@@ -371,11 +372,4 @@ function validateDraft(draft: TaskDraft): string | undefined {
     return `task "${draft.base.taskId}" folded to a conversation the model cannot resume from`
   }
   return undefined
-}
-
-function addUsage(a: TokenUsage, b: TokenUsage): TokenUsage {
-  return {
-    input_tokens: a.input_tokens + b.input_tokens,
-    output_tokens: a.output_tokens + b.output_tokens,
-  }
 }

@@ -9,6 +9,7 @@ import type {
   TraceAttributeValue,
 } from '../types.js'
 import { redactSensitiveText } from '../utils/redaction.js'
+import { addUsage } from '../utils/usage.js'
 import type { EvalCase } from './evalcase.js'
 import type { EvalSet } from './evalset.js'
 import { aggregateEvalRecords } from './report.js'
@@ -366,10 +367,7 @@ async function runSample(
 function sumTokens(samples: readonly SampleResult[]): TokenUsage | undefined {
   const usages = samples.flatMap((sample) => sample.tokens === undefined ? [] : [sample.tokens])
   if (usages.length === 0) return undefined
-  return usages.reduce<TokenUsage>((sum, usage) => ({
-    input_tokens: sum.input_tokens + usage.input_tokens,
-    output_tokens: sum.output_tokens + usage.output_tokens,
-  }), { input_tokens: 0, output_tokens: 0 })
+  return usages.reduce(addUsage, { input_tokens: 0, output_tokens: 0 })
 }
 
 function sumCosts(samples: readonly SampleResult[]): readonly RunCostSummary[] | undefined {
