@@ -58,6 +58,25 @@ describe('grep (ripgrep path)', () => {
     expect(result.data).toContain('results capped at 3')
   })
 
+  it.each(['load\\(\\) {', 'load(?=\\()'])('searches with Node.js when ripgrep cannot parse %s', async (pattern) => {
+    await writeFile(join(tmpDir, 'app.js'), 'const a = 1\nfunction load() {\n')
+    spawnMock.mockImplementation((_cmd: string, args: string[]) => {
+      if (args.includes('--version')) return fakeRg(args)
+      const child = new EventEmitter() as EventEmitter & { stdout: EventEmitter; stderr: EventEmitter }
+      child.stdout = new EventEmitter()
+      child.stderr = new EventEmitter()
+      setImmediate(() => {
+        child.stderr.emit('data', Buffer.from(`rg: regex parse error:\n    (?:${pattern})\n`))
+        child.emit('close', 2)
+      })
+      return child
+    })
+    const result = await grepTool.execute({ pattern, path: tmpDir }, context)
+
+    expect(result.isError).toBe(false)
+    expect(result.data).toBe('app.js:2:function load() {')
+  })
+
   it('names the file when path is a single file', async () => {
     const file = join(tmpDir, 'only.txt')
     await writeFile(file, 'hit\n')
