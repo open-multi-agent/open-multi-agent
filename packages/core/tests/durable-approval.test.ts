@@ -23,6 +23,8 @@ import type {
   LLMMessage,
   LLMResponse,
   MemoryStore,
+  ToolResultBlock,
+  TraceEvent,
 } from '../src/index.js'
 
 function textResponse(text: string): LLMResponse {
@@ -90,6 +92,12 @@ async function approve(store: MemoryStore, request: ApprovalRequest, reviewer = 
     decision: 'approve',
     reviewer: { id: reviewer, displayName: 'Release reviewer' },
   })
+}
+
+/** The tool results a scripted model call could read. */
+function toolResults(messages: readonly LLMMessage[] | undefined): readonly ToolResultBlock[] {
+  return (messages ?? []).flatMap((message) => message.content)
+    .filter((block): block is ToolResultBlock => block.type === 'tool_result')
 }
 
 function ledgerRequest(): ApprovalRequest {
@@ -420,6 +428,55 @@ describe('durable orchestration boundaries', () => {
     }
   })
 
+  it('keeps the reason on a rejected dispatch for the application, across repeated restores', async () => {
+    const store = new InMemoryStore()
+    const reason = 'Wait for the database migration to finish.'
+    const initialWorker = scriptedAdapter([textResponse('must not run')])
+    const oma = new OpenMultiAgent({ onTaskDispatch: async () => ({ action: 'suspend' }) })
+    const team = oma.createTeam('dispatch-reason', {
+      name: 'dispatch-reason',
+      agents: [worker('worker', initialWorker.adapter)],
+      sharedMemory: false,
+    })
+    const suspended = await oma.runTasks(team, [
+      { title: 'Deploy', description: 'Deploy.', assignee: 'worker' },
+    ], { checkpoint: { store } })
+    const request = onePending(suspended)
+    await decideApproval(store, {
+      requestId: request.id,
+      requestHash: request.requestHash,
+      decision: 'reject',
+      reason,
+      reviewer: { id: 'reviewer-1' },
+    })
+
+    const restore = () => {
+      const resumed = new OpenMultiAgent({ onTaskDispatch: async () => true })
+      const resumedTeam = resumed.createTeam('dispatch-reason', {
+        name: 'dispatch-reason',
+        agents: [worker('worker', initialWorker.adapter)],
+        sharedMemory: false,
+      })
+      return resumed.restore(resumedTeam, { checkpoint: { store } })
+    }
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const result = await restore()
+      expect(result.status).toEqual({ code: 'rejected', message: 'Durable approval rejected.' })
+      expect(result.approvalDecisions).toEqual([
+        expect.objectContaining({ requestId: request.id, decision: 'rejected', reason }),
+      ])
+      expect(result.tasks?.[0]?.status).toBe('skipped')
+    }
+    expect(initialWorker.calls()).toBe(0)
+
+    // The checkpoint keeps a copy of the decision. Its reason must match the ledger's.
+    const checkpoint = new Checkpoint(store)
+    const tampered = structuredClone(await checkpoint.loadLatest()) as CheckpointSnapshotV4
+    ;(tampered.approvalDecisions[0] as { reason?: string }).reason = 'Ship it.'
+    await checkpoint.save(tampered)
+    await expect(restore()).rejects.toMatchObject({ code: 'APPROVAL_INTEGRITY_ERROR' })
+  })
+
   it('suspends a legacy round after completed work and resumes only the approved next round', async () => {
     const store = new InMemoryStore()
     const firstRun = scriptedAdapter([textResponse('first complete')])
@@ -571,6 +628,163 @@ describe('durable tool-call approval', () => {
     expect(harness.executions).toEqual([])
     expect(JSON.stringify(resumedAdapter.inputs[0])).toContain('denied by durable approval')
     expect(result.approvalDecisions?.[0]?.decision).toBe('rejected')
+  })
+
+  it('shows the model the reason for a rejection exactly as the reviewer wrote it', async () => {
+    const store = new InMemoryStore()
+    const harness = toolHarness(store)
+    const suspended = await harness.oma.runTasks(harness.team, [
+      { title: 'Charge', description: 'Charge the approved amount.', assignee: 'operator' },
+    ], { checkpoint: { store } })
+    const request = onePending(suspended)
+    const reason = '  7 is over the limit.\n- charge at most "5"\n- 金额改成 5 以内 ✅\n'
+    const decision = await decideApproval(store, {
+      requestId: request.id,
+      requestHash: request.requestHash,
+      decision: 'reject',
+      reason,
+      reviewer: { id: 'finance-reviewer' },
+    })
+    expect(decision.reason).toBe(reason)
+    // The reason explains the decision. It is not part of what was reviewed.
+    expect(await getApprovalRecord(store, request.id)).toEqual({ version: 1, request, decision })
+
+    const resumedAdapter = scriptedAdapter([textResponse('charge cancelled')])
+    const events: TraceEvent[] = []
+    const resumedOma = new OpenMultiAgent({
+      onToolCall: async () => ({ action: 'allow' }),
+      onTrace: (event) => { events.push(event) },
+    })
+    const resumedTeam = resumedOma.createTeam('tool-approval', {
+      name: 'tool-approval',
+      agents: [worker('operator', resumedAdapter.adapter, { customTools: [harness.tool] })],
+      sharedMemory: false,
+    })
+    const result = await resumedOma.restore(resumedTeam, { checkpoint: { store } })
+
+    expect(result.success).toBe(true)
+    expect(harness.executions).toEqual([])
+    expect(toolResults(resumedAdapter.inputs[0])).toEqual([{
+      type: 'tool_result',
+      tool_use_id: 'tool-call-1',
+      content: `Tool "charge_card" denied by durable approval: ${reason}`,
+      is_error: true,
+    }])
+    expect(result.approvalDecisions).toEqual([decision])
+    expect(events.find((event) => event.type === 'tool_call')).toMatchObject({
+      gateAction: 'deny',
+      gateReason: `Rejected by durable reviewer "finance-reviewer": ${reason}`,
+    })
+  })
+
+  it.each([
+    ['a decision without a reason', undefined],
+    ['a blank reason', ' \n '],
+  ])('keeps the denied tool result unchanged for %s', async (_name, reason) => {
+    const store = new InMemoryStore()
+    const harness = toolHarness(store)
+    const suspended = await harness.oma.runTasks(harness.team, [
+      { title: 'Charge', description: 'Charge the approved amount.', assignee: 'operator' },
+    ], { checkpoint: { store } })
+    const request = onePending(suspended)
+    const decision = await decideApproval(store, {
+      requestId: request.id,
+      requestHash: request.requestHash,
+      decision: 'reject',
+      ...(reason !== undefined ? { reason } : {}),
+      reviewer: { id: 'finance-reviewer' },
+    })
+    // Exactly the fields earlier versions stored, so a row they wrote is this row.
+    expect(JSON.parse((await store.get(approvalKey(request.id)))!.value)).toEqual({
+      version: 1,
+      request,
+      decision: {
+        version: 1,
+        requestId: request.id,
+        runId: request.runId,
+        scope: 'tool_call',
+        requestHash: request.requestHash,
+        decision: 'rejected',
+        reviewer: { id: 'finance-reviewer' },
+        decidedAt: decision.decidedAt,
+      },
+    })
+
+    const resumedAdapter = scriptedAdapter([textResponse('charge cancelled')])
+    const resumedOma = new OpenMultiAgent()
+    const resumedTeam = resumedOma.createTeam('tool-approval', {
+      name: 'tool-approval',
+      agents: [worker('operator', resumedAdapter.adapter, { customTools: [harness.tool] })],
+      sharedMemory: false,
+    })
+    const result = await resumedOma.restore(resumedTeam, { checkpoint: { store } })
+
+    expect(result.success).toBe(true)
+    expect(harness.executions).toEqual([])
+    expect(toolResults(resumedAdapter.inputs[0]).map((block) => block.content))
+      .toEqual(['Tool "charge_card" denied by durable approval.'])
+  })
+
+  it.each([
+    ['a new call ID', 'tool-call-2'],
+    ['a call ID the provider reused', 'tool-call-1'],
+  ])('asks again when the model revises a rejected call under %s', async (_name, revisedCallId) => {
+    const store = new InMemoryStore()
+    const harness = toolHarness(store)
+    const suspended = await harness.oma.runTasks(harness.team, [
+      { title: 'Charge', description: 'Charge the approved amount.', assignee: 'operator' },
+    ], { checkpoint: { store } })
+    const rejected = onePending(suspended)
+    await decideApproval(store, {
+      requestId: rejected.id,
+      requestHash: rejected.requestHash,
+      decision: 'reject',
+      reason: 'Charge at most 5.',
+      reviewer: { id: 'finance-reviewer' },
+    })
+
+    const restore = (adapter: LLMAdapter) => {
+      const resumed = new OpenMultiAgent({ onToolCall: harness.gate })
+      const resumedTeam = resumed.createTeam('tool-approval', {
+        name: 'tool-approval',
+        agents: [worker('operator', adapter, { customTools: [harness.tool] })],
+        sharedMemory: false,
+      })
+      return resumed.restore(resumedTeam, { checkpoint: { store } })
+    }
+    const revising = scriptedAdapter([
+      toolResponse('charge_card', { amount: '5' }, revisedCallId),
+    ])
+    const suspendedAgain = await restore(revising.adapter)
+    const revised = onePending(suspendedAgain)
+
+    expect(suspendedAgain.status?.code).toBe('suspended')
+    expect(harness.executions).toEqual([])
+    expect(revised.content).toMatchObject({ input: { amount: 5 }, toolCallId: revisedCallId })
+    expect(revised.id).not.toBe(rejected.id)
+    expect(revised.requestHash).not.toBe(rejected.requestHash)
+    // Neither the old decision nor the old hash settles the new request.
+    expect((await getApprovalRecord(store, revised.id))?.decision).toBeUndefined()
+    await expect(decideApproval(store, {
+      requestId: revised.id,
+      requestHash: rejected.requestHash,
+      decision: 'approve',
+      reviewer: { id: 'finance-reviewer' },
+    })).rejects.toMatchObject({ code: 'APPROVAL_STALE_DECISION' })
+    const stillWaiting = await restore(scriptedAdapter([]).adapter)
+    expect(stillWaiting.status?.code).toBe('suspended')
+    expect(harness.executions).toEqual([])
+
+    await approve(store, revised, 'finance-reviewer')
+    const result = await restore(scriptedAdapter([textResponse('charged 5')]).adapter)
+    expect(result.success).toBe(true)
+    expect(harness.executions).toEqual([5])
+    expect(result.approvalDecisions?.map(({ requestId, decision, reason }) => (
+      { requestId, decision, reason }
+    ))).toEqual([
+      { requestId: rejected.id, decision: 'rejected', reason: 'Charge at most 5.' },
+      { requestId: revised.id, decision: 'approved', reason: undefined },
+    ])
   })
 
   it('rejects approval when the current tool schema no longer accepts the reviewed input', async () => {

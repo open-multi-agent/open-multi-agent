@@ -325,6 +325,7 @@ export {
   APPROVAL_KEY_PREFIX,
   DurableApprovalError,
   DurableApprovalLedger,
+  MAX_APPROVAL_REASON_CHARS,
   approvalKey,
   createApprovalRequest,
   decideApproval,

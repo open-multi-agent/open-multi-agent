@@ -3614,6 +3614,7 @@ export class OpenMultiAgent {
       && left.scope === right.scope
       && left.requestHash === right.requestHash
       && left.decision === right.decision
+      && left.reason === right.reason
       && left.reviewer.id === right.reviewer.id
       && left.reviewer.displayName === right.reviewer.displayName
       && left.decidedAt === right.decidedAt

@@ -5,6 +5,7 @@ import {
   approvalKey,
   createApprovalRequest,
   InMemoryStore,
+  MAX_APPROVAL_REASON_CHARS,
 } from '../src/index.js'
 import {
   assertApprovalDecision,
@@ -133,6 +134,7 @@ describe('durable approval validation', () => {
       { ...valid, reviewer: { id: ' ' } },
       { ...valid, reviewer: { id: 'reviewer-1', displayName: 42 } },
       { ...valid, decidedAt: 'not-a-date' },
+      { ...valid, decision: 'rejected', reason: 42 },
     ]
 
     for (const value of malformed) {
@@ -229,5 +231,47 @@ describe('durable approval ledger edge cases', () => {
       decision: 'reject',
       reviewer: { id: 'reviewer-2' },
     })).rejects.toMatchObject({ code: 'APPROVAL_CONFLICT' })
+  })
+
+  it.each([
+    ['on an approval', 'approve', 'Only up to 100.', 'only accepted when rejecting'],
+    ['that is not a string', 'reject', 42, 'must be a string'],
+    ['over the limit', 'reject', 'x'.repeat(MAX_APPROVAL_REASON_CHARS + 1), 'at most 4000 characters'],
+  ] as const)('refuses a reason %s and leaves the request undecided', async (_name, decision, reason, message) => {
+    const approval = request()
+    const ledger = new DurableApprovalLedger(new InMemoryStore())
+    await ledger.ensureRequest(approval)
+    const input = {
+      requestId: approval.id,
+      requestHash: approval.requestHash,
+      reviewer: { id: 'reviewer-1' },
+    }
+
+    await expect(ledger.decide({ ...input, decision, reason: reason as string }))
+      .rejects.toMatchObject({
+        code: 'APPROVAL_VALIDATION_ERROR',
+        message: expect.stringContaining(message),
+      })
+    expect((await ledger.get(approval.id))?.decision).toBeUndefined()
+
+    const longest = 'x'.repeat(MAX_APPROVAL_REASON_CHARS)
+    await ledger.decide({ ...input, decision: 'reject', reason: longest })
+    expect((await ledger.get(approval.id))?.decision?.reason).toBe(longest)
+  })
+
+  it('ignores a blank reason on an approval, as an empty comment field sends', async () => {
+    const approval = request()
+    const ledger = new DurableApprovalLedger(new InMemoryStore())
+    await ledger.ensureRequest(approval)
+
+    const decision = await ledger.decide({
+      requestId: approval.id,
+      requestHash: approval.requestHash,
+      decision: 'approve',
+      reason: '',
+      reviewer: { id: 'reviewer-1' },
+    })
+    expect(decision.decision).toBe('approved')
+    expect(decision).not.toHaveProperty('reason')
   })
 })
