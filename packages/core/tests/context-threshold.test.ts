@@ -17,7 +17,6 @@ import { ToolExecutor } from '../src/tool/executor.js'
 import { defineTool, ToolRegistry } from '../src/tool/framework.js'
 import { estimateTokens, tokenEstimateShortfall } from '../src/utils/tokens.js'
 import type {
-  AgentConfig,
   CheckpointSnapshotV4,
   ContentBlock,
   ContextStrategy,
@@ -44,8 +43,8 @@ interface MeteredRequest {
   readonly tokens: number
 }
 
-/** One scripted reply: a tool call, or the final text. */
-type Reply = { readonly say?: string; readonly call?: string }
+/** One scripted reply: a tool call, the final text, or a failed request. */
+type Reply = { readonly say?: string; readonly call?: string; readonly fail?: string }
 
 class MeteredProvider implements LLMAdapter {
   readonly name = 'metered'
@@ -69,6 +68,7 @@ class MeteredProvider implements LLMAdapter {
     const tokens = countTokens(JSON.stringify([options.systemPrompt, options.tools, messages]))
     this.requests.push({ messages: structuredClone(messages), tokens })
     const reply = this.replies[index] ?? { say: 'done' }
+    if (reply.fail !== undefined) throw new Error(reply.fail)
     return this.respond([
       ...(reply.say !== undefined ? [{ type: 'text' as const, text: reply.say }] : []),
       ...(reply.call !== undefined
@@ -236,25 +236,43 @@ describe('token thresholds use reported input tokens', () => {
 })
 
 describe('token thresholds with compressToolResults', () => {
-  it('takes off the estimated size of what was compressed since the last call', async () => {
+  it('takes off the most that results compressed since the last call can have used', async () => {
     const sizes: number[] = []
     const provider = new MeteredProvider(calls(3))
-    await runnerWith(provider, [chinese(4_000), chinese(100)], {
-      compressToolResults: true,
+    await runnerWith(provider, [chinese(400), chinese(100)], {
+      systemPrompt: chinese(2_000),
+      compressToolResults: { minChars: 300 },
       contextStrategy: recordSizes(sizes),
     }).run([user('go')])
 
     const [, second, third] = provider.requests
     expect(holds(third!, '[Tool output compressed')).toBe(true)
-    expect(sizes[2]).toBe(reportedPlusChange(second!, third!))
-    expect(sizes[2]).toBeLessThan(second!.tokens - 900)
+    const uncompressed = [...second!.messages, ...third!.messages.slice(second!.messages.length)]
+    const removed = estimateTokens(uncompressed) - estimateTokens(third!.messages)
+    // The estimate lost a quarter token per character. The other three quarters go too.
+    expect(sizes[2]).toBe(second!.tokens + estimateTokens(third!.messages)
+      - estimateTokens(second!.messages) - 3 * removed)
+    expect(sizes[2]).toBeGreaterThan(estimateTokens(third!.messages) + 1_500)
+    expect(sizes[2]).toBeLessThanOrEqual(third!.tokens)
+  })
+
+  it('does not run for a large result that is already compressed', async () => {
+    const provider = new MeteredProvider(calls(4))
+    await runnerWith(provider, [chinese(100), chinese(30_000), chinese(100)], {
+      compressToolResults: true,
+      contextStrategy: { type: 'summarize', maxTokens: 12_000 },
+    }).run([user('go')])
+
+    expect(provider.requests[2]!.tokens).toBeGreaterThan(30_000)
+    expect(provider.requests[3]!.tokens).toBeLessThan(1_000)
+    expect(provider.summaries).toBe(0)
   })
 
   it('still reaches the threshold although every call rewrites an earlier result', async () => {
     // What stays is the agent's own text: 600 characters a turn, on top of the
     // newest result.
     const provider = new MeteredProvider(
-      Array.from({ length: 6 }, () => ({ say: chinese(600), call: 'next' })),
+      Array.from({ length: 9 }, () => ({ say: chinese(600), call: 'next' })),
     )
     await runnerWith(provider, results, {
       compressToolResults: true,
@@ -268,65 +286,34 @@ describe('token thresholds with compressToolResults', () => {
   })
 })
 
-describe('token thresholds across prompts', () => {
-  function chatAgent(provider: MeteredProvider, config: Partial<AgentConfig>): Agent {
+describe('token thresholds across runs', () => {
+  it('starts every prompt() from the estimate, even after one that failed', async () => {
+    const sizes: number[] = []
+    const provider = new MeteredProvider([
+      { say: chinese(1_000) },
+      { call: 'large file' }, { call: 'next' }, { fail: '429' },
+      { say: 'ok' },
+    ])
     const registry = new ToolRegistry()
-    return new Agent({
+    registry.register(lookupTool([chinese(5_000)]))
+    const agent = new Agent({
       name: 'chat',
       model: 'mock-model',
       adapter: provider,
-      ...config,
-    }, registry, new ToolExecutor(registry))
-  }
-
-  it('carries the count from one prompt to the next, and reset() clears it', async () => {
-    const sizes: number[] = []
-    const provider = new MeteredProvider([{ say: chinese(1_000) }, { say: 'ok' }, { say: 'ok' }, { say: 'ok' }])
-    const agent = chatAgent(provider, { contextStrategy: recordSizes(sizes) })
-
-    await agent.prompt(chinese(2_000))
-    await agent.run('unrelated')
-    await agent.prompt('and then?')
-    agent.reset()
-    await agent.prompt('start over')
-
-    const [first, unrelated, second, fresh] = provider.requests
-    expect(sizes).toEqual([
-      estimateTokens(first!.messages),
-      estimateTokens(unrelated!.messages),
-      reportedPlusChange(first!, second!),
-      estimateTokens(fresh!.messages),
-    ])
-  })
-
-  it('keeps shortening a long history on every prompt, since each one sends it in full', async () => {
-    const provider = new MeteredProvider(Array.from({ length: 8 }, () => ({ say: chinese(600) })))
-    const agent = chatAgent(provider, {
-      contextStrategy: { type: 'summarize', maxTokens: 2_500 },
-    })
-    for (let i = 0; i < 8; i++) await agent.prompt('go on')
-
-    const summarized = provider.requests.map((request) => holds(request, '[Conversation summary]'))
-    const start = summarized.indexOf(true)
-    expect(start).toBeGreaterThan(0)
-    expect(summarized.slice(start)).toEqual(summarized.slice(start).map(() => true))
-    // A request may pass the threshold by what the estimate missed of the last reply.
-    expect(Math.max(...provider.requests.map((request) => request.tokens))).toBeLessThan(3_200)
-  })
-
-  it('carries the count into the structured-output retry', async () => {
-    const sizes: number[] = []
-    const provider = new MeteredProvider([{ say: 'not json' }, { say: '{"ok":true}' }])
-    const agent = chatAgent(provider, {
+      tools: ['lookup'],
       contextStrategy: recordSizes(sizes),
-      outputSchema: z.object({ ok: z.boolean() }),
-    })
+    }, registry, new ToolExecutor(registry))
 
-    const result = await agent.run(chinese(2_000))
+    await agent.prompt('hello')
+    expect((await agent.prompt('read the file')).success).toBe(false)
+    await agent.prompt('never mind')
 
-    expect(result.structured).toEqual({ ok: true })
-    const [first, retry] = provider.requests
-    expect(sizes).toEqual([estimateTokens(first!.messages), reportedPlusChange(first!, retry!)])
+    // Requests 0, 1 and 4 open a prompt. What the failed one read is not in the
+    // history, so its reported size must not reach the prompt after it.
+    for (const opening of [0, 1, 4]) {
+      expect(sizes[opening]).toBe(estimateTokens(provider.requests[opening]!.messages))
+    }
+    expect(sizes[3]).toBeGreaterThan(5_000)
   })
 })
 
@@ -464,28 +451,56 @@ describe('token thresholds after a restore', () => {
     for (const state of later) expect(state).not.toHaveProperty('lastRequest')
   })
 
-  it('keeps the count when a journal tail extends the checkpoint', async () => {
-    const { store } = await suspendedRun({ type: 'compact', maxTokens: 50_000 })
-    const state = await inFlight(store)
-    const call = state.pendingToolCalls![0]!.call
-    const committed = {
-      seq: 5,
+  describe('extended from the run journal', () => {
+    const state: InFlightTaskCheckpoint = {
+      taskId: 'task-1',
+      assignee: 'worker',
+      phase: 'awaiting_model',
+      conversationMessages: [user('go')],
+      messages: [],
+      tokenUsage: { input_tokens: 90, output_tokens: 1 },
+      toolCalls: [],
+      turns: 1,
+      lastRequest: { inputTokens: 90, messageCount: 1 },
+    }
+    const call = { type: 'tool_use' as const, id: 'call-1', name: 'lookup', input: {} }
+    /** A model turn the checkpoint missed, up to its tool call. */
+    const turn = (inputTokens: number, rewrittenFirst = false): RunEvent[] => [
+      ...(rewrittenFirst ? [{ type: 'context/replace', strategy: 'compact', replacements: [] }] : []),
+      {
+        type: 'assistant/message',
+        origin: 'response',
+        message: { role: 'assistant', content: [call] },
+        usage: { input_tokens: inputTokens, output_tokens: 1 },
+      },
+      { type: 'tool/call', call },
+    ].map((event, index) => ({
+      seq: 5 + index,
       timestampUnixMs: 0,
       runId: 'run-1',
       attempt: 1,
-      taskId: state.taskId,
-      agentName: state.assignee,
-      type: 'tool/result',
-      toolCallId: call.id,
-      result: { type: 'tool_result', tool_use_id: call.id, content: 'found' },
-      record: { toolName: call.name, input: call.input, output: 'found', duration: 1 },
-    } as RunEvent
+      taskId: 'task-1',
+      agentName: 'worker',
+      ...event,
+    }) as unknown as RunEvent)
 
-    const fold = foldJournalTail([state], [committed], 4)
+    it.each([
+      ['takes the size reported for a turn the checkpoint missed', turn(700), 700],
+      ['keeps the older size when that turn reported none', turn(0), 90],
+      ['keeps the older size when history was rewritten first, which the fold does not replay',
+        turn(700, true), 90],
+    ])('%s', (_name, events, inputTokens) => {
+      const fold = foldJournalTail([state], events, 4)
 
-    expect(fold.foldedEvents).toBe(1)
-    expect(state.lastRequest).toBeDefined()
-    expect(fold.tasks[0]!.lastRequest).toEqual(state.lastRequest)
+      expect(fold.discardReason).toBeUndefined()
+      expect(fold.tasks[0]!.conversationMessages).toHaveLength(2)
+      expect(fold.tasks[0]!.lastRequest).toEqual({ inputTokens, messageCount: 1 })
+    })
+
+    it('adds no size to a checkpoint that did not keep one', () => {
+      const { lastRequest: _lastRequest, ...untracked } = state
+      expect(foldJournalTail([untracked], turn(700), 4).tasks[0]).not.toHaveProperty('lastRequest')
+    })
   })
 })
 

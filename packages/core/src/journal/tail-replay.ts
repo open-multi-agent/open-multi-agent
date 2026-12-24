@@ -58,6 +58,9 @@ interface TaskDraft {
   pendingToolResultText: string | undefined
   /** Call in the last folded response that the output limit may have cut off. */
   cutOffCallId: string | undefined
+  lastRequest: InFlightTaskCheckpoint['lastRequest']
+  /** A context strategy rewrote the conversation in a way the fold does not replay. */
+  rewritten: boolean
 }
 
 /**
@@ -136,7 +139,7 @@ export function foldJournalTail(
       return discard(`event ${event.seq} does not extend the journal append-only`)
     }
     previousSeq = event.seq
-    if (!isFoldable(event)) continue
+    if (!isFoldable(event) && event.type !== 'context/replace') continue
     if (event.taskId === undefined || event.agentName === undefined) continue
     // An unknown task is a task this snapshot is not resuming — another
     // worker, a delegated child, or an attempt that never checkpointed.
@@ -144,6 +147,10 @@ export function foldJournalTail(
     if (draft === undefined) continue
     // Already folded into this entry when it was written.
     if (event.seq <= draft.watermark) continue
+    if (event.type === 'context/replace') {
+      draft.rewritten = true
+      continue
+    }
     const failure = applyEvent(draft, event)
     if (failure !== undefined) return discard(failure)
     draft.lastSeq = event.seq
@@ -212,6 +219,8 @@ function toDraft(state: InFlightTaskCheckpoint, watermarkSeq: number): TaskDraft
     pending: [...(state.pendingToolCalls ?? [])],
     pendingToolResultText: state.pendingToolResultText,
     cutOffCallId: undefined,
+    lastRequest: state.lastRequest,
+    rewritten: false,
   }
 }
 
@@ -238,8 +247,7 @@ function fromDraft(draft: TaskDraft): InFlightTaskCheckpoint {
     ...(draft.base.loopWarned ? { loopWarned: true } : {}),
     ...(draft.base.loopDetected ? { loopDetected: true } : {}),
     ...(draft.base.budgetExceeded ? { budgetExceeded: true } : {}),
-    // The fold only appends, so this still covers the same leading messages.
-    ...(draft.base.lastRequest !== undefined ? { lastRequest: draft.base.lastRequest } : {}),
+    ...(draft.lastRequest !== undefined ? { lastRequest: draft.lastRequest } : {}),
   }
 }
 
@@ -262,6 +270,20 @@ function applyEvent(draft: TaskDraft, event: RunEvent): string | undefined {
   }
   switch (event.type) {
     case 'assistant/message': {
+      // Its request carried the conversation folded so far, unless a rewrite came
+      // first. Then the older count still fits: the fold only appends to what it
+      // was taken of.
+      if (
+        draft.lastRequest !== undefined
+        && !draft.rewritten
+        && event.usage !== undefined
+        && event.usage.input_tokens > 0
+      ) {
+        draft.lastRequest = {
+          inputTokens: event.usage.input_tokens,
+          messageCount: draft.conversation.length,
+        }
+      }
       appendMessage(draft, event.message, event.seq)
       // The runner counts a response before tools execute. A crash can leave
       // their commits in the journal without the matching turn/end. That

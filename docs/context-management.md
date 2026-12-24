@@ -38,11 +38,11 @@ results delivered in a message that also carries other blocks are not fused.
 `summarize` and `compact` run before a model call when the next request is larger than `maxTokens`. `custom` receives the same size as `estimatedTokens`. OMA works it out like this:
 
 - **After a call that reported usage:** the input tokens the provider counted for that request, plus an estimate of what the conversation gained since. The provider's count includes the system prompt and tool definitions.
-- **Without a report:** an estimate of the whole conversation at four characters per token, which leaves out the system prompt and tool definitions. This applies to the first call of a conversation and to providers that report no usage.
+- **Without a report:** an estimate of the whole conversation at four characters per token, which leaves out the system prompt and tool definitions. This applies to the first call of every run and to providers that report no usage. Each `prompt()` is a run of its own, so an agent that answers every prompt in one call always uses the estimate.
 
 The size is never lower than that estimate, so a server that counts only the uncached part of a prompt cannot keep a strategy from running.
 
-Every call replaces the count, so a shortened conversation is judged by its new size. `prompt()` carries the count to the next prompt, and a [checkpoint](checkpoint.md) stores it for a restored task. If `compressToolResults` shortens results between two calls, OMA subtracts the estimated size of what it removed.
+Every call replaces the count, so a shortened conversation is judged by its new size. A [checkpoint](checkpoint.md) stores the count, so a restored task continues from it. When `compressToolResults` shortens results between two calls, OMA takes off the most they can have used, one token per character. With both options on, a strategy can run somewhat late, but it does not run for results that are already gone.
 
 When choosing `maxTokens`:
 

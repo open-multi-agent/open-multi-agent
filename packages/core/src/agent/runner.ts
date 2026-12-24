@@ -238,13 +238,6 @@ export interface RunOptions {
    */
   readonly resumeState?: InFlightTaskCheckpoint
   /**
-   * Internal: how far the token estimate falls short of the caller's whole
-   * history, so the next run over that history (another `prompt()`, or a
-   * structured-output retry) starts from it. The runner updates it in place.
-   * Custom backends may ignore it.
-   */
-  readonly historyShortfall?: { tokens: number }
-  /**
    * Internal durable-boundary callback. The runner awaits it before crossing a
    * recoverable message/tool boundary; failures must be isolated by the caller.
    */
@@ -1244,7 +1237,7 @@ export class AgentRunner implements AgentBackend {
       ? tokenEstimateShortfall(
           conversationMessages.slice(0, lastRequest.messageCount), lastRequest.inputTokens,
         )
-      : options.historyShortfall?.tokens ?? 0
+      : 0
 
     // Whether this model rejects thinking replayed after a changed history.
     const thinkingIsBound = bindsThinkingToHistory(this.options.model)
@@ -1658,7 +1651,17 @@ export class AgentRunner implements AgentBackend {
         if (this.options.compressToolResults && nextTurn > 1) {
           const rewrite = journal ? newContextRewriteDraft() : undefined
           const before = snapshotHistory()
+          const sizeBefore = shortfall > 0 ? estimateTokens(conversationMessages) : 0
           conversationMessages = this.compressConsumedToolResults(conversationMessages, rewrite)
+          if (shortfall > 0) {
+            // The last count included the results just shortened, and nothing says
+            // how much of it was theirs. Take off the most it can have been, one
+            // token per character: the estimate drops by a quarter of that and
+            // this by the rest. Too much only delays the strategy, while too
+            // little would run it for results that are already gone.
+            const removed = Math.max(0, sizeBefore - estimateTokens(conversationMessages))
+            shortfall = Math.max(0, shortfall - 3 * removed)
+          }
           if (journal && rewrite && hasContextRewrite(rewrite)) {
             this.recordContextRewrite(journal, journalScope, 'compress-tool-results', rewrite)
           }
@@ -1724,14 +1727,6 @@ export class AgentRunner implements AgentBackend {
             ? { inputTokens, messageCount: conversationMessages.length }
             : undefined
           shortfall = tokenEstimateShortfall(conversationMessages, inputTokens)
-          // The next run over this history sends it unrewritten, so keep only a
-          // count that was taken of it.
-          if (
-            options.historyShortfall !== undefined
-            && estimateTokens(conversationMessages) === estimateTokens([...initialMessages, ...newMessages])
-          ) {
-            options.historyShortfall.tokens = shortfall
-          }
         }
 
         // ------------------------------------------------------------------

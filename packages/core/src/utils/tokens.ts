@@ -44,8 +44,8 @@ export function estimateTokens(messages: LLMMessage[]): number {
  * of its messages: text the heuristic undercounts, such as Chinese or JSON,
  * plus the system prompt and tool definitions, which it never sees.
  *
- * Adding this to the estimate of the same conversation once it has changed
- * gives the reported count plus the estimated size of the change.
+ * Adding this to the estimate of the same conversation after it has grown gives
+ * the reported count plus an estimate of what was added.
  *
  * Zero when the provider reported nothing, and also when it reported less than
  * the estimate. A server may count only the part of the prompt it did not read

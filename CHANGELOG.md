@@ -43,8 +43,8 @@
   definitions. Strategies therefore run earlier. If you tuned `maxTokens` on
   the old estimate, raise it, and keep it above the system prompt, tool
   definitions, and kept turns together: below that, `summarize` makes a summary
-  call before every turn. The estimate still applies to the first call and to
-  providers that report no usage. See
+  call before every turn. The estimate still applies to the first call of each
+  run, so also of each `prompt()`, and to providers that report no usage. See
   [docs/context-management.md](docs/context-management.md#when-a-token-threshold-is-reached).
 
 ## 1.28.1 - 2026-12-18

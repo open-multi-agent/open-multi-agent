@@ -122,7 +122,6 @@ type PromptRunOptions = Omit<
   | 'onApprovalPrepare'
   | 'onApprovalConsumed'
   | 'responseFormat'
-  | 'historyShortfall'
 >
 
 /**
@@ -140,8 +139,6 @@ export class Agent {
   private readonly _toolRegistry: ToolRegistry
   private readonly _toolExecutor: ToolExecutor
   private messageHistory: LLMMessage[] = []
-  /** See {@link RunOptions.historyShortfall}; describes `messageHistory`. */
-  private historyShortfall = { tokens: 0 }
 
   /**
    * @param config       - Static configuration for this agent.
@@ -395,10 +392,7 @@ export class Agent {
     this.messageHistory.push(userMessage)
 
     const sentMessages = copyMessages(this.messageHistory)
-    const result = await this.executeRun(sentMessages, {
-      ...runOptions,
-      historyShortfall: this.historyShortfall,
-    })
+    const result = await this.executeRun(sentMessages, runOptions)
 
     // `beforeRun` rewrites only what was sent, so thinking produced after such
     // a rewrite does not match this history (see `releaseThinking`).
@@ -446,7 +440,6 @@ export class Agent {
    */
   reset(): void {
     this.messageHistory = []
-    this.historyShortfall = { tokens: 0 }
     this.state = {
       status: 'idle',
       messages: [],
@@ -558,8 +551,6 @@ export class Agent {
         ...(traceSpan ? { traceSpan } : {}),
         ...(traceRuntimeOwner ? { traceRuntimeOwner: true } : {}),
         onMessage: internalOnMessage,
-        // Shared with the structured-output retry, which resends this history.
-        historyShortfall: callerOptions?.historyShortfall ?? { tokens: 0 },
         ...(effectiveRunId ? { runId: effectiveRunId } : undefined),
         ...(effectiveSpanId ? { traceSpanId: effectiveSpanId } : undefined),
         ...(effectiveAbort ? { abortSignal: effectiveAbort } : undefined),
@@ -937,7 +928,6 @@ export class Agent {
         ...(traceRuntime ? { traceRuntime } : {}),
         ...(traceSpan ? { traceSpan } : {}),
         ...(traceRuntimeOwner ? { traceRuntimeOwner: true } : {}),
-        historyShortfall: callerOptions?.historyShortfall ?? { tokens: 0 },
         ...(effectiveRunId ? { runId: effectiveRunId } : undefined),
         ...(effectiveSpanId ? { traceSpanId: effectiveSpanId } : undefined),
         ...(effectiveAbort ? { abortSignal: effectiveAbort } : undefined),

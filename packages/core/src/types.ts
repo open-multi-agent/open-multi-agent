@@ -239,8 +239,8 @@ export type AgentPromptInput = string | readonly ContentBlock[]
  * Token counts here (`maxTokens`, and `estimatedTokens` for a custom function)
  * are the input tokens the provider reported for the previous call, including
  * the system prompt and tool definitions, plus an estimate of what the
- * conversation gained since. Without a report, the whole conversation is
- * estimated at four characters per token.
+ * conversation gained since. Without a report, as on the first call of a run,
+ * the whole conversation is estimated at four characters per token.
  */
 export type ContextStrategy =
   | { type: 'sliding-window'; maxTurns: number }
@@ -2775,10 +2775,11 @@ export interface InFlightTaskCheckpoint {
   /** Whether the last model response stopped at its output token limit. */
   readonly truncated?: boolean
   /**
-   * Input tokens the provider reported for the last model call, and how many of
-   * {@link conversationMessages} that request carried. A restored task needs
-   * both to keep comparing its `contextStrategy` threshold with reported usage.
-   * Written only when that strategy has a token threshold and usage was reported.
+   * Input tokens the provider reported for the last request, and how many of
+   * {@link conversationMessages}, from the first on, it carried. A restored task
+   * needs both to keep comparing its `contextStrategy` threshold with reported
+   * usage. Written only when that strategy has a token threshold and usage was
+   * reported.
    */
   readonly lastRequest?: { readonly inputTokens: number; readonly messageCount: number }
 }
