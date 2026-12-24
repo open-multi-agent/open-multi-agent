@@ -300,6 +300,82 @@ describe('file_edit', () => {
 })
 
 // ===========================================================================
+// file tools called together on one path
+// ===========================================================================
+
+// The runner starts every tool call of a model turn at once, like Promise.all.
+describe('file tools called together on one path', () => {
+  it('applies every edit', async () => {
+    const filePath = join(tmpDir, 'edit.txt')
+    await writeFile(filePath, 'one\ntwo\nthree\n')
+
+    const results = await Promise.all(['one', 'two', 'three'].map((word) =>
+      fileEditTool.execute(
+        { path: filePath, old_string: word, new_string: word.toUpperCase() },
+        defaultContext,
+      )))
+
+    expect(results.map((result) => result.isError)).toEqual([false, false, false])
+    expect(await readFile(filePath, 'utf8')).toBe('ONE\nTWO\nTHREE\n')
+  })
+
+  it('runs a write, an edit, and a read in call order', async () => {
+    const filePath = join(tmpDir, 'new.txt')
+
+    const [written, edited, read] = await Promise.all([
+      fileWriteTool.execute({ path: filePath, content: 'draft\n' }, defaultContext),
+      fileEditTool.execute(
+        { path: filePath, old_string: 'draft', new_string: 'final' },
+        defaultContext,
+      ),
+      fileReadTool.execute({ path: filePath }, defaultContext),
+    ])
+
+    expect(written.isError).toBe(false)
+    expect(edited.isError).toBe(false)
+    expect(read).toEqual({ data: '1\tfinal', isError: false })
+  })
+
+  it('applies an edit that follows a failed one', async () => {
+    const filePath = join(tmpDir, 'edit.txt')
+    await writeFile(filePath, 'one two\n')
+
+    const [failed, edited] = await Promise.all([
+      fileEditTool.execute(
+        { path: filePath, old_string: 'missing', new_string: 'x' },
+        defaultContext,
+      ),
+      fileEditTool.execute(
+        { path: filePath, old_string: 'two', new_string: 'TWO' },
+        defaultContext,
+      ),
+    ])
+
+    expect(failed.isError).toBe(true)
+    expect(edited.isError).toBe(false)
+    expect(await readFile(filePath, 'utf8')).toBe('one TWO\n')
+  })
+
+  it('applies edits that spell the path differently', async () => {
+    const filePath = join(tmpDir, 'edit.txt')
+    await writeFile(filePath, 'one two\n')
+
+    await Promise.all([
+      fileEditTool.execute(
+        { path: filePath, old_string: 'one', new_string: 'ONE' },
+        defaultContext,
+      ),
+      fileEditTool.execute(
+        { path: [tmpDir, 'sub', '..', 'edit.txt'].join(sep), old_string: 'two', new_string: 'TWO' },
+        defaultContext,
+      ),
+    ])
+
+    expect(await readFile(filePath, 'utf8')).toBe('ONE TWO\n')
+  })
+})
+
+// ===========================================================================
 // bash
 // ===========================================================================
 

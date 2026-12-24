@@ -9,6 +9,7 @@ import { mkdir, stat, writeFile } from 'fs/promises'
 import { dirname } from 'path'
 import { z } from 'zod'
 import { defineTool } from '../framework.js'
+import { inPathOrder } from './path-order.js'
 import { resolvePathWithinCwd } from './path-safety.js'
 
 // ---------------------------------------------------------------------------
@@ -34,7 +35,7 @@ export const fileWriteTool = defineTool({
     content: z.string().describe('The full content to write to the file.'),
   }),
 
-  execute: async (input, context) => {
+  execute: inPathOrder(async (input, context) => {
     const safePath = await resolvePathWithinCwd(input.path, context, { ensureRoot: true })
     if (!safePath.ok) {
       return { data: safePath.error, isError: true }
@@ -84,5 +85,5 @@ export const fileWriteTool = defineTool({
         `(${lineCount} line${lineCount === 1 ? '' : 's'}, ${byteCount} bytes).`,
       isError: false,
     }
-  },
+  }),
 })
