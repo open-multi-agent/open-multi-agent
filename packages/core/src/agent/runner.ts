@@ -68,7 +68,7 @@ import {
 import { findRewrite, releaseThinking, type ReleasedBlock } from './stale-thinking.js'
 import { emitTrace, generateSpanId } from '../utils/trace.js'
 import { mergeAbortSignals } from '../utils/abort.js'
-import { estimateTokens } from '../utils/tokens.js'
+import { estimateTokens, tokenEstimateShortfall } from '../utils/tokens.js'
 import { redactSensitiveObject, redactSensitiveText } from '../utils/redaction.js'
 import type { TraceRuntime, TraceSpan } from '../observability/runtime.js'
 import { classifyRunFailure } from '../observability/status.js'
@@ -535,6 +535,25 @@ function hasContextRewrite(rewrite: ContextRewriteDraft): boolean {
   return rewrite.replacements.length > 0 || rewrite.droppedBlocks.length > 0
 }
 
+/**
+ * What remains of the estimate's shortfall once tool results were compressed.
+ *
+ * The last reported count included those results, and nothing says how much of it
+ * was theirs. So take off the most it can have been: one token per character, of
+ * which the estimate drops a quarter by itself, or everything when a result held
+ * media, whose size says nothing about its tokens. Taking off too much only
+ * delays the strategy, while too little would run it for results that are gone.
+ */
+function shortfallWithoutResults(shortfall: number, compressed: ContextRewriteDraft): number {
+  let remaining = shortfall
+  for (const block of compressed.replacements.flatMap((replacement) => replacement.sources)) {
+    if (block.type !== 'tool_result') continue
+    if (toolResultHasMedia(block.content)) return 0
+    remaining -= toolResultContentSize(block.content) * 0.75
+  }
+  return Math.max(0, Math.floor(remaining))
+}
+
 /** Union of the journal events that produced `blocks`, ascending and unique. */
 function lineageOf(
   recorder: JournalRecorder,
@@ -934,6 +953,7 @@ export class AgentRunner implements AgentBackend {
 
   private async summarizeMessages(
     messages: LLMMessage[],
+    contextTokens: number,
     maxTokens: number,
     summaryModel: string | undefined,
     baseChatOptions: LLMChatOptions,
@@ -941,8 +961,7 @@ export class AgentRunner implements AgentBackend {
     options: RunOptions,
     rewrite?: ContextRewriteDraft,
   ): Promise<{ messages: LLMMessage[]; usage: TokenUsage }> {
-    const estimated = estimateTokens(messages)
-    if (estimated <= maxTokens || messages.length < 4) {
+    if (contextTokens <= maxTokens || messages.length < 4) {
       return { messages, usage: ZERO_USAGE }
     }
 
@@ -1079,6 +1098,7 @@ export class AgentRunner implements AgentBackend {
   private async applyContextStrategy(
     messages: LLMMessage[],
     strategy: ContextStrategy,
+    shortfall: number,
     baseChatOptions: LLMChatOptions,
     turns: number,
     options: RunOptions,
@@ -1091,9 +1111,12 @@ export class AgentRunner implements AgentBackend {
       }
     }
 
+    const contextTokens = estimateTokens(messages) + shortfall
+
     if (strategy.type === 'summarize') {
       return this.summarizeMessages(
         messages,
+        contextTokens,
         strategy.maxTokens,
         strategy.summaryModel,
         baseChatOptions,
@@ -1104,11 +1127,13 @@ export class AgentRunner implements AgentBackend {
     }
 
     if (strategy.type === 'compact') {
-      return { messages: this.compactMessages(messages, strategy, rewrite), usage: ZERO_USAGE }
+      return {
+        messages: this.compactMessages(messages, contextTokens, strategy, rewrite),
+        usage: ZERO_USAGE,
+      }
     }
 
-    const estimated = estimateTokens(messages)
-    const compressed = await strategy.compress(messages, estimated)
+    const compressed = await strategy.compress(messages, contextTokens)
     if (!Array.isArray(compressed) || compressed.length === 0) {
       throw new Error('contextStrategy.custom.compress must return a non-empty LLMMessage[]')
     }
@@ -1229,6 +1254,19 @@ export class AgentRunner implements AgentBackend {
       : []
     let pendingToolResultText = restored?.pendingToolResultText
     let loopWarned = restored?.loopWarned ?? false
+
+    // A strategy with a token threshold compares it with what the provider
+    // counted for the last request plus the estimated change since. That is the
+    // estimate of the conversation plus its shortfall on the last request, which
+    // stays zero until a call has reported usage.
+    const hasTokenThreshold = this.options.contextStrategy !== undefined
+      && this.options.contextStrategy.type !== 'sliding-window'
+    let lastRequest = hasTokenThreshold ? restored?.lastRequest : undefined
+    let shortfall = lastRequest !== undefined
+      ? tokenEstimateShortfall(
+          conversationMessages.slice(0, lastRequest.messageCount), lastRequest.inputTokens,
+        )
+      : 0
 
     // Whether this model rejects thinking replayed after a changed history.
     const thinkingIsBound = bindsThinkingToHistory(this.options.model)
@@ -1354,6 +1392,7 @@ export class AgentRunner implements AgentBackend {
         ...(loopDetected ? { loopDetected: true } : {}),
         ...(budgetExceeded ? { budgetExceeded: true } : {}),
         ...(truncated ? { truncated: true } : {}),
+        ...(lastRequest !== undefined ? { lastRequest } : {}),
       }
       try {
         await options.onCheckpoint(state)
@@ -1650,9 +1689,10 @@ export class AgentRunner implements AgentBackend {
         // Compress consumed tool results before context strategy (lightweight,
         // no LLM calls) so the strategy operates on already-reduced messages.
         if (this.options.compressToolResults && nextTurn > 1) {
-          const rewrite = journal ? newContextRewriteDraft() : undefined
+          const rewrite = journal || shortfall > 0 ? newContextRewriteDraft() : undefined
           const before = snapshotHistory()
           conversationMessages = this.compressConsumedToolResults(conversationMessages, rewrite)
+          if (rewrite) shortfall = shortfallWithoutResults(shortfall, rewrite)
           if (journal && rewrite && hasContextRewrite(rewrite)) {
             this.recordContextRewrite(journal, journalScope, 'compress-tool-results', rewrite)
           }
@@ -1667,6 +1707,7 @@ export class AgentRunner implements AgentBackend {
           const compacted = await this.applyContextStrategy(
             conversationMessages,
             this.options.contextStrategy,
+            shortfall,
             baseChatOptions,
             nextTurn,
             options,
@@ -1709,6 +1750,15 @@ export class AgentRunner implements AgentBackend {
         totalUsage = addTokenUsage(totalUsage, response.usage)
         turns = nextTurn
         truncated = hitOutputLimit(response.stop_reason)
+        if (hasTokenThreshold) {
+          // Replaced on every call, reported or not, so a count taken before a
+          // rewrite is never applied to the history the rewrite left behind.
+          const { input_tokens: inputTokens } = response.usage
+          lastRequest = inputTokens > 0
+            ? { inputTokens, messageCount: conversationMessages.length }
+            : undefined
+          shortfall = tokenEstimateShortfall(conversationMessages, inputTokens)
+        }
 
         // ------------------------------------------------------------------
         // Step 2: Build the assistant message from the response content.
@@ -2263,11 +2313,11 @@ export class AgentRunner implements AgentBackend {
    */
   private compactMessages(
     messages: LLMMessage[],
+    contextTokens: number,
     strategy: Extract<ContextStrategy, { type: 'compact' }>,
     rewrite?: ContextRewriteDraft,
   ): LLMMessage[] {
-    const estimated = estimateTokens(messages)
-    if (estimated <= strategy.maxTokens) {
+    if (contextTokens <= strategy.maxTokens) {
       return messages
     }
 

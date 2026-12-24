@@ -59,6 +59,20 @@
   record `verify`: they restore as before, and are verified only if you pass the
   tasks.
 
+### Changed
+
+- `contextStrategy` token thresholds (`maxTokens` on `summarize` and `compact`,
+  and the `estimatedTokens` passed to `custom`) now use the input tokens the
+  provider reported for the last call plus an estimate of what was added since.
+  Before, they only estimated the messages at four characters per token, which
+  undercounts Chinese text and leaves out the system prompt and tool
+  definitions. Strategies therefore run earlier. If you tuned `maxTokens` on
+  the old estimate, raise it, and keep it above the system prompt, tool
+  definitions, and kept turns together: below that, `summarize` makes a summary
+  call before every turn. The estimate still applies to the first call of each
+  run, so also of each `prompt()`, and to providers that report no usage. See
+  [docs/context-management.md](docs/context-management.md#when-a-token-threshold-is-reached).
+
 ## 1.28.1 - 2026-12-18
 
 ### Changed

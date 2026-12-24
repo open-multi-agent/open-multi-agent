@@ -152,7 +152,10 @@ At each safe in-flight runner boundary and after each successfully completed tas
   need execution. Model-visible image/file tool results are part of those
   messages: inline base64 is embedded in checkpoint JSON, while URL references
   are stored as URLs. Application-owned `ToolResult.data` is not part of the
-  conversation unless the application separately puts it there.
+  conversation unless the application separately puts it there. When the
+  worker's `contextStrategy` has a
+  [token threshold](context-management.md#when-a-token-threshold-is-reached),
+  the input tokens reported for its last model call are stored too.
 - **Approval continuation state** — exact pending approval requests plus the
   decisions already consumed by this logical run. The authoritative request /
   decision row is stored separately under `__oma_approval__/<requestId>` and is
@@ -204,13 +207,13 @@ entry with no `journalSeq` (written before the field existed) falls back to the
 snapshot-wide watermark, which is safe but folds less.
 
 The fold is deliberately narrow. It folds **only in-flight runner state**:
-assistant and user messages appended to a conversation, the turn counter,
-pending calls from `tool/call`, and committed results from
-`tool/result`. It does **not** fold `task/status`, `memory/set`, or
-`approval/request` / `approval/decision` — the queue, the shared-memory store,
-and the durable approval ledger are each already the authority for those, and a
-second source of truth for them would be a way to disagree, not a way to
-recover.
+assistant and user messages appended to a conversation, the turn counter, token
+usage, the input tokens reported for a replayed model call, pending calls from
+`tool/call`, and committed results from `tool/result`. It does **not** fold
+`task/status`, `memory/set`, or `approval/request` / `approval/decision` — the
+queue, the shared-memory store, and the durable approval ledger are each already
+the authority for those, and a second source of truth for them would be a way to
+disagree, not a way to recover.
 
 A replayed model response counts toward `maxTurns` even if the process stopped
 after a tool commit but before `turn/end`. A matching `turn/end` records the

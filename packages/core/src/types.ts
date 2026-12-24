@@ -233,13 +233,21 @@ export type AgentRunInput = string | readonly LLMMessage[]
  */
 export type AgentPromptInput = string | readonly ContentBlock[]
 
-/** Context management strategy for long-running agent conversations. */
+/**
+ * Context management strategy for long-running agent conversations.
+ *
+ * Token counts here (`maxTokens`, and `estimatedTokens` for a custom function)
+ * are the input tokens the provider reported for the previous call, including
+ * the system prompt and tool definitions, plus an estimate of what the
+ * conversation gained since. Without a report, as on the first call of a run,
+ * the whole conversation is estimated at four characters per token.
+ */
 export type ContextStrategy =
   | { type: 'sliding-window'; maxTurns: number }
   | { type: 'summarize'; maxTokens: number; summaryModel?: string }
   | {
       type: 'compact'
-      /** Estimated token threshold that triggers compaction. Compaction is skipped when below this. */
+      /** Token threshold that triggers compaction. Compaction is skipped when below this. */
       maxTokens: number
       /** Number of recent turn pairs (assistant+user) to keep intact. Default: 4. */
       preserveRecentTurns?: number
@@ -2793,6 +2801,14 @@ export interface InFlightTaskCheckpoint {
   readonly budgetExceeded?: boolean
   /** Whether the last model response stopped at its output token limit. */
   readonly truncated?: boolean
+  /**
+   * Input tokens the provider reported for the last request, and how many of
+   * {@link conversationMessages}, from the first on, it carried. A restored task
+   * needs both to keep comparing its `contextStrategy` threshold with reported
+   * usage. Written only when that strategy has a token threshold and usage was
+   * reported.
+   */
+  readonly lastRequest?: { readonly inputTokens: number; readonly messageCount: number }
 }
 
 interface CheckpointSnapshotBase {

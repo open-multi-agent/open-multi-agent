@@ -246,6 +246,9 @@ export class Checkpoint {
     for (const flag of ['loopWarned', 'loopDetected', 'budgetExceeded', 'truncated']) {
       if (state[flag] !== undefined && typeof state[flag] !== 'boolean') return false
     }
+    if (state['lastRequest'] !== undefined && !Checkpoint.isLastRequest(state['lastRequest'])) {
+      return false
+    }
 
     const pending = state['pendingToolCalls']
     if (state['phase'] === 'executing_tools') {
@@ -282,6 +285,14 @@ export class Checkpoint {
       }
     }
     return true
+  }
+
+  private static isLastRequest(value: unknown): boolean {
+    return Checkpoint.isRecord(value)
+      && Number.isFinite(value['inputTokens'])
+      && (value['inputTokens'] as number) >= 0
+      && Number.isInteger(value['messageCount'])
+      && (value['messageCount'] as number) >= 0
   }
 
   private static isPendingToolCall(value: unknown): boolean {
