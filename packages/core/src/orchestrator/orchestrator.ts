@@ -2535,6 +2535,13 @@ export class OpenMultiAgent {
       }
     }
     const agentResults = this.agentResultsFromCheckpoint(snapshot, queue)
+    const spent = snapshot.spent ?? {
+      usage: snapshot.completedTaskResults.reduce(
+        (sum, { agentResult }) => (agentResult ? addUsage(sum, agentResult.tokenUsage) : sum),
+        ZERO_USAGE,
+      ),
+      cost: 0,
+    }
     const checkpointForResume: ActiveCheckpoint | undefined = activeCheckpoint
       ? {
           ...activeCheckpoint,
@@ -2543,6 +2550,7 @@ export class OpenMultiAgent {
           runId: identity.runId,
           inFlightTasks: new Map(restoredInFlightTasks.map((state) => [state.taskId, state])),
           dispatchedTaskIds: new Set(snapshot.queue.inProgress),
+          restoredSpent: spent,
           ...(snapshot.version === 5
             ? { journalWatermarkSeq: snapshot.journalWatermarkSeq }
             : {}),
@@ -2691,8 +2699,8 @@ export class OpenMultiAgent {
           ...(restoreMetadata.metadata !== undefined ? { metadata: restoreMetadata.metadata } : {}),
           runId: identity.runId,
           taskSpans: new Map(),
-          cumulativeUsage: ZERO_USAGE,
-          cumulativeCost: 0,
+          cumulativeUsage: spent.usage,
+          cumulativeCost: spent.cost,
           budgetExceededTriggered: false,
           taskMetrics: new Map(),
           taskById: new Map(queue.list().map((task) => [task.id, task])),
@@ -3232,8 +3240,8 @@ export class OpenMultiAgent {
       ...(traceRuntime ? { traceRuntime } : {}),
       taskSpans: new Map(),
       abortSignal: options?.abortSignal,
-      cumulativeUsage: ZERO_USAGE,
-      cumulativeCost: 0,
+      cumulativeUsage: checkpoint?.restoredSpent?.usage ?? ZERO_USAGE,
+      cumulativeCost: checkpoint?.restoredSpent?.cost ?? 0,
       maxTokenBudget: budgets.maxTokenBudget,
       maxCostBudget: budgets.maxCostBudget,
       estimateCost: this.config.estimateCost,
@@ -3499,6 +3507,7 @@ export class OpenMultiAgent {
       ...(options.runId !== undefined ? { runId: options.runId } : {}),
       reusesSharedMemoryStore: sharedStore !== undefined && store === sharedStore,
       inFlightTasks: new Map(),
+      countedInFlight: new Map(),
       pendingApprovals: new Map(),
       approvalDecisions: new Map(),
       approvedBoundaries: new Map(),

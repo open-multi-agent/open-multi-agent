@@ -2833,6 +2833,12 @@ interface CheckpointSnapshotBase {
    */
   readonly turnCount?: number
   readonly completedTaskResults: readonly CompletedTaskCheckpoint[]
+  /**
+   * What the run has counted toward its budgets, without the tasks in
+   * `inFlightTasks`: those are counted when they finish. Checkpoints from version
+   * 1.28.1 and earlier do not have it.
+   */
+  readonly spent?: { readonly usage: TokenUsage; readonly cost: number }
 }
 
 /** Legacy checkpoint schema, retained for read compatibility. */
