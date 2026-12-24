@@ -209,15 +209,27 @@ function mapFinishReason(reason: string, hasToolCalls: boolean): string {
 interface AiSdkUsage {
   readonly inputTokens?: number | undefined
   readonly outputTokens?: number | undefined
-  /**
-   * AI SDK 6 and later. AI SDK 5 has `cachedInputTokens` instead, which some
-   * providers count inside `inputTokens` and others beside it, so it is not read.
-   */
-  readonly inputTokenDetails?: { readonly cacheReadTokens?: number | undefined }
+  readonly inputTokenDetails?: {
+    readonly noCacheTokens?: number | undefined
+    readonly cacheReadTokens?: number | undefined
+  }
 }
 
+/**
+ * The cache count is taken only when it says what `TokenUsage` promises.
+ *
+ * - Providers written for AI SDK 5 count cached tokens inside `inputTokens` or
+ *   beside it, depending on the provider. AI SDK 6 and 7 pass their count on
+ *   too, but only newer providers also split off `noCacheTokens`.
+ * - Providers fill in 0 when their API reported nothing, so 0 is not a report.
+ */
 function usageToOma(u: AiSdkUsage): TokenUsage {
-  return callUsage(u.inputTokens ?? 0, u.outputTokens ?? 0, u.inputTokenDetails?.cacheReadTokens)
+  const { noCacheTokens, cacheReadTokens } = u.inputTokenDetails ?? {}
+  return callUsage(
+    u.inputTokens ?? 0,
+    u.outputTokens ?? 0,
+    noCacheTokens !== undefined && cacheReadTokens !== 0 ? cacheReadTokens : undefined,
+  )
 }
 
 function buildLlmResponseFromGenerateText(result: {

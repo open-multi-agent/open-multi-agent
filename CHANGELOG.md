@@ -9,7 +9,9 @@
   adapter fills it in when its provider reports it, usage totals keep it, and
   model-call spans carry it as `oma.usage.cache_read_input_tokens`. It is absent
   when nothing was reported. `input_tokens` is still the full count, so budgets
-  do not change. See
+  do not change. A custom adapter that returns Anthropic's own `usage` object no
+  longer type-checks, because the count there can be `null`; map the fields
+  instead. See
   [docs/budgets-and-limits.md](docs/budgets-and-limits.md#prompt-cache-hits).
 - `serveMCP()` and `createMCPServer()` in `@open-multi-agent/core/mcp` publish
   an `Agent`, an `AgentConfig`, or a `Team` as MCP tools, so MCP clients such as

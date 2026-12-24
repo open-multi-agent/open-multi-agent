@@ -1,50 +1,51 @@
 import type { TokenUsage } from '../types.js'
 
 /**
+ * `count` when it can be the cached part of `inputTokens`, otherwise nothing.
+ *
+ * Custom adapters and tools supply usage too, and may pass a provider's own
+ * object on. Anthropic's holds `null` for a count it did not report, and puts
+ * cached tokens beside `input_tokens` instead of inside. A count above the input
+ * cannot be part of it, and a price worked out from the uncached rest would come
+ * out negative.
+ */
+function cachedPart(count: unknown, inputTokens: number): number | undefined {
+  return typeof count === 'number' && count >= 0 && count <= inputTokens ? count : undefined
+}
+
+/**
  * Usage of one model call. `cacheRead` is whatever the provider reported as
  * read from its prompt cache, including nothing.
- *
- * A count above `inputTokens` is dropped as well. It cannot be part of that
- * total, so the server counts the prompt some other way, and a price worked
- * out from the uncached rest would come out negative.
  */
 export function callUsage(
   inputTokens: number,
   outputTokens: number,
   cacheRead: number | null | undefined,
 ): TokenUsage {
+  const cached = cachedPart(cacheRead, inputTokens)
   return {
     input_tokens: inputTokens,
     output_tokens: outputTokens,
-    ...(typeof cacheRead === 'number' && cacheRead >= 0 && cacheRead <= inputTokens
-      ? { cache_read_input_tokens: cacheRead }
-      : {}),
+    ...(cached !== undefined ? { cache_read_input_tokens: cached } : {}),
   }
-}
-
-/**
- * The reported cache count, if any. A custom adapter that returns Anthropic's
- * raw usage object can hold `null` here, which also means "not reported".
- */
-function cacheReadOf(usage: TokenUsage): number | undefined {
-  return usage.cache_read_input_tokens ?? undefined
 }
 
 /** Sum two usages. The cache count is present when either one reported it. */
 export function addUsage(a: TokenUsage, b: TokenUsage): TokenUsage {
-  const cacheReadA = cacheReadOf(a)
-  const cacheReadB = cacheReadOf(b)
-  return {
-    input_tokens: a.input_tokens + b.input_tokens,
-    output_tokens: a.output_tokens + b.output_tokens,
-    ...(cacheReadA !== undefined || cacheReadB !== undefined
-      ? { cache_read_input_tokens: (cacheReadA ?? 0) + (cacheReadB ?? 0) }
-      : {}),
-  }
+  const cachedA = cachedPart(a.cache_read_input_tokens, a.input_tokens)
+  const cachedB = cachedPart(b.cache_read_input_tokens, b.input_tokens)
+  return callUsage(
+    a.input_tokens + b.input_tokens,
+    a.output_tokens + b.output_tokens,
+    cachedA !== undefined || cachedB !== undefined ? (cachedA ?? 0) + (cachedB ?? 0) : undefined,
+  )
 }
 
-/** Span attribute for the cache count, empty when it was not reported. */
-export function cacheReadAttribute(usage: TokenUsage): Record<string, number> {
-  const cacheRead = cacheReadOf(usage)
-  return cacheRead !== undefined ? { 'oma.usage.cache_read_input_tokens': cacheRead } : {}
+/** Span attribute for the cache count, empty when there is none. */
+export function cacheReadAttribute(
+  usage: TokenUsage,
+  key = 'oma.usage.cache_read_input_tokens',
+): Record<string, number> {
+  const cached = cachedPart(usage.cache_read_input_tokens, usage.input_tokens)
+  return cached !== undefined ? { [key]: cached } : {}
 }

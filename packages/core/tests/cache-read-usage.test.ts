@@ -17,8 +17,6 @@ const sdk = vi.hoisted(() => ({
   bedrock: vi.fn(),
   gemini: vi.fn(),
   geminiStream: vi.fn(),
-  generateText: vi.fn(),
-  streamText: vi.fn(),
 }))
 
 vi.mock('openai', () => {
@@ -40,15 +38,12 @@ vi.mock('@google/genai', () => ({
   })),
   FunctionCallingConfigMode: { AUTO: 'AUTO' },
 }))
-vi.mock('ai', async (importOriginal) => ({
-  ...await importOriginal<typeof import('ai')>(),
-  generateText: sdk.generateText,
-  streamText: sdk.streamText,
-}))
 
 import { defineEvalSet, defineScorer, InMemoryEvalStore, runEvalSet } from '../src/eval/index.js'
 import { loadEvalReport, writeEvalReport } from '../src/eval/file.js'
-import { Agent, OpenMultiAgent, InMemoryStore, defineTool, ToolExecutor, ToolRegistry } from '../src/index.js'
+import {
+  Agent, decideApproval, defineTool, InMemoryStore, OpenMultiAgent, ToolExecutor, ToolRegistry,
+} from '../src/index.js'
 import type { RunEvent } from '../src/journal/events.js'
 import { foldJournalTail } from '../src/journal/tail-replay.js'
 import { AISdkAdapter } from '../src/llm/ai-sdk.js'
@@ -120,16 +115,6 @@ function serveGemini(usageMetadata: unknown): void {
   sdk.geminiStream.mockResolvedValue(each([{ candidates, usageMetadata }]))
 }
 
-function serveAiSdk(usage: unknown): void {
-  const response = { id: 'r', modelId: 'm' }
-  sdk.generateText.mockResolvedValue({ text: 'ok', toolCalls: [], finishReason: 'stop', usage, response })
-  sdk.streamText.mockReturnValue({
-    fullStream: each([{ type: 'finish', finishReason: 'stop', totalUsage: usage }]),
-    response: Promise.resolve(response),
-    totalUsage: Promise.resolve(usage),
-  })
-}
-
 const openAIFormat = (cached?: number) => ({
   prompt_tokens: 100,
   completion_tokens: 7,
@@ -169,9 +154,6 @@ const ADAPTERS: Array<[string, () => LLMAdapter, (cached?: number) => void]> = [
     candidatesTokenCount: 7,
     ...(cached !== undefined ? { cachedContentTokenCount: cached } : {}),
   })],
-  ['AI SDK', () => new AISdkAdapter({} as LanguageModel), (cached) => serveAiSdk({
-    inputTokens: 100, outputTokens: 7, inputTokenDetails: { cacheReadTokens: cached },
-  })],
 ]
 
 async function streamedUsage(adapter: LLMAdapter): Promise<TokenUsage> {
@@ -210,16 +192,56 @@ describe.each(ADAPTERS)('%s adapter', (_name, create, serve) => {
   )
 })
 
-describe('counts an adapter leaves out', () => {
+describe('AI SDK bridge', () => {
+  const plain = { input_tokens: 1_000, output_tokens: 7 }
+
+  /** A provider built for AI SDK 7, which splits its input count. */
+  const current = (cacheRead: number): LanguageModel => aiSdkModel('v4', {
+    inputTokens: { total: 1_000, noCache: 1_000 - cacheRead, cacheRead, cacheWrite: undefined },
+    outputTokens: { total: 7, text: 7, reasoning: undefined },
+  }, { unified: 'stop', raw: 'stop' })
+
   it.each([['chat()', chatUsage], ['stream()', streamedUsage]])(
-    '%s ignores the AI SDK 5 field, which may not be part of the input',
+    '%s reports hits, and leaves out a 0 because providers also send it for "not reported"',
     async (_method, usageOf) => {
-      serveAiSdk({ inputTokens: 3, outputTokens: 7, cachedInputTokens: 5_491 })
-      expect(await usageOf(new AISdkAdapter({} as LanguageModel)))
-        .toStrictEqual({ input_tokens: 3, output_tokens: 7 })
+      expect(await usageOf(new AISdkAdapter(current(800))))
+        .toStrictEqual({ ...plain, cache_read_input_tokens: 800 })
+      expect(await usageOf(new AISdkAdapter(current(0)))).toStrictEqual(plain)
     },
   )
 
+  it.each([['chat()', chatUsage], ['stream()', streamedUsage]])(
+    '%s ignores the count of a provider written for AI SDK 5, which may not be part of the input',
+    async (_method, usageOf) => {
+      const old = aiSdkModel('v2', {
+        inputTokens: 1_000, outputTokens: 7, totalTokens: 1_007, cachedInputTokens: 800,
+      }, 'stop')
+      expect(await usageOf(new AISdkAdapter(old))).toStrictEqual(plain)
+    },
+  )
+
+  /** The real `ai` package runs on top of this stub. */
+  function aiSdkModel(specificationVersion: string, usage: unknown, finishReason: unknown): LanguageModel {
+    return {
+      specificationVersion,
+      provider: 'stub',
+      modelId: 'm',
+      supportedUrls: {},
+      doGenerate: async () => ({ content: [{ type: 'text', text: 'ok' }], finishReason, usage, warnings: [] }),
+      doStream: async () => ({
+        stream: ReadableStream.from([
+          { type: 'stream-start', warnings: [] },
+          { type: 'text-start', id: '1' },
+          { type: 'text-delta', id: '1', delta: 'ok' },
+          { type: 'text-end', id: '1' },
+          { type: 'finish', finishReason, usage },
+        ]),
+      }),
+    } as unknown as LanguageModel
+  }
+})
+
+describe('callUsage', () => {
   it.each([
     ['more than the input', 101],
     ['negative', -1],
@@ -237,10 +259,20 @@ describe('counts an adapter leaves out', () => {
 const hit = (input: number, cached: number): TokenUsage =>
   ({ input_tokens: input, output_tokens: 1, cache_read_input_tokens: cached })
 const unreported = (input: number): TokenUsage => ({ input_tokens: input, output_tokens: 1 })
+/** What a custom adapter or tool hands over when it passes Anthropic's own object on. */
+const rawAnthropic = (input: number, cached: number | null): TokenUsage => ({
+  ...unreported(input), cache_creation_input_tokens: 0, cache_read_input_tokens: cached,
+}) as unknown as TokenUsage
 
 /** Replies in order: text, or a call to `tool` when the entry names one. */
 function scripted(
-  replies: ReadonlyArray<{ readonly usage: TokenUsage; readonly text?: string; readonly tool?: string }>,
+  replies: ReadonlyArray<{
+    readonly usage: TokenUsage
+    readonly text?: string
+    readonly tool?: string
+    /** How often the reply calls `tool`. Defaults to once. */
+    readonly times?: number
+  }>,
 ): LLMAdapter {
   let index = 0
   return {
@@ -251,7 +283,9 @@ function scripted(
       return {
         id: `r${index}`,
         content: reply.tool !== undefined
-          ? [{ type: 'tool_use', id: `call-${index}`, name: reply.tool, input: {} }]
+          ? Array.from({ length: reply.times ?? 1 }, (_, call) => (
+              { type: 'tool_use' as const, id: `call-${index}-${call}`, name: reply.tool!, input: {} }
+            ))
           : [{ type: 'text', text: reply.text ?? 'done' }],
         model: 'mock-model',
         stop_reason: reply.tool !== undefined ? 'tool_use' : 'end_turn',
@@ -285,9 +319,14 @@ describe('addUsage', () => {
     expect(addUsage(unreported(10), unreported(20))).toStrictEqual({ input_tokens: 30, output_tokens: 2 })
   })
 
-  it('reads null as unreported, since raw Anthropic usage has it', () => {
-    const raw = { ...unreported(10), cache_read_input_tokens: null } as unknown as TokenUsage
-    expect(addUsage(raw, unreported(20))).toStrictEqual({ input_tokens: 30, output_tokens: 2 })
+  it.each([
+    ['null, which means unreported', null],
+    ['cached tokens beside the input', 5_000],
+  ])('leaves out a raw Anthropic count that holds %s', (_name, count) => {
+    // The other side is large enough to hide a count that its own input cannot hold.
+    const total = { input_tokens: 50_010, output_tokens: 2 }
+    expect(addUsage(rawAnthropic(10, count), unreported(50_000))).toStrictEqual(total)
+    expect(addUsage(unreported(50_000), rawAnthropic(10, count))).toStrictEqual(total)
   })
 })
 
@@ -362,6 +401,20 @@ describe('usage totals', () => {
     expect(result.agentResults.get('worker')?.tokenUsage).toStrictEqual(total)
   })
 
+  it('never prices raw Anthropic usage from a custom adapter below zero', async () => {
+    const result = await new OpenMultiAgent({
+      maxCostBudget: 1,
+      // The formula in docs/budgets-and-limits.md.
+      estimateCost: (usage) => {
+        const cached = usage.cache_read_input_tokens ?? 0
+        return ((usage.input_tokens - cached) * 3 + cached * 0.3 + usage.output_tokens * 15) / 1_000_000
+      },
+    }).runAgent(worker(scripted([{ usage: rawAnthropic(20, 5_000) }])), 'go')
+
+    expect(result.success).toBe(true)
+    expect(result.tokenUsage).toStrictEqual(unreported(20))
+  })
+
   it.each([
     ['an agent run', (oma: OpenMultiAgent, agent: AgentConfig) => oma.runAgent(agent, 'go')],
     ['a task run', (oma: OpenMultiAgent, agent: AgentConfig) => oma.runTasks(
@@ -412,21 +465,34 @@ describe('stored usage', () => {
     })
   })
 
-  it('refuses a checkpoint whose count is not a token count', async () => {
+  it('restores a run whose tool reported raw usage without a count', async () => {
     const store = new InMemoryStore()
-    const checkpoint = new Checkpoint(store)
-    const state = inFlight({ ...hit(10, 1), cache_read_input_tokens: -1 })
-    await checkpoint.save({
-      version: 3,
-      mode: 'runTasks',
-      createdAt: new Date(0).toISOString(),
-      identity: { runId: 'run-1', attempt: 1, lastTraceId: 't', lastRootSpanId: 's' },
-      queue: { version: 1, tasks: [], pending: [], inProgress: [], completed: [], failed: [], blocked: [], skipped: [] },
-      completedTaskResults: [],
-      inFlightTasks: [state],
-    } as never)
+    const team = (oma: OpenMultiAgent, adapter: LLMAdapter) => oma.createTeam('team', {
+      name: 'team',
+      agents: [worker(adapter, { customTools: [askHelper(rawAnthropic(5, null))] })],
+      sharedMemory: false,
+    })
+    // Two calls in one turn: the first commits its usage, the second waits.
+    let calls = 0
+    const first = new OpenMultiAgent({ onToolCall: () => ({ action: ++calls === 2 ? 'suspend' : 'allow' }) })
+    const suspended = await first.runTasks(
+      team(first, scripted([{ usage: hit(100, 80), tool: 'ask_helper', times: 2 }])),
+      [{ title: 't', description: 'go', assignee: 'worker' }],
+      { checkpoint: { store } },
+    )
+    const request = suspended.pendingApprovals![0]!
+    await decideApproval(store, {
+      requestId: request.id, requestHash: request.requestHash, decision: 'approve', reviewer: { id: 'r' },
+    })
 
-    await expect(checkpoint.loadLatest()).rejects.toThrow('is not a checkpoint snapshot')
+    const second = new OpenMultiAgent()
+    const result = await second.restore(
+      team(second, scripted([{ usage: unreported(120) }])), { checkpoint: { store } },
+    )
+    expect(result.success).toBe(true)
+    expect(result.totalTokenUsage).toStrictEqual({
+      input_tokens: 230, output_tokens: 4, cache_read_input_tokens: 80,
+    })
   })
 
   it('is added from the journal when a restore replays its tail', () => {
@@ -466,13 +532,25 @@ describe('stored usage', () => {
     expect((await loadEvalReport(path)).totals.tokens).toStrictEqual(total)
   })
 
-  it('is kept in an evaluation record, and refused when it is not a token count', async () => {
+  it('does not cost an evaluation record or its report when it is unusable', async () => {
     const store = new InMemoryEvalStore()
-    await store.append([{ ...evalRecord(), usage: { tokens: hit(10, 5) } }])
-    expect((await store.query({})).items[0]?.usage?.tokens).toStrictEqual(hit(10, 5))
+    const records = [
+      { ...evalRecord(), usage: { tokens: hit(10, 5) } },
+      { ...evalRecord(), usage: { tokens: rawAnthropic(10, null) } },
+    ]
+    await store.append(records)
+    expect((await store.query({})).items).toHaveLength(2)
 
-    await expect(store.append([{ ...evalRecord(), usage: { tokens: hit(10, -5) } }]))
-      .rejects.toThrow('usage.tokens.cache_read_input_tokens')
+    const report = await runEvalSet(
+      defineEvalSet({ name: 'set', version: '1', cases: [{ id: 'a', input: 'a' }] }),
+      async () => ({ output: 'ok' }),
+      { scorers: [defineScorer({ name: 'any', version: '1', score: () => ({ score: 1 }) })] },
+    )
+    const path = join(await mkdtemp(join(tmpdir(), 'oma-cache-read-')), 'report.json')
+    await writeEvalReport({ ...report, records }, { format: 'json', path })
+    const loaded = (await loadEvalReport(path)).records.map((record) => record.usage?.tokens)
+    expect(loaded[0]).toEqual(hit(10, 5))
+    expect(loaded[1]).toEqual(unreported(10))
   })
 
   function inFlight(tokenUsage: TokenUsage): InFlightTaskCheckpoint {
@@ -558,7 +636,10 @@ describe('traced usage', () => {
 
     const span = stored.spans.find((candidate) => candidate.name === 'profile_execution_route')
     expect(span?.status).toBe(confidence === 2 ? 'error' : 'ok')
-    expect(span?.attributes[KEY]).toBe(30)
+    // Beside this span's other usage attributes, which are gen_ai ones too.
+    expect(span?.attributes).toMatchObject({
+      'gen_ai.usage.input_tokens': 40, 'gen_ai.usage.cache_read_input_tokens': 30,
+    })
     expect(stored.tokens.cache_read_input_tokens).toBe(35)
   })
 })

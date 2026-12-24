@@ -346,12 +346,10 @@ export class Checkpoint {
   private static isTokenUsage(value: unknown): boolean {
     if (value === null || typeof value !== 'object') return false
     const record = value as Record<string, unknown>
-    const cacheRead = record['cache_read_input_tokens']
     return Number.isFinite(record['input_tokens'])
       && (record['input_tokens'] as number) >= 0
       && Number.isFinite(record['output_tokens'])
       && (record['output_tokens'] as number) >= 0
-      && (cacheRead === undefined || (Number.isFinite(cacheRead) && (cacheRead as number) >= 0))
   }
 
   private static isRecord(value: unknown): value is Record<string, unknown> {

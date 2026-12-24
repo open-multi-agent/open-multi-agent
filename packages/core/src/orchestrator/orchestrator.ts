@@ -808,7 +808,7 @@ export class OpenMultiAgent {
             ? {
                 'gen_ai.usage.input_tokens': result.usage.input_tokens,
                 'gen_ai.usage.output_tokens': result.usage.output_tokens,
-                ...cacheReadAttribute(result.usage),
+                ...cacheReadAttribute(result.usage, 'gen_ai.usage.cache_read_input_tokens'),
               }
             : {}),
           'oma.routing.semantic.duration_ms': Math.max(0, Date.now() - startedAt),
@@ -852,7 +852,9 @@ export class OpenMultiAgent {
             ? {
                 'gen_ai.usage.input_tokens': validationFailure.usage.input_tokens,
                 'gen_ai.usage.output_tokens': validationFailure.usage.output_tokens,
-                ...cacheReadAttribute(validationFailure.usage),
+                ...cacheReadAttribute(
+                  validationFailure.usage, 'gen_ai.usage.cache_read_input_tokens',
+                ),
               }
             : {}),
           ...(validationFailure?.model !== undefined
