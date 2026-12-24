@@ -10,7 +10,8 @@
  * does not belong to this snapshot corrupts the conversation.
  */
 
-import { cutOffToolCallId } from '../agent/output-truncation.js'
+import { cutOffToolCallId, hitOutputLimit } from '../agent/output-truncation.js'
+import { extractText } from '../agent/response-content.js'
 import type {
   InFlightTaskCheckpoint,
   LLMMessage,
@@ -47,6 +48,10 @@ interface TaskDraft {
   lastSeq: number
   /** Events that changed this draft; zero means the base is returned as-is. */
   changes: number
+  /** The preceding foldable event for this task, even when other agents interleave. */
+  previous?: RunEvent
+  finalOutput?: string
+  truncated?: boolean
   phase: InFlightTaskCheckpoint['phase']
   conversation: LLMMessage[]
   lineage: Array<ReadonlyArray<readonly number[] | null>>
@@ -112,11 +117,13 @@ export function journalTailReadFrom(
  * @param snapshotTasks - In-flight states exactly as the snapshot stored them.
  * @param events - Journal tail, expected to be {@link journalTailReadFrom}.
  * @param watermarkSeq - Snapshot-wide mark, used for entries with none of their own.
+ * @param runId - Logical run that owns the snapshot, when known.
  */
 export function foldJournalTail(
   snapshotTasks: readonly InFlightTaskCheckpoint[],
   events: readonly RunEvent[],
   watermarkSeq: number,
+  runId?: string,
 ): JournalTailFold {
   const discard = (reason: string): JournalTailFold =>
     ({ tasks: snapshotTasks, foldedEvents: 0, discardReason: reason })
@@ -144,8 +151,12 @@ export function foldJournalTail(
     if (draft === undefined) continue
     // Already folded into this entry when it was written.
     if (event.seq <= draft.watermark) continue
+    if (runId !== undefined && event.runId !== runId) {
+      return discard(`event ${event.seq} belongs to a different run`)
+    }
     const failure = applyEvent(draft, event)
     if (failure !== undefined) return discard(failure)
+    draft.previous = event
     draft.lastSeq = event.seq
   }
 
@@ -231,6 +242,8 @@ function fromDraft(draft: TaskDraft): InFlightTaskCheckpoint {
     tokenUsage: draft.tokenUsage,
     toolCalls: draft.toolCalls,
     turns: draft.turns,
+    ...(draft.finalOutput !== undefined ? { finalOutput: draft.finalOutput } : {}),
+    ...(draft.truncated ? { truncated: true } : {}),
     ...(executing ? { pendingToolCalls: draft.pending } : {}),
     ...(executing && draft.pendingToolResultText !== undefined
       ? { pendingToolResultText: draft.pendingToolResultText }
@@ -255,8 +268,8 @@ function appendMessage(draft: TaskDraft, message: LLMMessage, seq: number): void
 }
 
 function applyEvent(draft: TaskDraft, event: RunEvent): string | undefined {
-  if (draft.base.phase === 'completed') {
-    return `task "${draft.base.taskId}" is already complete in the snapshot`
+  if (draft.phase === 'completed') {
+    return `task "${draft.base.taskId}" is already complete`
   }
   switch (event.type) {
     case 'assistant/message': {
@@ -338,6 +351,30 @@ function applyEvent(draft: TaskDraft, event: RunEvent): string | undefined {
       return undefined
     }
     case 'turn/end': {
+      if (event.outcome === 'completed') {
+        // A final response has no following user message. Only its own
+        // successful turn boundary lets the runner resume as completed.
+        const response = draft.previous
+        if (
+          draft.phase !== 'awaiting_model'
+          || draft.pending.length !== 0
+          || draft.conversation.at(-2)?.role !== 'user'
+          || response?.type !== 'assistant/message'
+          || response.origin !== 'response'
+          || response.message.role !== 'assistant'
+          || response.runId !== event.runId
+          || response.attempt !== event.attempt
+          || event.turn !== draft.turns
+          || response.message.content.some(block => block.type === 'tool_use')
+        ) {
+          return `event ${event.seq} completes a turn without a matching final response`
+        }
+        draft.phase = 'completed'
+        draft.finalOutput = extractText(response.message.content)
+        draft.truncated = hitOutputLimit(response.stopReason)
+        draft.changes++
+        return undefined
+      }
       if (event.turn < draft.turns) {
         return `event ${event.seq} ends turn ${event.turn} below the snapshot's ${draft.turns}`
       }
@@ -361,6 +398,7 @@ function applyEvent(draft: TaskDraft, event: RunEvent): string | undefined {
  * snapshot repeats that turn instead.
  */
 function validateDraft(draft: TaskDraft): string | undefined {
+  if (draft.phase === 'completed') return undefined
   if (draft.phase === 'executing_tools') {
     return draft.pending.length > 0
       ? undefined

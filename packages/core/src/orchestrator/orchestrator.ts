@@ -994,6 +994,7 @@ export class OpenMultiAgent {
         states,
         await journal.readFrom(journalTailReadFrom(states, watermarkSeq)),
         watermarkSeq,
+        checkpoint.runId,
       )
       if (fold.discardReason !== undefined) {
         this.config.onProgress?.({
