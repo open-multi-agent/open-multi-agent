@@ -62,6 +62,10 @@ export interface ToolExecutorOptions {
 export interface ToolExecutorExecutionOptions {
   /** Per-execution gate override. Takes priority over the constructor option. */
   readonly onToolCall?: ToolCallGate
+  /** Work the call belongs to, passed on in the gate's context. */
+  readonly executionId?: string
+  /** True when the caller can save a suspended call and resume it later. */
+  readonly canSuspend?: boolean
   /** Previously reviewed invocation supplied by checkpoint restore. */
   readonly durableApproval?: {
     readonly request: ApprovalRequest
@@ -242,11 +246,12 @@ export class ToolExecutor {
       }
       approvalDecision = restoredApproval.decision
       if (approvalDecision.decision === 'rejected') {
+        const suffix = approvalDecision.reason ? `: ${approvalDecision.reason}` : '.'
         gateMetadata = {
           action: 'deny',
-          reason: `Rejected by durable reviewer "${approvalDecision.reviewer.id}".`,
+          reason: `Rejected by durable reviewer "${approvalDecision.reviewer.id}"${suffix}`,
         }
-        return this.errorResult(`Tool "${tool.name}" denied by durable approval.`, {
+        return this.errorResult(`Tool "${tool.name}" denied by durable approval${suffix}`, {
           toolCallGate: gateMetadata,
           approvalDecision,
         })
@@ -264,6 +269,8 @@ export class ToolExecutor {
             ...(context.runId !== undefined ? { runId: context.runId } : {}),
             ...(context.taskId !== undefined ? { taskId: context.taskId } : {}),
             ...(context.toolCallId !== undefined ? { toolCallId: context.toolCallId } : {}),
+            ...(options.executionId !== undefined ? { executionId: options.executionId } : {}),
+            ...(options.canSuspend === true && approvalContent ? { canSuspend: true } : {}),
           }),
           context.abortSignal,
         )

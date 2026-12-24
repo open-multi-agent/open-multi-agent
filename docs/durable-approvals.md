@@ -27,6 +27,11 @@ Plan, round, and dispatch gates accept `ApprovalGateDecision`. Tool gates accept
 forms. The boolean forms remain supported on the three existing orchestration
 gates for backward compatibility.
 
+To suspend a task after a number of tool calls or a length of time, rather than
+at a particular call, use the
+[`suspendAfter()`](budgets-and-limits.md#stopping-to-ask-a-person-suspendafter)
+gate.
+
 ## Suspend, decide, and restore
 
 Suspension requires checkpoint configuration and a checkpoint `MemoryStore`
@@ -82,14 +87,14 @@ The public reviewer helpers are:
 - `getApprovalRecord(store, requestId)` — read the primary request and any
   decision;
 - `decideApproval(store, input)` — atomically approve or reject an exact
-  `requestHash`;
+  `requestHash`, with an optional [reason for a rejection](#explain-a-rejection);
 - `DurableApprovalLedger` — the lower-level equivalent for applications that
   want a long-lived ledger object.
 
 `decideApproval` records the reviewer's required `id`, optional `displayName`,
-the normalized decision, and the decision-writer's current time. Decisions are
-immutable: the first successful compare-and-set wins; concurrent or repeated
-decisions fail with `APPROVAL_CONFLICT`.
+the normalized decision, any rejection `reason`, and the decision-writer's
+current time. Decisions are immutable: the first successful compare-and-set
+wins; concurrent or repeated decisions fail with `APPROVAL_CONFLICT`.
 
 ## Exact-content binding
 
@@ -135,6 +140,8 @@ boundary. Protect and audit the store accordingly.
   [external-side-effect idempotency window](checkpoint.md#mid-task-tool-recovery)
   still applies if a process dies after an external system commits but before
   the tool returns.
+- A task that was running when the run stopped continues without a second
+  dispatch request, whether it stopped for a tool approval or in a crash.
 - An ordinary checkpoint write remains best-effort. The write that makes a
   pending approval resumable is strict: OMA does not report suspension unless
   the exact continuation was saved and the primary request was created.
@@ -143,8 +150,49 @@ boundary. Protect and audit the store accordingly.
 
 `approvalDecisions` on the final result contains decisions consumed by the
 logical run. `buildExecutionReceipt()` copies a bounded approval summary from
-that result. The receipt is derived evidence; the primary row under
-`__oma_approval__/<requestId>` remains authoritative.
+that result, without rejection reasons. The receipt is derived evidence; the
+primary row under `__oma_approval__/<requestId>` remains authoritative.
+
+### Explain a rejection
+
+Pass `reason` with a rejection to say what should change:
+
+```typescript
+await decideApproval(store, {
+  requestId: request.id,
+  requestHash: request.requestHash,
+  decision: 'reject',
+  reason: 'Over the travel limit. Book the 9:40 train instead.',
+  reviewer: { id: currentUser.id },
+})
+```
+
+After a rejected tool call, the model reads the text unchanged in the tool
+result:
+
+```text
+Tool "book_travel" denied by durable approval: Over the travel limit. Book the 9:40 train instead.
+```
+
+If it calls the tool again, the gate decides again. Another suspension creates a
+new request with its own ID and hash, so the earlier decision never covers the
+revised call.
+
+Rejecting a plan, round, or task dispatch ends the run, so no model reads the
+reason. The application reads it from `result.approvalDecisions` and can use it
+in the goal of its next run.
+
+- A reason is plain text of up to `MAX_APPROVAL_REASON_CHARS` (4,000)
+  characters. A longer one fails with `APPROVAL_VALIDATION_ERROR` and leaves the
+  request undecided. Blank text counts as no reason.
+- `approve` refuses a reason. An approval runs exactly the reviewed content, so
+  "yes, but at most 100" would still run the full amount. Reject the call and
+  say what to change.
+- The reason describes the decision, not the reviewed content, so `requestHash`
+  does not include it. It is separate from `request.reason`, the gate's note to
+  the reviewer.
+- It is stored as written in the approval row, the checkpoint, and the run
+  journal when there is one. Do not put secrets in it.
 
 ## Store requirements
 
@@ -200,24 +248,25 @@ An integrator therefore supplies three things:
    See [Store requirements](#store-requirements) for what the bundled stores
    do and do not give you.
 2. **A review surface.** Something that shows the reviewer `request.content`
-   and `request.requestHash`, and collects back a decision plus a reviewer
-   identity. The hash is the part that matters: a reviewer who submits a hash
-   they did not inspect defeats the exact-content binding, and OMA cannot tell
-   the difference. Authentication, authorization, and the audit trail of who
-   was shown what are entirely yours.
+   and `request.requestHash`, and collects back a decision, a reviewer
+   identity, and optionally the reason for a rejection. The hash is the part
+   that matters: a reviewer who submits a hash they did not inspect defeats the
+   exact-content binding, and OMA cannot tell the difference. Authentication,
+   authorization, and the audit trail of who was shown what are entirely yours.
 3. **A resume path.** A process that calls `decideApproval(store, { requestId,
-   requestHash, decision, reviewer })` and then rebuilds the team wiring and
-   calls `restore(team, { checkpoint: { store } })`. The two can be the same
+   requestHash, decision, reason, reviewer })` and then rebuilds the team wiring
+   and calls `restore(team, { checkpoint: { store } })`. The two can be the same
    process or different ones, subject to the store's cross-writer guarantees.
 
 ## Explicit limits
 
 - Tool-call suspension is supported only inside checkpointed built-in LLM
   workers reached through `runTeam`, `runTasks`, or `runFromPlan`. Standalone
-  `runAgent`, the automatic `runTeam` simple-goal short circuit, process
-  backends, and ACP backends do not expose resumable private tool-loop state; a
-  `suspend` tool decision fails closed there. Orchestration-level plan, round,
-  and dispatch gates still apply around eligible external-backend tasks.
+  `runAgent`, the automatic `runTeam` simple-goal short circuit, agents reached
+  through `delegate_to_agent`, process backends, and ACP backends do not expose
+  resumable private tool-loop state; a `suspend` tool decision fails closed
+  there. A gate can check `context.canSuspend` first. Orchestration-level plan,
+  round, and dispatch gates still apply around eligible external-backend tasks.
 - An approval binds the serialized request data, not deployed code or live
   agent configuration. Changing an adapter, prompt, tool implementation, or
   schema is an application deployment boundary. Pin a deployment while a run
@@ -225,7 +274,9 @@ An integrator therefore supplies three things:
   data when that distinction matters.
 - A task with `verify` may still use existing inline boolean approval, but its
   plan/round/dispatch gate cannot return `suspend`. Model verification as an
-  explicit task when it must be part of a durable approval boundary.
+  explicit task when it must be part of a durable approval boundary. Its tool
+  calls can suspend, and `restore()` then needs
+  [the `verify` config again](checkpoint.md#tasks-with-verify).
 - Adaptive recovery's `onPlanPatch` callback is not suspendable in this
   contract. It remains an inline boolean decision.
 - There is no built-in expiry, reassignment, revocation, quorum, or replacement

@@ -13,6 +13,7 @@ import type {
   MemoryStore,
 } from '../types.js'
 import { validateRunMetadata } from '../observability/identity.js'
+import { copyToolResultContent } from '../tool/result.js'
 import {
   assertApprovalDecision,
   isApprovalRequest,
@@ -118,6 +119,11 @@ export class Checkpoint {
     ) return false
     if (typeof snapshot['createdAt'] !== 'string') return false
     if (!Array.isArray(snapshot['completedTaskResults'])) return false
+    if (snapshot['spent'] !== undefined) {
+      const spent = snapshot['spent']
+      if (!Checkpoint.isRecord(spent) || !Checkpoint.isTokenUsage(spent['usage'])) return false
+      if (!Number.isFinite(spent['cost']) || (spent['cost'] as number) < 0) return false
+    }
     if (snapshot['metadata'] !== undefined) {
       try {
         validateRunMetadata(snapshot['metadata'] as CheckpointSnapshot['metadata'])
@@ -245,6 +251,9 @@ export class Checkpoint {
     for (const flag of ['loopWarned', 'loopDetected', 'budgetExceeded', 'truncated']) {
       if (state[flag] !== undefined && typeof state[flag] !== 'boolean') return false
     }
+    if (state['lastRequest'] !== undefined && !Checkpoint.isLastRequest(state['lastRequest'])) {
+      return false
+    }
 
     const pending = state['pendingToolCalls']
     if (state['phase'] === 'executing_tools') {
@@ -281,6 +290,14 @@ export class Checkpoint {
       }
     }
     return true
+  }
+
+  private static isLastRequest(value: unknown): boolean {
+    return Checkpoint.isRecord(value)
+      && Number.isFinite(value['inputTokens'])
+      && (value['inputTokens'] as number) >= 0
+      && Number.isInteger(value['messageCount'])
+      && (value['messageCount'] as number) >= 0
   }
 
   private static isPendingToolCall(value: unknown): boolean {
@@ -325,7 +342,7 @@ export class Checkpoint {
     const resultRecord = result as Record<string, unknown>
     if (resultRecord['type'] !== 'tool_result') return false
     if (resultRecord['tool_use_id'] !== callRecord['id']) return false
-    if (typeof resultRecord['content'] !== 'string') return false
+    if (!Checkpoint.isToolResultContent(resultRecord['content'])) return false
     if (resultRecord['is_error'] !== undefined && typeof resultRecord['is_error'] !== 'boolean') {
       return false
     }
@@ -341,6 +358,16 @@ export class Checkpoint {
     }
     return commitRecord['delegationUsage'] === undefined
       || Checkpoint.isTokenUsage(commitRecord['delegationUsage'])
+  }
+
+  /** Accepts what the runner stores: the content the tool boundary validated. */
+  private static isToolResultContent(value: unknown): boolean {
+    try {
+      copyToolResultContent(value)
+      return true
+    } catch {
+      return false
+    }
   }
 
   private static isTokenUsage(value: unknown): boolean {

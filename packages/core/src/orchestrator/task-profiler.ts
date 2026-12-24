@@ -25,6 +25,7 @@ import {
   extractJSON,
   validateOutput,
 } from '../agent/structured-output.js'
+import { callUsage } from '../utils/usage.js'
 import { openAIAcceptsSamplingParams } from '../llm/openai-models.js'
 
 const MAX_PROFILE_REASONS = 5
@@ -76,7 +77,7 @@ function validUsage(value: unknown): TokenUsage | undefined {
     && usage.input_tokens! >= 0
     && Number.isFinite(usage.output_tokens)
     && usage.output_tokens! >= 0
-    ? value as TokenUsage
+    ? callUsage(usage.input_tokens!, usage.output_tokens!, usage.cache_read_input_tokens)
     : undefined
 }
 
@@ -217,7 +218,7 @@ export function validateTaskProfilerResult(value: unknown): TaskProfilerResult {
   }
   return {
     profile: parsed.data,
-    ...(result.usage !== undefined ? { usage: result.usage } : {}),
+    ...(result.usage !== undefined ? { usage: validUsage(result.usage) } : {}),
     ...(typeof result.model === 'string' ? { model: result.model } : {}),
     ...(typeof result.provider === 'string' ? { provider: result.provider } : {}),
   }

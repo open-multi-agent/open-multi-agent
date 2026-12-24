@@ -1,14 +1,18 @@
 import { describe, expect, it, vi } from 'vitest'
+import { z } from 'zod'
+import { decideApproval } from '../src/approval/durable.js'
 import { OpenMultiAgent } from '../src/orchestrator/orchestrator.js'
 import { buildExecutionReceipt } from '../src/observability/execution-receipt.js'
 import { Checkpoint } from '../src/memory/checkpoint.js'
 import { InMemoryStore } from '../src/memory/store.js'
+import { defineTool } from '../src/tool/framework.js'
 import type {
   AgentConfig,
   LLMAdapter,
   LLMChatOptions,
   LLMMessage,
   LLMResponse,
+  OrchestratorConfig,
   OrchestratorEvent,
   Task,
   TeamRunResult,
@@ -724,6 +728,120 @@ describe('target event-driven pipeline semantics', () => {
       ['A', 'completed'],
       ['B', 'completed'],
       ['C', 'completed'],
+    ])
+  })
+})
+
+describe('stopping a run while another task is still working', () => {
+  /**
+   * A scheduler that loops instead of waiting never lets a timer fire, so no
+   * test timeout could end it. It reads the signal on every pass, which lets
+   * this one fail the run.
+   */
+  function signalThatFailsASpinningLoop(): AbortSignal {
+    const { signal } = new AbortController()
+    let reads = 0
+    Object.defineProperty(signal, 'aborted', {
+      get: () => {
+        if (++reads > 1_000) throw new Error('The scheduler loops instead of waiting.')
+        return false
+      },
+    })
+    return signal
+  }
+
+  function team(oma: OpenMultiAgent) {
+    let paid = 0
+    const pay = defineTool({
+      name: 'pay',
+      description: 'Pay.',
+      inputSchema: z.object({}),
+      execute: async () => {
+        paid++
+        return { data: 'paid' }
+      },
+    })
+    const reply = (content: LLMResponse['content']): LLMResponse => ({
+      id: 'reply',
+      content,
+      model: 'mock-model',
+      stop_reason: content[0]?.type === 'tool_use' ? 'tool_use' : 'end_turn',
+      usage: DEFAULT_USAGE,
+    })
+    const agent = (name: string, chat: LLMAdapter['chat']): AgentConfig => ({
+      name,
+      model: 'mock-model',
+      adapter: { name: 'stopping-test', chat, async *stream() {} },
+      customTools: [pay],
+    })
+    return {
+      paid: () => paid,
+      team: oma.createTeam('stopping', {
+        name: 'stopping',
+        agents: [
+          agent('payer', async (messages) => reply(
+            messages.some((message) => message.content.some((block) => block.type === 'tool_result'))
+              ? [{ type: 'text', text: 'paid' }]
+              : [{ type: 'tool_use', id: 'pay-1', name: 'pay', input: {} }],
+          )),
+          // Needs the event loop, as a real model request does.
+          agent('slow', async () => {
+            await new Promise((resolve) => setTimeout(resolve, 20))
+            return reply([{ type: 'text', text: 'slow result' }])
+          }),
+        ],
+        sharedMemory: false,
+      }),
+    }
+  }
+  const tasks = [
+    { title: 'Slow', description: 'Takes a while.', assignee: 'slow' },
+    { title: 'Pay', description: 'Pay the invoice.', assignee: 'payer' },
+    { title: 'After', description: 'Runs last.', assignee: 'slow', dependsOn: ['Slow', 'Pay'] },
+  ]
+
+  it.each<[string, Partial<OrchestratorConfig>]>([
+    ['a tool call waits for approval', { onToolCall: () => ({ action: 'suspend' }) }],
+    ['a task dispatch waits for approval', {
+      onTaskDispatch: (task) => (task.title === 'Pay' ? { action: 'suspend' } : true),
+    }],
+  ])('lets the other task finish when %s, then resumes', async (_name, config) => {
+    const store = new InMemoryStore()
+    const oma = new OpenMultiAgent(config)
+    const first = team(oma)
+    const suspended = await oma.runTasks(first.team, tasks, {
+      checkpoint: { store }, abortSignal: signalThatFailsASpinningLoop(),
+    })
+
+    expect(suspended.status?.code).toBe('suspended')
+    expect(suspended.tasks?.find((task) => task.title === 'Slow')?.status).toBe('completed')
+    expect(first.paid()).toBe(0)
+
+    const [request] = suspended.pendingApprovals!
+    await decideApproval(store, {
+      requestId: request!.id,
+      requestHash: request!.requestHash,
+      decision: 'approve',
+      reviewer: { id: 'reviewer-1' },
+    })
+    const resumed = new OpenMultiAgent(config)
+    const second = team(resumed)
+    const result = await resumed.restore(second.team, { checkpoint: { store } })
+    expect(result.tasks?.map((task) => task.status)).toEqual(['completed', 'completed', 'completed'])
+    expect(second.paid()).toBe(1)
+  })
+
+  it.each<[string, Partial<OrchestratorConfig>]>([
+    ['token', { maxTokenBudget: 1 }],
+    ['cost', { maxCostBudget: 1, estimateCost: () => 2 }],
+  ])('lets the other task finish when the %s budget is crossed', async (_name, config) => {
+    const oma = new OpenMultiAgent(config)
+    const { team: budgeted } = team(oma)
+    const result = await oma.runTasks(budgeted, tasks, { abortSignal: signalThatFailsASpinningLoop() })
+
+    expect(result.status?.code).toBe('budget_exhausted')
+    expect(result.tasks?.map((task) => [task.title, task.status])).toEqual([
+      ['Slow', 'completed'], ['Pay', 'completed'], ['After', 'skipped'],
     ])
   })
 })

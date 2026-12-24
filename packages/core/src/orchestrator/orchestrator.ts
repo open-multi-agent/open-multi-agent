@@ -94,6 +94,7 @@ import {
 } from '../llm/egress.js'
 import { emitTrace, generateSpanId } from '../utils/trace.js'
 import { mergeAbortSignals, type MergedAbortSignal } from '../utils/abort.js'
+import { addUsage, cacheReadAttribute } from '../utils/usage.js'
 import { defaultWorkspaceDir } from '../tool/built-in/path-safety.js'
 import { Team } from '../team/team.js'
 import { TaskQueue } from '../task/queue.js'
@@ -155,7 +156,6 @@ import {
   DEFAULT_MAX_CONCURRENCY,
   DEFAULT_MAX_DELEGATION_DEPTH,
   DEFAULT_MODEL,
-  addUsage,
   createRunFacts,
   identityOptionsForRun,
   metadataAttributes,
@@ -235,6 +235,7 @@ import {
   findInvalidAssignees,
   type ParsedTaskSpec,
 } from './coordinator.js'
+import { restoredVerifyOptions } from './restore-verify.js'
 
 // ---------------------------------------------------------------------------
 // Re-exports — keep the public import surface stable after the split so callers
@@ -808,6 +809,7 @@ export class OpenMultiAgent {
             ? {
                 'gen_ai.usage.input_tokens': result.usage.input_tokens,
                 'gen_ai.usage.output_tokens': result.usage.output_tokens,
+                ...cacheReadAttribute(result.usage, 'gen_ai.usage.cache_read_input_tokens'),
               }
             : {}),
           'oma.routing.semantic.duration_ms': Math.max(0, Date.now() - startedAt),
@@ -851,6 +853,9 @@ export class OpenMultiAgent {
             ? {
                 'gen_ai.usage.input_tokens': validationFailure.usage.input_tokens,
                 'gen_ai.usage.output_tokens': validationFailure.usage.output_tokens,
+                ...cacheReadAttribute(
+                  validationFailure.usage, 'gen_ai.usage.cache_read_input_tokens',
+                ),
               }
             : {}),
           ...(validationFailure?.model !== undefined
@@ -2350,6 +2355,13 @@ export class OpenMultiAgent {
    * synthesis call fails, restore falls back to raw outputs and emits an
    * `onProgress` `synthesis_failed` event. A restored `runTasks`/`runFromPlan`
    * run never synthesizes; pass the original tasks/plan to resume it unchanged.
+   *
+   * The checkpoint does not store judges either. Unfinished tasks with `verify`
+   * take their config from the tasks you pass, or from `options.verifyJudges`
+   * for a `runTeam` run.
+   *
+   * @throws an error with code `VERIFY_CONFIG_MISSING`, before anything runs, when
+   *   an unfinished task has to be verified and its config is not passed.
    */
   async restore(
     team: Team,
@@ -2487,7 +2499,14 @@ export class OpenMultiAgent {
     const restoreMetadata = resolveRestoreMetadata(snapshot, restoreIdentityOptions)
     const identity = createRestoreIdentity(snapshot, restoreIdentityOptions)
 
-    const queue = TaskQueue.fromSnapshot(snapshot.queue, { resetInProgress: true })
+    const queue = TaskQueue.fromSnapshot(snapshot.queue, {
+      resetInProgress: true,
+      verify: restoredVerifyOptions(
+        snapshot,
+        Array.isArray(tasksOrOptions) ? tasksOrOptions : undefined,
+        options?.verifyJudges,
+      ),
+    })
     const validation = validateTaskDependencies(queue.list())
     if (!validation.valid) {
       throw new Error(`Invalid checkpoint task dependencies: ${validation.errors.join(' ')}`)
@@ -2516,6 +2535,13 @@ export class OpenMultiAgent {
       }
     }
     const agentResults = this.agentResultsFromCheckpoint(snapshot, queue)
+    const spent = snapshot.spent ?? {
+      usage: snapshot.completedTaskResults.reduce(
+        (sum, { agentResult }) => (agentResult ? addUsage(sum, agentResult.tokenUsage) : sum),
+        ZERO_USAGE,
+      ),
+      cost: 0,
+    }
     const checkpointForResume: ActiveCheckpoint | undefined = activeCheckpoint
       ? {
           ...activeCheckpoint,
@@ -2523,6 +2549,8 @@ export class OpenMultiAgent {
           ...(snapshot.goal !== undefined ? { goal: snapshot.goal } : {}),
           runId: identity.runId,
           inFlightTasks: new Map(restoredInFlightTasks.map((state) => [state.taskId, state])),
+          dispatchedTaskIds: new Set(snapshot.queue.inProgress),
+          restoredSpent: spent,
           ...(snapshot.version === 5
             ? { journalWatermarkSeq: snapshot.journalWatermarkSeq }
             : {}),
@@ -2671,8 +2699,8 @@ export class OpenMultiAgent {
           ...(restoreMetadata.metadata !== undefined ? { metadata: restoreMetadata.metadata } : {}),
           runId: identity.runId,
           taskSpans: new Map(),
-          cumulativeUsage: ZERO_USAGE,
-          cumulativeCost: 0,
+          cumulativeUsage: spent.usage,
+          cumulativeCost: spent.cost,
           budgetExceededTriggered: false,
           taskMetrics: new Map(),
           taskById: new Map(queue.list().map((task) => [task.id, task])),
@@ -3212,8 +3240,8 @@ export class OpenMultiAgent {
       ...(traceRuntime ? { traceRuntime } : {}),
       taskSpans: new Map(),
       abortSignal: options?.abortSignal,
-      cumulativeUsage: ZERO_USAGE,
-      cumulativeCost: 0,
+      cumulativeUsage: checkpoint?.restoredSpent?.usage ?? ZERO_USAGE,
+      cumulativeCost: checkpoint?.restoredSpent?.cost ?? 0,
       maxTokenBudget: budgets.maxTokenBudget,
       maxCostBudget: budgets.maxCostBudget,
       estimateCost: this.config.estimateCost,
@@ -3479,6 +3507,7 @@ export class OpenMultiAgent {
       ...(options.runId !== undefined ? { runId: options.runId } : {}),
       reusesSharedMemoryStore: sharedStore !== undefined && store === sharedStore,
       inFlightTasks: new Map(),
+      countedInFlight: new Map(),
       pendingApprovals: new Map(),
       approvalDecisions: new Map(),
       approvedBoundaries: new Map(),
@@ -3614,6 +3643,7 @@ export class OpenMultiAgent {
       && left.scope === right.scope
       && left.requestHash === right.requestHash
       && left.decision === right.decision
+      && left.reason === right.reason
       && left.reviewer.id === right.reviewer.id
       && left.reviewer.displayName === right.reviewer.displayName
       && left.decidedAt === right.decidedAt

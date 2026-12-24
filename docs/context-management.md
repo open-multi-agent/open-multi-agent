@@ -33,6 +33,24 @@ their message. The summarize strategy also splits on these turn boundaries, so
 a tool call and its result-only messages are summarized or retained together;
 results delivered in a message that also carries other blocks are not fused.
 
+## When a token threshold is reached
+
+`summarize` and `compact` run before a model call when the next request is larger than `maxTokens`. `custom` receives the same size as `estimatedTokens`. OMA works it out like this:
+
+- **After a call that reported usage:** the input tokens the provider counted for that request, plus an estimate of what the conversation gained since. The provider's count includes the system prompt and tool definitions.
+- **Without a report:** an estimate of the whole conversation at four characters per token, which leaves out the system prompt and tool definitions. This applies to providers that report no usage and to the first call of every run. Each `prompt()` is a run of its own, so an agent that answers every prompt in one call always uses the estimate. So does the first call that corrects an answer which failed its `outputSchema`.
+
+The size is never lower than that estimate, so a server that counts only the uncached part of a prompt cannot keep a strategy from running.
+
+Every call replaces the count, so a shortened conversation is judged by its new size. A [checkpoint](checkpoint.md) stores the count, so a restored task continues from it. When `compressToolResults` shortens results between two calls, OMA takes off the most they can have used: one token per character, or the whole count when a result held an image or file. With both options on, a strategy therefore runs later than it otherwise would, but never later than on the estimate alone, and not for results that are already gone.
+
+When choosing `maxTokens`:
+
+- **Leave room below the model's context window.** New content is only estimated until the next call reports it. Chinese, Japanese, and Korean text often uses more than twice what the estimate says, so one large tool result can take a request well past `maxTokens`.
+- **Stay above what a strategy cannot shorten:** the system prompt, the tool definitions, and the recent turns it keeps. Below that, the strategy runs before every call, and `summarize` pays for a summary each time.
+
+Up to version 1.28.1, OMA used only the estimate. A threshold tuned on those versions is now reached earlier, most of all with Chinese text, a long system prompt, or many tools.
+
 ## Claude thinking blocks after a rewrite
 
 Claude Opus 5.5, Sonnet 5.5, Haiku 5.5, Fable 5.1, and later sign each thinking block together with the system prompt, tools, and messages before it. Replaying a block after any of those changed is a [failed prefix check](https://platform.claude.com/docs/en/build-with-claude/preserved-thinking/prefix-checks); on Opus 5.6 and Sonnet 5.6 that is always a 400 error.

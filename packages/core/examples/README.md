@@ -25,6 +25,7 @@ These run offline and deterministically, so they are the fastest way to see the 
 | Example | What it shows |
 |---------|---------------|
 | [`patterns/durable-approval`](patterns/durable-approval.ts) | Suspend a task, record a reviewer decision, restore it in a fresh orchestrator. |
+| [`patterns/suspend-after`](patterns/suspend-after.ts) | Stop an agent that is getting nowhere after three tool calls and ask a person. |
 | [`patterns/event-driven-dag`](patterns/event-driven-dag.ts) | A downstream task starts the moment its dependency completes. |
 | [`patterns/eval-offline-regression`](patterns/eval-offline-regression.ts) | EvalSet regression across two configurations with rule + judge scorers and a gate. |
 | [`patterns/eval-online-sampling`](patterns/eval-online-sampling.ts) | Online sampling into a local `FileEvalStore` with explicit flush and shutdown. |
@@ -83,6 +84,7 @@ Reusable shapes for common multi-agent problems.
 | [`patterns/agent-handoff`](patterns/agent-handoff.ts) | Synchronous sub-agent delegation via `delegate_to_agent`. |
 | [`patterns/risk-gated-bash`](patterns/risk-gated-bash.ts) | Per-call `onToolCall` gate + `classifyBashCommand`: auto-pass read-only bash, human-review ambiguous, block destructive. |
 | [`patterns/durable-approval`](patterns/durable-approval.ts) | No-key suspend → atomic reviewer decision → fresh-orchestrator restore of the exact approved task. |
+| [`patterns/suspend-after`](patterns/suspend-after.ts) | No-key `suspendAfter()` gate: hold the call past a tool-call limit, continue on approval, change course on a rejection with a reason. |
 | [`patterns/plan-replay`](patterns/plan-replay.ts) | Pin a coordinator plan with `createPlanArtifact`, then replay it with `runFromPlan`, no coordinator re-run. |
 | [`patterns/consensus`](patterns/consensus.ts) | Proposer→judge refutation loop via `runConsensus()`: default judge prompt and per-judge `judgePrompt` function. |
 | [`patterns/cross-provider-reasoning`](patterns/cross-provider-reasoning.ts) | Preserve a reasoning model's thought stream across providers via `preserveReasoningAsText`. |

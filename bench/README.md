@@ -210,9 +210,8 @@ and copied into `REPORT.md`.
 `framework_output_tokens`, `budget_exceeded`, `notes`.
 
 Token counts come from a loopback recording proxy (`src/proxy.mts`) that reads
-`usage` off each provider response. OMA's own `TokenUsage` is
-`{ input_tokens, output_tokens }` with no cache field and no per-model split, so
-it cannot price a group-A run that deliberately mixes two tiers.
+`usage` off each provider response. OMA's own `TokenUsage` has no per-model
+split, so it cannot price a group-A run that deliberately mixes two tiers.
 `framework_*_tokens` carries OMA's numbers alongside, and any disagreement
 between the two is written into `notes` rather than reconciled silently.
 

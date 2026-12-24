@@ -99,7 +99,6 @@ export interface RunCostSummary {
 }
 
 export interface RunTokenSummary extends TokenUsage {
-  readonly cache_read_input_tokens?: number
   readonly cache_creation_input_tokens?: number
   readonly reasoning_output_tokens?: number
 }

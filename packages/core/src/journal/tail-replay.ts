@@ -11,6 +11,7 @@
  */
 
 import { cutOffToolCallId } from '../agent/output-truncation.js'
+import { addUsage } from '../utils/usage.js'
 import type {
   InFlightTaskCheckpoint,
   LLMMessage,
@@ -18,6 +19,7 @@ import type {
   TokenUsage,
   ToolCallRecord,
 } from '../types.js'
+import { tokenEstimateShortfall } from '../utils/tokens.js'
 import type { RunEvent } from './events.js'
 import type { JournalRecorder } from './journal.js'
 
@@ -58,6 +60,7 @@ interface TaskDraft {
   pendingToolResultText: string | undefined
   /** Call in the last folded response that the output limit may have cut off. */
   cutOffCallId: string | undefined
+  lastRequest: InFlightTaskCheckpoint['lastRequest']
 }
 
 /**
@@ -212,6 +215,7 @@ function toDraft(state: InFlightTaskCheckpoint, watermarkSeq: number): TaskDraft
     pending: [...(state.pendingToolCalls ?? [])],
     pendingToolResultText: state.pendingToolResultText,
     cutOffCallId: undefined,
+    lastRequest: state.lastRequest,
   }
 }
 
@@ -238,6 +242,7 @@ function fromDraft(draft: TaskDraft): InFlightTaskCheckpoint {
     ...(draft.base.loopWarned ? { loopWarned: true } : {}),
     ...(draft.base.loopDetected ? { loopDetected: true } : {}),
     ...(draft.base.budgetExceeded ? { budgetExceeded: true } : {}),
+    ...(draft.lastRequest !== undefined ? { lastRequest: draft.lastRequest } : {}),
   }
 }
 
@@ -245,6 +250,16 @@ function fromDraft(draft: TaskDraft): InFlightTaskCheckpoint {
 function requestsToolCall(message: LLMMessage | undefined, toolCallId: string): boolean {
   return message?.role === 'assistant'
     && message.content.some((block) => block.type === 'tool_use' && block.id === toolCallId)
+}
+
+/** How far the token estimate fell short of a request over the start of `draft`. */
+function shortfallOf(
+  draft: TaskDraft,
+  request: NonNullable<InFlightTaskCheckpoint['lastRequest']>,
+): number {
+  return tokenEstimateShortfall(
+    draft.conversation.slice(0, request.messageCount), request.inputTokens,
+  )
 }
 
 function appendMessage(draft: TaskDraft, message: LLMMessage, seq: number): void {
@@ -260,6 +275,19 @@ function applyEvent(draft: TaskDraft, event: RunEvent): string | undefined {
   }
   switch (event.type) {
     case 'assistant/message': {
+      if (draft.lastRequest !== undefined && event.usage !== undefined) {
+        const reported = {
+          inputTokens: event.usage.input_tokens,
+          messageCount: draft.conversation.length,
+        }
+        // A context strategy may have shortened the conversation for this request,
+        // which the fold does not replay and the journal does not always show.
+        // Its count is then too low for these messages, so keep the older one,
+        // which still fits: the fold only appends to what it was taken of.
+        if (shortfallOf(draft, reported) > shortfallOf(draft, draft.lastRequest)) {
+          draft.lastRequest = reported
+        }
+      }
       appendMessage(draft, event.message, event.seq)
       // The runner counts a response before tools execute. A crash can leave
       // their commits in the journal without the matching turn/end. That
@@ -371,11 +399,4 @@ function validateDraft(draft: TaskDraft): string | undefined {
     return `task "${draft.base.taskId}" folded to a conversation the model cannot resume from`
   }
   return undefined
-}
-
-function addUsage(a: TokenUsage, b: TokenUsage): TokenUsage {
-  return {
-    input_tokens: a.input_tokens + b.input_tokens,
-    output_tokens: a.output_tokens + b.output_tokens,
-  }
 }

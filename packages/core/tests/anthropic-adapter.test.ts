@@ -469,7 +469,9 @@ describe('AnthropicAdapter', () => {
       const response = await adapter.chat([textMsg('user', 'Hi')], chatOpts({ model: 'claude-sonnet-4-6' }))
 
       expect(mockCreate.mock.calls[0][0].cache_control).toEqual({ type: 'ephemeral' })
-      expect(response.usage).toEqual({ input_tokens: 1210, output_tokens: 5 })
+      expect(response.usage).toEqual({
+        input_tokens: 1210, output_tokens: 5, cache_read_input_tokens: 1000,
+      })
     })
 
     it('converts tools to Anthropic format', async () => {

@@ -325,6 +325,7 @@ export {
   APPROVAL_KEY_PREFIX,
   DurableApprovalError,
   DurableApprovalLedger,
+  MAX_APPROVAL_REASON_CHARS,
   approvalKey,
   createApprovalRequest,
   decideApproval,
@@ -335,6 +336,8 @@ export type {
   CreateApprovalRequestInput,
   DurableApprovalErrorCode,
 } from './approval/durable.js'
+export { suspendAfter } from './approval/suspend-after.js'
+export type { SuspendAfterOptions, SuspendAfterUsage } from './approval/suspend-after.js'
 export {
   Checkpoint,
   CHECKPOINT_KEY_PREFIX,

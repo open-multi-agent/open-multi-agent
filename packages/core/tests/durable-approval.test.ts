@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { z } from 'zod'
 import {
+  Agent,
   APPROVAL_KEY_PREFIX,
   DurableApprovalLedger,
   DurableApprovalError,
@@ -12,6 +13,8 @@ import {
   getApprovalRecord,
   InMemoryStore,
   OpenMultiAgent,
+  ToolExecutor,
+  ToolRegistry,
 } from '../src/index.js'
 import { Checkpoint } from '../src/memory/checkpoint.js'
 import type {
@@ -23,6 +26,12 @@ import type {
   LLMMessage,
   LLMResponse,
   MemoryStore,
+  OrchestratorConfig,
+  RunTaskSpec,
+  ToolCallContext,
+  ToolCallDecision,
+  ToolResultBlock,
+  TraceEvent,
 } from '../src/index.js'
 
 function textResponse(text: string): LLMResponse {
@@ -90,6 +99,87 @@ async function approve(store: MemoryStore, request: ApprovalRequest, reviewer = 
     decision: 'approve',
     reviewer: { id: reviewer, displayName: 'Release reviewer' },
   })
+}
+
+/** The tool results a scripted model call could read. */
+function toolResults(messages: readonly LLMMessage[] | undefined): readonly ToolResultBlock[] {
+  return (messages ?? []).flatMap((message) => message.content)
+    .filter((block): block is ToolResultBlock => block.type === 'tool_result')
+}
+
+const suspend = async () => ({ action: 'suspend' as const })
+
+function describeRequest({ scope, content }: ApprovalRequest): string {
+  return content.kind === 'task_dispatch' ? `dispatch ${content.task.title}` : scope
+}
+
+/**
+ * Run `tasks` and approve every request, with a new process after each one. Then
+ * do the same from what every single store write leaves behind. The task that is
+ * described as "Send the letter" makes one tool call.
+ */
+async function stopAfterEveryWrite(tasks: RunTaskSpec[], config: OrchestratorConfig) {
+  interface Seen { readonly asked: Map<string, string>; readonly done: string[] }
+  const copy = ({ asked, done }: Seen): Seen => ({ asked: new Map(asked), done: [...done] })
+
+  const finish = async (store: MemoryStore, seen: Seen, start: boolean) => {
+    for (let life = 0; life < 20; life++) {
+      const operator = worker('operator', {
+        name: 'conversation',
+        async chat(messages) {
+          const [first] = messages[0]!.content
+          const prompt = first?.type === 'text' ? first.text : ''
+          if (prompt.includes('Send the letter') && toolResults(messages).length === 0) return toolResponse('send', {})
+          return textResponse('done')
+        },
+        async *stream() {},
+      }, {
+        customTools: [defineTool({
+          name: 'send', description: 'Send it.', inputSchema: z.object({}),
+          execute: async () => { seen.done.push('letter sent'); return { data: 'sent' } },
+        })],
+      })
+      const oma = new OpenMultiAgent(config)
+      const team = oma.createTeam('office', { name: 'office', agents: [operator], sharedMemory: false })
+      const options = { checkpoint: { store } }
+      const result = await (start && life === 0 ? oma.runTasks(team, tasks, options) : oma.restore(team, options))
+      if (result.status?.code !== 'suspended') {
+        const completed = (result.tasks ?? []).filter((task) => task.status === 'completed').map((task) => task.title)
+        return {
+          status: result.status?.code,
+          asked: [...seen.asked.values()].sort(),
+          done: [...completed, ...seen.done].sort(),
+        }
+      }
+      for (const request of result.pendingApprovals ?? []) {
+        seen.asked.set(request.id, describeRequest(request))
+        await approve(store, request)
+      }
+    }
+    throw new Error('The run did not end.')
+  }
+
+  const store = new InMemoryStore()
+  const seen: Seen = { asked: new Map(), done: [] }
+  const images: Array<{ readonly store: InMemoryStore; readonly seen: Seen }> = []
+  const keepImage = async () => {
+    const image = new InMemoryStore()
+    for (const entry of await store.list()) await image.set(entry.key, entry.value, entry.metadata)
+    images.push({ store: image, seen: copy(seen) })
+  }
+  const { set, compareAndSet } = store
+  store.set = async (...args) => { await set.apply(store, args); await keepImage() }
+  store.compareAndSet = async (...args) => {
+    const written = await compareAndSet.apply(store, args)
+    await keepImage()
+    return written
+  }
+
+  const whole = await finish(store, seen, true)
+  expect(images.length).toBeGreaterThan(5)
+  const stopped = []
+  for (const image of images) stopped.push(await finish(image.store, image.seen, false))
+  return { whole, stopped }
 }
 
 function ledgerRequest(): ApprovalRequest {
@@ -383,6 +473,18 @@ describe('durable orchestration boundaries', () => {
     expect(restoredGate).not.toHaveBeenCalled()
   })
 
+  it('asks once about dispatching a task, however often the task is resumed', async () => {
+    const { whole, stopped } = await stopAfterEveryWrite([
+      { title: 'Send', description: 'Send the letter', assignee: 'operator' },
+      { title: 'File', description: 'File the letter', assignee: 'operator', dependsOn: ['Send'] },
+    ], { onTaskDispatch: suspend, onToolCall: suspend })
+
+    expect(whole).toEqual({
+      status: 'ok', asked: ['dispatch File', 'dispatch Send', 'tool_call'], done: ['File', 'Send', 'letter sent'],
+    })
+    for (const run of stopped) expect(run).toEqual(whole)
+  })
+
   it('keeps a rejected dispatch terminal across repeated restores', async () => {
     const store = new InMemoryStore()
     const initialWorker = scriptedAdapter([textResponse('must not run')])
@@ -418,6 +520,55 @@ describe('durable orchestration boundaries', () => {
       expect(result.tasks?.[0]?.status).toBe('skipped')
       expect(adapter.calls()).toBe(0)
     }
+  })
+
+  it('keeps the reason on a rejected dispatch for the application, across repeated restores', async () => {
+    const store = new InMemoryStore()
+    const reason = 'Wait for the database migration to finish.'
+    const initialWorker = scriptedAdapter([textResponse('must not run')])
+    const oma = new OpenMultiAgent({ onTaskDispatch: async () => ({ action: 'suspend' }) })
+    const team = oma.createTeam('dispatch-reason', {
+      name: 'dispatch-reason',
+      agents: [worker('worker', initialWorker.adapter)],
+      sharedMemory: false,
+    })
+    const suspended = await oma.runTasks(team, [
+      { title: 'Deploy', description: 'Deploy.', assignee: 'worker' },
+    ], { checkpoint: { store } })
+    const request = onePending(suspended)
+    await decideApproval(store, {
+      requestId: request.id,
+      requestHash: request.requestHash,
+      decision: 'reject',
+      reason,
+      reviewer: { id: 'reviewer-1' },
+    })
+
+    const restore = () => {
+      const resumed = new OpenMultiAgent({ onTaskDispatch: async () => true })
+      const resumedTeam = resumed.createTeam('dispatch-reason', {
+        name: 'dispatch-reason',
+        agents: [worker('worker', initialWorker.adapter)],
+        sharedMemory: false,
+      })
+      return resumed.restore(resumedTeam, { checkpoint: { store } })
+    }
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const result = await restore()
+      expect(result.status).toEqual({ code: 'rejected', message: 'Durable approval rejected.' })
+      expect(result.approvalDecisions).toEqual([
+        expect.objectContaining({ requestId: request.id, decision: 'rejected', reason }),
+      ])
+      expect(result.tasks?.[0]?.status).toBe('skipped')
+    }
+    expect(initialWorker.calls()).toBe(0)
+
+    // The checkpoint keeps a copy of the decision. Its reason must match the ledger's.
+    const checkpoint = new Checkpoint(store)
+    const tampered = structuredClone(await checkpoint.loadLatest()) as CheckpointSnapshotV4
+    ;(tampered.approvalDecisions[0] as { reason?: string }).reason = 'Ship it.'
+    await checkpoint.save(tampered)
+    await expect(restore()).rejects.toMatchObject({ code: 'APPROVAL_INTEGRITY_ERROR' })
   })
 
   it('suspends a legacy round after completed work and resumes only the approved next round', async () => {
@@ -573,6 +724,163 @@ describe('durable tool-call approval', () => {
     expect(result.approvalDecisions?.[0]?.decision).toBe('rejected')
   })
 
+  it('shows the model the reason for a rejection exactly as the reviewer wrote it', async () => {
+    const store = new InMemoryStore()
+    const harness = toolHarness(store)
+    const suspended = await harness.oma.runTasks(harness.team, [
+      { title: 'Charge', description: 'Charge the approved amount.', assignee: 'operator' },
+    ], { checkpoint: { store } })
+    const request = onePending(suspended)
+    const reason = '  7 is over the limit.\n- charge at most "5"\n- 金额改成 5 以内 ✅\n'
+    const decision = await decideApproval(store, {
+      requestId: request.id,
+      requestHash: request.requestHash,
+      decision: 'reject',
+      reason,
+      reviewer: { id: 'finance-reviewer' },
+    })
+    expect(decision.reason).toBe(reason)
+    // The reason explains the decision. It is not part of what was reviewed.
+    expect(await getApprovalRecord(store, request.id)).toEqual({ version: 1, request, decision })
+
+    const resumedAdapter = scriptedAdapter([textResponse('charge cancelled')])
+    const events: TraceEvent[] = []
+    const resumedOma = new OpenMultiAgent({
+      onToolCall: async () => ({ action: 'allow' }),
+      onTrace: (event) => { events.push(event) },
+    })
+    const resumedTeam = resumedOma.createTeam('tool-approval', {
+      name: 'tool-approval',
+      agents: [worker('operator', resumedAdapter.adapter, { customTools: [harness.tool] })],
+      sharedMemory: false,
+    })
+    const result = await resumedOma.restore(resumedTeam, { checkpoint: { store } })
+
+    expect(result.success).toBe(true)
+    expect(harness.executions).toEqual([])
+    expect(toolResults(resumedAdapter.inputs[0])).toEqual([{
+      type: 'tool_result',
+      tool_use_id: 'tool-call-1',
+      content: `Tool "charge_card" denied by durable approval: ${reason}`,
+      is_error: true,
+    }])
+    expect(result.approvalDecisions).toEqual([decision])
+    expect(events.find((event) => event.type === 'tool_call')).toMatchObject({
+      gateAction: 'deny',
+      gateReason: `Rejected by durable reviewer "finance-reviewer": ${reason}`,
+    })
+  })
+
+  it.each([
+    ['a decision without a reason', undefined],
+    ['a blank reason', ' \n '],
+  ])('keeps the denied tool result unchanged for %s', async (_name, reason) => {
+    const store = new InMemoryStore()
+    const harness = toolHarness(store)
+    const suspended = await harness.oma.runTasks(harness.team, [
+      { title: 'Charge', description: 'Charge the approved amount.', assignee: 'operator' },
+    ], { checkpoint: { store } })
+    const request = onePending(suspended)
+    const decision = await decideApproval(store, {
+      requestId: request.id,
+      requestHash: request.requestHash,
+      decision: 'reject',
+      ...(reason !== undefined ? { reason } : {}),
+      reviewer: { id: 'finance-reviewer' },
+    })
+    // Exactly the fields earlier versions stored, so a row they wrote is this row.
+    expect(JSON.parse((await store.get(approvalKey(request.id)))!.value)).toEqual({
+      version: 1,
+      request,
+      decision: {
+        version: 1,
+        requestId: request.id,
+        runId: request.runId,
+        scope: 'tool_call',
+        requestHash: request.requestHash,
+        decision: 'rejected',
+        reviewer: { id: 'finance-reviewer' },
+        decidedAt: decision.decidedAt,
+      },
+    })
+
+    const resumedAdapter = scriptedAdapter([textResponse('charge cancelled')])
+    const resumedOma = new OpenMultiAgent()
+    const resumedTeam = resumedOma.createTeam('tool-approval', {
+      name: 'tool-approval',
+      agents: [worker('operator', resumedAdapter.adapter, { customTools: [harness.tool] })],
+      sharedMemory: false,
+    })
+    const result = await resumedOma.restore(resumedTeam, { checkpoint: { store } })
+
+    expect(result.success).toBe(true)
+    expect(harness.executions).toEqual([])
+    expect(toolResults(resumedAdapter.inputs[0]).map((block) => block.content))
+      .toEqual(['Tool "charge_card" denied by durable approval.'])
+  })
+
+  it.each([
+    ['a new call ID', 'tool-call-2'],
+    ['a call ID the provider reused', 'tool-call-1'],
+  ])('asks again when the model revises a rejected call under %s', async (_name, revisedCallId) => {
+    const store = new InMemoryStore()
+    const harness = toolHarness(store)
+    const suspended = await harness.oma.runTasks(harness.team, [
+      { title: 'Charge', description: 'Charge the approved amount.', assignee: 'operator' },
+    ], { checkpoint: { store } })
+    const rejected = onePending(suspended)
+    await decideApproval(store, {
+      requestId: rejected.id,
+      requestHash: rejected.requestHash,
+      decision: 'reject',
+      reason: 'Charge at most 5.',
+      reviewer: { id: 'finance-reviewer' },
+    })
+
+    const restore = (adapter: LLMAdapter) => {
+      const resumed = new OpenMultiAgent({ onToolCall: harness.gate })
+      const resumedTeam = resumed.createTeam('tool-approval', {
+        name: 'tool-approval',
+        agents: [worker('operator', adapter, { customTools: [harness.tool] })],
+        sharedMemory: false,
+      })
+      return resumed.restore(resumedTeam, { checkpoint: { store } })
+    }
+    const revising = scriptedAdapter([
+      toolResponse('charge_card', { amount: '5' }, revisedCallId),
+    ])
+    const suspendedAgain = await restore(revising.adapter)
+    const revised = onePending(suspendedAgain)
+
+    expect(suspendedAgain.status?.code).toBe('suspended')
+    expect(harness.executions).toEqual([])
+    expect(revised.content).toMatchObject({ input: { amount: 5 }, toolCallId: revisedCallId })
+    expect(revised.id).not.toBe(rejected.id)
+    expect(revised.requestHash).not.toBe(rejected.requestHash)
+    // Neither the old decision nor the old hash settles the new request.
+    expect((await getApprovalRecord(store, revised.id))?.decision).toBeUndefined()
+    await expect(decideApproval(store, {
+      requestId: revised.id,
+      requestHash: rejected.requestHash,
+      decision: 'approve',
+      reviewer: { id: 'finance-reviewer' },
+    })).rejects.toMatchObject({ code: 'APPROVAL_STALE_DECISION' })
+    const stillWaiting = await restore(scriptedAdapter([]).adapter)
+    expect(stillWaiting.status?.code).toBe('suspended')
+    expect(harness.executions).toEqual([])
+
+    await approve(store, revised, 'finance-reviewer')
+    const result = await restore(scriptedAdapter([textResponse('charged 5')]).adapter)
+    expect(result.success).toBe(true)
+    expect(harness.executions).toEqual([5])
+    expect(result.approvalDecisions?.map(({ requestId, decision, reason }) => (
+      { requestId, decision, reason }
+    ))).toEqual([
+      { requestId: rejected.id, decision: 'rejected', reason: 'Charge at most 5.' },
+      { requestId: revised.id, decision: 'approved', reason: undefined },
+    ])
+  })
+
   it('rejects approval when the current tool schema no longer accepts the reviewed input', async () => {
     const store = new InMemoryStore()
     const harness = toolHarness(store)
@@ -673,6 +981,76 @@ describe('durable tool-call approval', () => {
       .rejects.toThrow('not a checkpoint snapshot')
     expect(harness.executions).toEqual([])
     expect(resumedAdapter.calls()).toBe(0)
+  })
+})
+
+describe('tool gate context', () => {
+  it('tells the gate which calls can suspend and which belong to the same work', async () => {
+    const seen: Array<Pick<ToolCallContext, 'agentName' | 'taskId' | 'executionId' | 'canSuspend'>> = []
+    const gate = vi.fn(async (context: ToolCallContext): Promise<ToolCallDecision> => {
+      const { agentName, taskId, executionId, canSuspend } = context
+      seen.push({ agentName, taskId, executionId, canSuspend })
+      return context.toolCallId === 'held' ? { action: 'suspend' } : { action: 'allow' }
+    })
+    const look = defineTool({
+      name: 'look',
+      description: 'Look.',
+      inputSchema: z.object({}),
+      execute: async () => ({ data: 'nothing' }),
+    })
+    const delegation = toolResponse(
+      'delegate_to_agent', { target_agent: 'helper', prompt: 'Look around.' }, 'delegate',
+    )
+    const lead = (responses: readonly LLMResponse[]) =>
+      worker('lead', scriptedAdapter(responses).adapter, { customTools: [look], tools: ['delegate_to_agent'] })
+    const helper = (responses: readonly LLMResponse[]) =>
+      worker('helper', scriptedAdapter(responses).adapter, { customTools: [look] })
+    const oma = new OpenMultiAgent({ onToolCall: gate })
+    const team = (...agents: AgentConfig[]) => new OpenMultiAgent()
+      .createTeam('search', { name: 'search', agents, sharedMemory: false })
+    const tasks = [{ title: 'Search', description: 'Search.', assignee: 'lead' }]
+    const store = new InMemoryStore()
+
+    // A checkpointed task: its own agent can suspend, the agent it delegates to
+    // cannot, and both belong to the same work.
+    const suspended = await oma.runTasks(team(
+      lead([delegation, toolResponse('look', {}, 'held')]),
+      helper([toolResponse('look', {}, 'helper-look'), textResponse('nothing')]),
+    ), tasks, { checkpoint: { store } })
+    const work = seen[0]!.executionId
+    const taskId = seen[0]!.taskId
+    expect(work).toEqual(expect.any(String))
+    expect(seen.splice(0)).toEqual([
+      { agentName: 'lead', taskId, executionId: work, canSuspend: true },
+      { agentName: 'helper', taskId, executionId: work, canSuspend: undefined },
+      { agentName: 'lead', taskId, executionId: work, canSuspend: true },
+    ])
+
+    // restore() continues the same task as new work.
+    await approve(store, onePending(suspended))
+    await oma.restore(team(
+      lead([toolResponse('look', {}, 'after-restore'), textResponse('done')]), helper([]),
+    ), { checkpoint: { store } })
+    const [restored] = seen.splice(0)
+    expect(restored).toMatchObject({ agentName: 'lead', taskId, canSuspend: true })
+    expect(restored!.executionId).not.toBe(work)
+
+    // Nothing to resume from: no checkpoint, and no task.
+    await oma.runTasks(team(
+      lead([toolResponse('look', {}, 'no-checkpoint'), textResponse('done')]), helper([]),
+    ), tasks)
+    await oma.runAgent(lead([toolResponse('look', {}, 'no-task'), textResponse('done')]), 'Search.')
+    const registry = new ToolRegistry()
+    const standalone = new Agent({
+      ...lead([toolResponse('look', {}, 'streamed'), textResponse('done')]), onToolCall: gate,
+    }, registry, new ToolExecutor(registry))
+    standalone.addTool(look)
+    for await (const _event of standalone.stream('Search.')) { /* drain */ }
+    expect(seen).toHaveLength(3)
+    for (const context of seen) expect(context.canSuspend).toBeUndefined()
+    const ids = [work, restored!.executionId, ...seen.map((context) => context.executionId)]
+    expect(ids).not.toContain(undefined)
+    expect(new Set(ids).size).toBe(5)
   })
 })
 

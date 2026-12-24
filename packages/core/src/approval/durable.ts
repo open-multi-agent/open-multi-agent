@@ -20,6 +20,9 @@ import type {
 
 export const APPROVAL_KEY_PREFIX = '__oma_approval__/'
 
+/** Longest rejection reason a decision accepts, measured as `String.length`. */
+export const MAX_APPROVAL_REASON_CHARS = 4_000
+
 export type DurableApprovalErrorCode =
   | 'APPROVAL_ATOMIC_STORE_REQUIRED'
   | 'APPROVAL_CONFLICT'
@@ -219,6 +222,38 @@ function assertReviewer(value: unknown): asserts value is ApprovalReviewer {
   }
 }
 
+/**
+ * Validate the reviewer's reason before anything is written, so a refused
+ * decision leaves the request open. The text is stored verbatim or not at all:
+ * cutting it would change what the reviewer said.
+ */
+function decisionReason(input: ApprovalDecisionInput): string | undefined {
+  const { reason } = input
+  if (reason === undefined) return undefined
+  if (typeof reason !== 'string') {
+    throw new DurableApprovalError(
+      'APPROVAL_VALIDATION_ERROR',
+      'Approval decision reason must be a string when provided.',
+    )
+  }
+  if (reason.trim().length === 0) return undefined
+  if (input.decision !== 'reject') {
+    throw new DurableApprovalError(
+      'APPROVAL_VALIDATION_ERROR',
+      'Approval decision reason is only accepted when rejecting. An approval runs exactly the ' +
+        'reviewed content, so a condition written in the reason would have no effect.',
+    )
+  }
+  if (reason.length > MAX_APPROVAL_REASON_CHARS) {
+    throw new DurableApprovalError(
+      'APPROVAL_VALIDATION_ERROR',
+      `Approval decision reason must be at most ${MAX_APPROVAL_REASON_CHARS} characters, ` +
+        `got ${reason.length}.`,
+    )
+  }
+  return reason
+}
+
 function assertTaskSnapshot(value: unknown): void {
   if (
     !isRecord(value)
@@ -383,6 +418,7 @@ export function assertApprovalDecision(
     || typeof value['requestHash'] !== 'string'
     || !/^[0-9a-f]{64}$/.test(value['requestHash'])
     || (value['decision'] !== 'approved' && value['decision'] !== 'rejected')
+    || (value['reason'] !== undefined && typeof value['reason'] !== 'string')
   ) {
     throw new DurableApprovalError('APPROVAL_INTEGRITY_ERROR', 'Approval decision fields are invalid.')
   }
@@ -488,6 +524,7 @@ export class DurableApprovalLedger {
         'Approval decision must be "approve" or "reject".',
       )
     }
+    const reason = decisionReason(input)
     const key = approvalKey(input.requestId)
     const entry = await this.store.get(key)
     if (!entry) {
@@ -532,6 +569,7 @@ export class DurableApprovalLedger {
       scope: record.request.scope,
       requestHash: record.request.requestHash,
       decision: input.decision === 'approve' ? 'approved' : 'rejected',
+      ...(reason !== undefined ? { reason } : {}),
       reviewer: {
         id: input.reviewer.id.trim(),
         ...(input.reviewer.displayName !== undefined

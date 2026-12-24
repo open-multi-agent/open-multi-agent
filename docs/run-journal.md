@@ -262,7 +262,7 @@ Two properties an audit reader tends to assume are not there, and both are worth
 
 Human identity enters the record in exactly two places, both downstream of a [durable approval](durable-approvals.md):
 
-- **`approval/decision` events**, which carry the `ApprovalDecisionRecord` verbatim, including its `reviewer.id` and optional `reviewer.displayName`. That identity is whatever the application passed to `decideApproval`; OMA validates that `id` is a non-empty string and does not authenticate it.
+- **`approval/decision` events**, which carry the `ApprovalDecisionRecord` verbatim, including its `reviewer.id`, optional `reviewer.displayName`, and the `reason` given for a rejection. That identity is whatever the application passed to `decideApproval`; OMA validates that `id` is a non-empty string and does not authenticate it.
 - **The execution receipt**, whose approval summary copies the same values as `reviewerId` and `reviewerDisplayName`.
 
 An unapproved run therefore has no human name in it at all, which is the correct reading: nobody was asked.
