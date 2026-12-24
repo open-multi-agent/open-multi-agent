@@ -6,6 +6,8 @@ import {
   InMemoryStore,
   OpenMultiAgent,
   suspendAfter,
+  ToolExecutor,
+  ToolRegistry,
 } from '../src/index.js'
 import type {
   AgentConfig,
@@ -35,6 +37,20 @@ function probes(...places: number[]): LLMResponse {
     model: 'mock-model',
     stop_reason: 'tool_use',
     usage: { input_tokens: 1, output_tokens: 1 },
+  }
+}
+
+/** One model turn that hands work to the helper, next to any probes of its own. */
+function delegation(id: string, ...places: number[]): LLMResponse {
+  return {
+    ...probes(...places),
+    content: [
+      {
+        type: 'tool_use', id, name: 'delegate_to_agent',
+        input: { target_agent: 'helper', prompt: 'Look around.' },
+      },
+      ...probes(...places).content,
+    ],
   }
 }
 
@@ -102,8 +118,19 @@ function searchHarness(store = new InMemoryStore()) {
       const oma = new OpenMultiAgent({ onToolCall })
       return oma.restore(teamOf(oma, [agent('searcher', turns)]), { checkpoint: { store } })
     },
+    /** A searcher that may delegate to a helper. */
+    pair: (searcher: Turn[], helper: Turn[]) => [
+      agent('searcher', searcher, { tools: ['delegate_to_agent'] }),
+      agent('helper', helper),
+    ],
+    restoreTeam(onToolCall: ToolCallGate, agents: AgentConfig[]) {
+      const oma = new OpenMultiAgent({ onToolCall })
+      return oma.restore(teamOf(oma, agents), { checkpoint: { store } })
+    },
   }
 }
+
+const delay = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
 /** The one call a suspended run is waiting on. */
 function heldCall(result: TeamRunResult): { request: ApprovalRequest; place: unknown } {
@@ -211,11 +238,12 @@ describe('suspendAfter tool-call limit', () => {
 
   it('asks once when parallel calls cross the limit', async () => {
     const harness = searchHarness()
-    const result = await harness.start(suspendAfter({ toolCalls: 2 }), [probes(1), probes(2, 3, 4)])
+    const result = await harness.start(suspendAfter({ toolCalls: 2 }), [probes(1), probes(2, 3, 4, 5, 6)])
 
-    // 3 waits. 4 was issued in the same model turn, so it is not held as well.
+    // 3 waits. The calls after it were issued in the same model turn, so none
+    // of them is held as well, however many there are.
     expect(heldCall(result).place).toBe(3)
-    expect(harness.ran).toEqual([1, 2, 4])
+    expect(harness.ran).toEqual([1, 2, 4, 5, 6])
   })
 
   it('counts each task separately, also for the same agent', async () => {
@@ -253,6 +281,30 @@ describe('suspendAfter tool-call limit', () => {
     expect(harness.ran).toEqual([1, 2])
   })
 
+  it('keeps counting when the held call could not be saved and the task is retried', async () => {
+    const store = new InMemoryStore()
+    const write = store.set.bind(store)
+    let broken = true
+    store.set = async (key, value, metadata) => {
+      if (broken && value.includes('"approvalRequest"')) {
+        broken = false
+        throw new Error('store is briefly down')
+      }
+      return write(key, value, metadata)
+    }
+    const harness = searchHarness(store)
+    const result = await harness.start(
+      suspendAfter({ toolCalls: 2 }),
+      [probes(1), probes(2), probes(3), probes(4, 5)],
+      { maxRetries: 1, retryDelayMs: 0 },
+    )
+
+    // Nobody was asked about 3. The retry is held at its first call, once.
+    expect(broken).toBe(false)
+    expect(heldCall(result).place).toBe(4)
+    expect(harness.ran).toEqual([1, 2, 5])
+  })
+
   it('starts at zero in the process that takes over after a crash', async () => {
     const before = searchHarness()
     const image = new InMemoryStore()
@@ -273,6 +325,31 @@ describe('suspendAfter tool-call limit', () => {
 
     // Calls 1 and 2 are replayed from the checkpoint. They neither run nor count.
     expect(after.ran).toEqual([3, 4, 5])
+    expect(heldCall(result).place).toBe(6)
+  })
+})
+
+describe('suspendAfter across restore()', () => {
+  it('starts at zero when an aborted run is restored in the same process', async () => {
+    const harness = searchHarness()
+    const gate = suspendAfter({ toolCalls: 3 })
+    const abort = new AbortController()
+    const oma = new OpenMultiAgent({ onToolCall: gate })
+    const team = oma.createTeam('search', {
+      name: 'search',
+      agents: [harness.agent('searcher', [probes(1), probes(2), async () => {
+        abort.abort()
+        throw Object.assign(new Error('aborted'), { name: 'AbortError' })
+      }])],
+      sharedMemory: false,
+    })
+    const aborted = await oma.runTasks(team, [harness.task], {
+      checkpoint: { store: harness.store }, abortSignal: abort.signal,
+    })
+    expect(aborted.status?.code).toBe('cancelled')
+
+    const result = await harness.restore(gate, [probes(3), probes(4), probes(5), probes(6)])
+    expect(harness.ran).toEqual([1, 2, 3, 4, 5])
     expect(heldCall(result).place).toBe(6)
   })
 })
@@ -352,6 +429,20 @@ describe('suspendAfter with a wrapped gate', () => {
     })
   })
 
+  it('asks once when the wrapped gate already holds a call of the same turn', async () => {
+    const harness = searchHarness()
+    const result = await harness.start(
+      suspendAfter({
+        toolCalls: 2,
+        gate: ({ input }) => ({ action: input['place'] === 2 ? 'suspend' : 'allow' }),
+      }),
+      [probes(1), probes(2, 3, 4)],
+    )
+
+    expect(heldCall(result).place).toBe(2)
+    expect(harness.ran).toEqual([1, 3, 4])
+  })
+
   it('counts from zero after a decision the wrapped gate asked for', async () => {
     const harness = searchHarness()
     const gate = suspendAfter({
@@ -384,7 +475,32 @@ describe('suspendAfter with a wrapped gate', () => {
   })
 })
 
+/** What a model reads when its call is past the limit and cannot wait for a person. */
+const REFUSED = {
+  is_error: true,
+  content: 'Tool "probe" denied by onToolCall: The limit of unattended tool use is reached, ' +
+    'and this call cannot wait for a person. Make no more tool calls. ' +
+    'Answer with what you have and say what is missing.',
+}
+
 describe('suspendAfter where a call cannot suspend', () => {
+  it('refuses every later call of a task without a checkpoint', async () => {
+    const harness = searchHarness()
+    const oma = new OpenMultiAgent({ onToolCall: suspendAfter({ toolCalls: 1 }) })
+    const team = oma.createTeam('search', {
+      name: 'search',
+      agents: [harness.agent('searcher', [probes(1), probes(2), probes(3, 4), answer('stopped')])],
+      sharedMemory: false,
+    })
+    const result = await oma.runTasks(team, [harness.task])
+
+    expect(result.success).toBe(true)
+    expect(harness.ran).toEqual([1])
+    for (const place of [2, 3, 4]) {
+      expect(resultOf(harness.conversations.at(-1), place)).toMatchObject(REFUSED)
+    }
+  })
+
   it('refuses every later call of a runAgent() run, and none of the next run', async () => {
     const harness = searchHarness()
     const oma = new OpenMultiAgent({ onToolCall: suspendAfter({ toolCalls: 1 }) })
@@ -393,56 +509,205 @@ describe('suspendAfter where a call cannot suspend', () => {
     await run([probes(1), probes(2), probes(3), answer('stopped')])
     expect(harness.ran).toEqual([1])
     for (const place of [2, 3]) {
-      expect(resultOf(harness.conversations.at(-1), place)).toMatchObject({
-        is_error: true,
-        content: 'Tool "probe" cannot suspend outside an orchestrated checkpointed task.',
-      })
+      expect(resultOf(harness.conversations.at(-1), place)).toMatchObject(REFUSED)
     }
 
     await run([probes(4), answer('done')])
     expect(harness.ran).toEqual([1, 4])
   })
 
-  it('fails only the call at the limit in a task without a checkpoint', async () => {
+  it('counts an answer that outputSchema sends back as the same run', async () => {
     const harness = searchHarness()
-    const oma = new OpenMultiAgent({ onToolCall: suspendAfter({ toolCalls: 1 }) })
-    const team = oma.createTeam('search', {
-      name: 'search',
-      agents: [harness.agent('searcher', [probes(1), probes(2), probes(3), answer('done')])],
-      sharedMemory: false,
-    })
-    const result = await oma.runTasks(team, [harness.task])
+    const oma = new OpenMultiAgent({ onToolCall: suspendAfter({ toolCalls: 2 }) })
+    const result = await oma.runAgent(harness.agent('searcher', [
+      probes(1), probes(2), probes(3), answer('Sorry, no more calls.'),
+      probes(4), answer('{"found": false}'),
+    ], { outputSchema: z.object({ found: z.boolean() }) }), 'Find the record.')
 
-    expect(result.success).toBe(true)
-    expect(harness.ran).toEqual([1, 3])
-    expect(resultOf(harness.conversations.at(-1), 2)).toMatchObject({
-      is_error: true,
-      content: expect.stringContaining('requires an orchestrated task with checkpoint persistence'),
-    })
+    expect(result.structured).toEqual({ found: false })
+    expect(harness.ran).toEqual([1, 2])
   })
 
-  it('counts a delegated agent apart from the task that called it', async () => {
+  it('refuses calls the provider sent without an ID', async () => {
     const harness = searchHarness()
-    const delegate: LLMResponse = {
-      ...probes(),
-      content: [{
-        type: 'tool_use', id: 'delegate-1', name: 'delegate_to_agent',
-        input: { target_agent: 'helper', prompt: 'Look around.' },
-      }],
-    }
+    const anonymous = (...places: number[]): LLMResponse => ({
+      ...probes(...places),
+      content: places.map((place) => ({ type: 'tool_use', id: '', name: 'probe', input: { place } })),
+    })
+    const result = await harness.start(
+      suspendAfter({ toolCalls: 2 }),
+      [anonymous(1), anonymous(2), anonymous(3, 4), anonymous(5), answer('stopped')],
+    )
+
+    expect(result.success).toBe(true)
+    expect(harness.ran).toEqual([1, 2])
+  })
+
+  it('counts by run when a ToolExecutor is used without an agent', async () => {
+    const harness = searchHarness()
+    const registry = new ToolRegistry()
+    registry.register(harness.agent('searcher', []).customTools![0]!)
+    const executor = new ToolExecutor(registry, { onToolCall: suspendAfter({ toolCalls: 1 }) })
+    const call = (runId: string, place: number) => executor.execute('probe', { place }, {
+      agent: { name: 'searcher', role: '', model: '' }, runId,
+    })
+
+    await call('run-1', 1)
+    expect(await call('run-1', 2)).toMatchObject({ isError: true })
+    await call('run-2', 3)
+    expect(harness.ran).toEqual([1, 3])
+  })
+
+  it('keeps counting after a suspension the wrapped gate could not get', async () => {
+    const harness = searchHarness()
+    const oma = new OpenMultiAgent({
+      onToolCall: suspendAfter({
+        toolCalls: 2,
+        gate: ({ input }) => ({ action: input['place'] === 2 ? 'suspend' : 'allow' }),
+      }),
+    })
+    await oma.runAgent(
+      harness.agent('searcher', [probes(1), probes(2), probes(3), answer('stopped')]),
+      'Find the record.',
+    )
+
+    expect(harness.ran).toEqual([1])
+    expect(resultOf(harness.conversations.at(-1), 2)).toMatchObject({
+      is_error: true,
+      content: 'Tool "probe" cannot suspend outside an orchestrated checkpointed task.',
+    })
+    expect(resultOf(harness.conversations.at(-1), 3)).toMatchObject(REFUSED)
+  })
+
+  it('counts each verification of a task by itself', async () => {
+    const harness = searchHarness()
+    const accept = answer('{"accept": true, "critique": ""}')
+    const judge = harness.agent('judge', [
+      probes(101), probes(102), accept,
+      probes(201), probes(202), accept,
+    ])
     const result = await harness.startTeam(
       suspendAfter({ toolCalls: 2 }),
+      [harness.agent('searcher', [probes(1), probes(2), answer('one'), probes(3), answer('two')]), judge],
       [
-        harness.agent('searcher', [delegate, probes(1), probes(2)], { tools: ['delegate_to_agent'] }),
-        harness.agent('helper', [probes(11), probes(12), probes(13), answer('nothing')]),
+        { ...harness.task, verify: { judges: [judge] } },
+        {
+          title: 'Again', description: 'Find another.', assignee: 'searcher',
+          dependsOn: ['Search'], verify: { judges: [judge] },
+        },
       ],
+    )
+
+    expect(result.success).toBe(true)
+    expect(harness.ran).toEqual([1, 2, 101, 102, 3, 201, 202])
+  })
+})
+
+describe('suspendAfter with delegated agents', () => {
+  it('cuts off the delegated agent at the limit and holds the next call of the task', async () => {
+    const harness = searchHarness()
+    const result = await harness.startTeam(
+      suspendAfter({ toolCalls: 2 }),
+      harness.pair(
+        [delegation('delegate-1'), probes(1, 2)],
+        [probes(11), probes(12), probes(13, 14), answer('nothing so far')],
+      ),
       [harness.task],
     )
 
-    // The helper cannot pause the run: its third call fails instead. The task's
-    // own agent is held at its own third call.
-    expect(harness.ran).toEqual([11, 12, 1])
+    // The delegation is the task's first call and 11 its second. The helper
+    // cannot pause the run, so it gets no more calls. Then the task is held
+    // once, at the first of two parallel calls.
+    expect(harness.ran).toEqual([11, 2])
+    expect(heldCall(result).place).toBe(1)
+    const helperView = harness.conversations.find((messages) => resultOf(messages, 14) !== undefined)
+    for (const place of [12, 13, 14]) {
+      expect(resultOf(helperView, place)).toMatchObject(REFUSED)
+    }
+  })
+
+  it.each([
+    ['the same process', true],
+    ['a new process', false],
+  ])('counts from zero after the decision, delegated calls included, in %s', async (_name, sameProcess) => {
+    const harness = searchHarness()
+    const newGate = () => suspendAfter({ toolCalls: 2 })
+    const gate = newGate()
+    const first = heldCall(await harness.startTeam(
+      gate,
+      harness.pair([probes(1), probes(2), delegation('delegate-1')], []),
+      [harness.task],
+    ))
+    expect(first.request.content).toMatchObject({ toolName: 'delegate_to_agent' })
+    await decide(harness.store, first.request, 'approve')
+
+    // The approved delegation runs without asking again. The helper then has two
+    // calls, and they count when the task makes its next one.
+    const second = heldCall(await harness.restoreTeam(
+      sameProcess ? gate : newGate(),
+      harness.pair([probes(3)], [probes(11), probes(12), probes(13), answer('nothing')]),
+    ))
+    expect(harness.ran).toEqual([1, 2, 11, 12])
+    expect(second.place).toBe(3)
+  })
+
+  it('gives a delegated agent no calls while its task waits', async () => {
+    const harness = searchHarness()
+    const gate = suspendAfter({ toolCalls: 1 })
+    // The delegation is the first call, so 1 is held. The helper then starts.
+    const first = heldCall(await harness.startTeam(
+      gate,
+      harness.pair([delegation('delegate-1', 1)], [probes(11), probes(12), answer('nothing')]),
+      [harness.task],
+    ))
+    expect(first.place).toBe(1)
+    expect(harness.ran).toEqual([])
+
+    await decide(harness.store, first.request, 'approve')
+    const second = heldCall(await harness.restoreTeam(gate, harness.pair([probes(2), probes(3)], [])))
+    expect(harness.ran).toEqual([1, 2])
+    expect(second.place).toBe(3)
+  })
+
+  it('still holds the task when a suspension in the delegated agent failed meanwhile', async () => {
+    const harness = searchHarness()
+    const gate = suspendAfter({
+      toolCalls: 1,
+      gate: async ({ agentName, toolName }) => {
+        if (agentName === 'helper') return { action: 'suspend' }
+        if (toolName === 'probe') await delay(30)
+        return { action: 'allow' }
+      },
+    })
+    const result = await harness.startTeam(
+      gate,
+      harness.pair([delegation('delegate-1', 1)], [probes(11), answer('nothing')]),
+      [harness.task],
+    )
+
+    expect(heldCall(result).place).toBe(1)
+    expect(harness.ran).toEqual([])
+  })
+
+  it('counts delegated calls that were waiting for a slow gate when the task was held', async () => {
+    const harness = searchHarness()
+    const gate = suspendAfter({
+      toolCalls: 2,
+      gate: async ({ agentName }) => {
+        await delay(agentName === 'helper' ? 30 : 10)
+        return { action: 'allow' }
+      },
+    })
+    const result = await harness.startTeam(
+      gate,
+      // 1 and 2 use up the limit, together with the delegation. The helper asks
+      // for four calls while 2 is still being decided.
+      harness.pair([delegation('delegate-1', 1, 2)], [probes(11, 12, 13, 14), answer('nothing')]),
+      [harness.task],
+    )
+
     expect(heldCall(result).place).toBe(2)
+    expect(harness.ran).toEqual([1])
   })
 })
 
@@ -462,14 +727,14 @@ describe('suspendAfter options and bookkeeping', () => {
 
   it('forgets the least recently used task instead of growing forever', async () => {
     const gate = suspendAfter({ toolCalls: 2 })
-    const ask = async (taskId: string) => (await gate({
-      toolName: 'probe', input: {}, agentName: 'searcher', runId: 'run-1', taskId,
+    const ask = async (executionId: string) => (await gate({
+      toolName: 'probe', input: {}, agentName: 'searcher', executionId, canSuspend: true,
     } satisfies ToolCallContext)).action
 
-    for (const taskId of ['active', 'idle', 'idle', 'active']) {
-      expect(await ask(taskId)).toBe('allow')
+    for (const executionId of ['active', 'idle', 'idle', 'active']) {
+      expect(await ask(executionId)).toBe('allow')
     }
-    for (let index = 0; index < 9_999; index++) await ask(`task-${index}`)
+    for (let index = 0; index < 9_999; index++) await ask(`other-${index}`)
 
     expect(await ask('active')).toBe('suspend')
     expect(await ask('idle')).toBe('allow')

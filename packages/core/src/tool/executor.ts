@@ -62,6 +62,10 @@ export interface ToolExecutorOptions {
 export interface ToolExecutorExecutionOptions {
   /** Per-execution gate override. Takes priority over the constructor option. */
   readonly onToolCall?: ToolCallGate
+  /** Work the call belongs to, passed on in the gate's context. */
+  readonly executionId?: string
+  /** True when the caller can save a suspended call and resume it later. */
+  readonly canSuspend?: boolean
   /** Previously reviewed invocation supplied by checkpoint restore. */
   readonly durableApproval?: {
     readonly request: ApprovalRequest
@@ -265,6 +269,8 @@ export class ToolExecutor {
             ...(context.runId !== undefined ? { runId: context.runId } : {}),
             ...(context.taskId !== undefined ? { taskId: context.taskId } : {}),
             ...(context.toolCallId !== undefined ? { toolCallId: context.toolCallId } : {}),
+            ...(options.executionId !== undefined ? { executionId: options.executionId } : {}),
+            ...(options.canSuspend === true && approvalContent ? { canSuspend: true } : {}),
           }),
           context.abortSignal,
         )

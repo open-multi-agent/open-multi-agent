@@ -168,33 +168,44 @@ Either decision starts the count and the clock again.
 
 How the count works:
 
-- **Per task.** Every call the task's agent brings to the gate counts, including
-  one that `gate` denies. A [retry](task-scheduling.md#task-retry-boundaries)
-  continues the count. Calls refused before the gate, such as an ungranted tool
-  or invalid input, do not count.
+- **Per task, delegated work included.** Every call that reaches the gate from
+  the task's agent, or from an agent it delegates to, counts, including one that
+  `gate` denies. A [retry](task-scheduling.md#task-retry-boundaries) continues the
+  count. Calls refused before the gate, such as an ungranted tool or invalid
+  input, do not count.
 - **The clock starts at the first counted call** and is read when a call
   arrives. It never interrupts a running tool or model call; `timeoutMs` and
   `callTimeoutMs` do that. The time a reviewer takes is not counted.
 - **One question at a time.** When the model issues several calls in one turn,
-  the first one past the limit waits. The others in that turn still run and do
-  not count.
-- **A new process starts at zero.** The gate keeps the count in memory. After a
-  crash, `restore()` replays completed calls without asking the gate, so a task
-  that had made 39 of 40 calls gets 40 more. Restoring an aborted run in the same
-  process, with the same gate, continues the count and the clock.
+  the first one past the limit waits. The others in that turn still run.
+- **Every `restore()` starts at zero.** The gate keeps the count in memory for one
+  execution of the task. After a crash, `restore()` replays completed calls
+  without asking the gate, so a task that had made 39 of 40 calls gets 40 more.
+
+Not every call can wait for a person. Past the limit, one that cannot is refused,
+and the model is told to answer with what it has:
+
+- **An agent reached through `delegate_to_agent`** gets no more calls. The next
+  call of the task that delegated to it waits for a person. If that task makes no
+  more calls, it finishes without asking.
+- **A task without a checkpoint** gets no more calls until it ends.
+- **An agent run outside a task**, such as `runAgent()`, gets no more calls until
+  it ends. Each run has its own count. The judges and revisions of a task's
+  `verify` are such runs, so they do not count toward the task.
 
 Before you rely on it:
 
 - `maxTurns` still ends an agent without asking anyone, and its default is `10`.
   Raise it on agents that should stop and ask first.
-- The run needs a checkpoint, and suspension has the
-  [same limits](durable-approvals.md#explicit-limits) as for any other gate.
-  Where a call cannot suspend, it fails instead. Outside a task, such as in
-  `runAgent()`, every later call of that run fails too. In a task without a
-  checkpoint, or in an agent reached through `delegate_to_agent`, only that call
-  fails and the count starts again. Bound those with `maxTurns`.
-- An agent with its own `onToolCall` does not use the orchestrator's gate. Wrap
-  its gate too.
+- To ask, the run needs a checkpoint and a
+  [store that can decide atomically](durable-approvals.md#store-requirements).
+  Any call can be the one that waits, so every tool's validated input has to be
+  [plain JSON](durable-approvals.md#exact-content-binding).
+- An agent with its own `onToolCall` does not use the orchestrator's gate, and
+  each `suspendAfter()` gate keeps its own count. Agents that delegate to each
+  other need to share one gate for the count to cover both.
+- Pass your own gate as `gate` instead of calling the returned gate from it. If
+  calls of one turn reach it at different times, it can ask about each of them.
 - Without `gate`, every call within the limits is allowed.
   [`requireConsequentialConfirmation`](tool-configuration.md#opt-in-confirmation)
   takes that `allow` as the confirmation, so pass a `gate` that decides
@@ -397,7 +408,7 @@ See [CLI reference](cli.md#configuration-files).
 | `loopDetection.maxRepetitions` | Agent turn | `3` | `loop_detected` event; warn once then terminate | `AgentConfig`, `CoordinatorConfig` |
 | `loopDetection.loopDetectionWindow` | Agent turn | `4`, clamped up to `maxRepetitions` | Widens or narrows the detection window | `AgentConfig`, `CoordinatorConfig` |
 | `loopDetection.onLoopDetected` | Agent turn | `'warn'` | Selects warn / terminate / callback | `AgentConfig`, `CoordinatorConfig` |
-| `suspendAfter()` `toolCalls`, `elapsedMs` | One task | none | `status.code: 'suspended'`; the call waits for a decision | `onToolCall` on `OrchestratorConfig` or `AgentConfig` |
+| `suspendAfter()` `toolCalls`, `elapsedMs` | One task | none | `status.code: 'suspended'`; the call waits for a decision, or is refused where it cannot | `onToolCall` on `OrchestratorConfig` or `AgentConfig` |
 | `maxTokenBudget` | Agent run | none | `budgetExceeded: true`, `status.code: 'budget_exhausted'` | `AgentConfig` |
 | `maxTokenBudget` | Orchestrator run | none | Same, plus remaining tasks `skipped` | `OrchestratorConfig`, `RunTasksOptions`, `RunTeamOptions` |
 | `maxCostBudget` | Orchestrator run | none | Same as the token budget; requires `estimateCost` | `OrchestratorConfig`, `RunTasksOptions`, `RunTeamOptions` |

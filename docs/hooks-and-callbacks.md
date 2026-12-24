@@ -69,9 +69,11 @@ The framework restores runtime-required outcome fields after the hook runs (`ens
 type ToolCallGate = (context: ToolCallContext) => ToolCallDecision | Promise<ToolCallDecision>
 ```
 
-The per-call gate. `context` is `{ toolName, input, agentName, consequential?, runId?, taskId?, toolCallId? }`, where `input` is the **post-validation** parsed object. The decision is `{ action: 'allow' }`, `{ action: 'deny', reason? }`, or `{ action: 'suspend', reason? }`.
+The per-call gate. `context` is `{ toolName, input, agentName, consequential?, runId?, taskId?, toolCallId?, executionId?, canSuspend? }`, where `input` is the **post-validation** parsed object. The decision is `{ action: 'allow' }`, `{ action: 'deny', reason? }`, or `{ action: 'suspend', reason? }`.
 
-Ordering matters: name-based grant resolution runs first, so an ungranted tool is refused before the gate ever sees it; then Zod input validation; then the gate; then execution. A `deny` produces an error `ToolResult` carrying the reason rather than throwing. A gate that throws, or returns something that is not a valid decision, is also turned into an error `ToolResult`, which is what "fail closed" means here. `suspend` requires an orchestrated task with checkpoint persistence and an atomic store; without those the call fails closed and the tool does not run.
+Ordering matters: name-based grant resolution runs first, so an ungranted tool is refused before the gate ever sees it; then Zod input validation; then the gate; then execution. A `deny` produces an error `ToolResult` carrying the reason rather than throwing. A gate that throws, or returns something that is not a valid decision, is also turned into an error `ToolResult`, which is what "fail closed" means here. `suspend` requires an orchestrated task with checkpoint persistence and an atomic store; without those the call fails closed and the tool does not run. `canSuspend` is true when there is a checkpointed task to pause, so a gate can ask inline or deny instead. It is not set for an agent reached through `delegate_to_agent`, which cannot pause the task that called it.
+
+A gate that keeps state, such as a count, can key it by `executionId`. All calls of one task share it, including its retries and the agents it delegates to. `restore()` starts a new one, and outside a task each agent run has its own.
 
 [`suspendAfter()`](budgets-and-limits.md#stopping-to-ask-a-person-suspendafter) builds a gate that suspends a task after a number of tool calls or a length of time, and can wrap your own gate.
 

@@ -3,7 +3,7 @@
  * unattended work and asks a person whether it should go on.
  */
 
-import type { ToolCallDecision, ToolCallGate } from '../types.js'
+import type { ToolCallContext, ToolCallDecision, ToolCallGate } from '../types.js'
 
 /** Work one task has done since it started or a person last decided. */
 export interface SuspendAfterUsage {
@@ -32,17 +32,25 @@ export interface SuspendAfterOptions {
   readonly reason?: (usage: SuspendAfterUsage) => string
 }
 
-/** The calls between two human decisions in one task. */
-interface Stretch {
+/** What the gate remembers about one execution of a task. */
+interface Count {
   readonly startedAt: number
   toolCalls: number
-  ended: boolean
+  /** Calls that were asked to wait. */
+  held: number
 }
 
 /** A gate is never told that a task finished, so it keeps only the most recently used. */
-const MAX_TRACKED_TASKS = 10_000
+const MAX_TRACKED = 10_000
 
 const ALLOW: ToolCallDecision = { action: 'allow' }
+
+/** Read by the model. It asks for an answer because more calls would be refused too. */
+const REFUSE: ToolCallDecision = {
+  action: 'deny',
+  reason: 'The limit of unattended tool use is reached, and this call cannot wait for a person. ' +
+    'Make no more tool calls. Answer with what you have and say what is missing.',
+}
 
 function defaultReason({ toolCalls, elapsedMs }: SuspendAfterUsage): string {
   return `Tool calls without a human decision: ${toolCalls} in ${Math.round(elapsedMs / 1000)} s. ` +
@@ -56,8 +64,9 @@ function defaultReason({ toolCalls, elapsedMs }: SuspendAfterUsage): string {
  * Approving it runs that call, rejecting it shows the model the reviewer's
  * reason, and both start the count again.
  *
- * The count is per task and lives in the returned gate, so a new process starts
- * at zero. Suspension has the same requirements as for any other gate.
+ * The count covers a task and the agents it delegates to. It lives in the
+ * returned gate and starts at zero after every `restore()`. Past the limit, a
+ * call that cannot suspend is refused; see {@link ToolCallContext.canSuspend}.
  */
 export function suspendAfter(options: SuspendAfterOptions): ToolCallGate {
   const { toolCalls, elapsedMs, gate, reason = defaultReason } = options
@@ -70,38 +79,39 @@ export function suspendAfter(options: SuspendAfterOptions): ToolCallGate {
   if (elapsedMs !== undefined && !(Number.isFinite(elapsedMs) && elapsedMs > 0)) {
     throw new TypeError(`suspendAfter: elapsedMs must be a positive number, got ${elapsedMs}`)
   }
-  const stretches = new Map<string, Stretch>()
+  const counts = new Map<string, Count>()
 
   return async (context) => {
     const now = Date.now()
-    const key = JSON.stringify([context.runId, context.taskId, context.agentName])
-    const stretch = stretches.get(key) ?? { startedAt: now, toolCalls: 0, ended: false }
-    stretches.delete(key)
-    stretches.set(key, stretch)
-    if (stretches.size > MAX_TRACKED_TASKS) stretches.delete(stretches.keys().next().value!)
+    // Every agent sets an execution ID. A ToolExecutor used on its own does not.
+    const key = context.executionId ?? JSON.stringify([context.runId, context.taskId])
+    const count = counts.get(key) ?? { startedAt: now, toolCalls: 0, held: 0 }
+    counts.delete(key)
+    counts.set(key, count)
+    if (counts.size > MAX_TRACKED) counts.delete(counts.keys().next().value!)
     const usage: SuspendAfterUsage = {
-      toolCalls: stretch.toolCalls++,
-      elapsedMs: now - stretch.startedAt,
+      toolCalls: count.toolCalls++,
+      elapsedMs: now - count.startedAt,
     }
 
     // Always await. The runner asks about every call of one model turn in a
-    // single synchronous pass, so all of them join this stretch before the first
-    // can end it. Otherwise a call issued alongside the held one would start the
-    // next stretch, and its clock, while the reviewer is still deciding.
+    // single synchronous pass, so all of them read `held` before the first call
+    // is asked to wait. That is how the others are recognized below.
+    const { held } = count
     const decision = await (gate ? gate(context) : ALLOW)
-    if (stretch.ended) return decision
+    if (decision.action === 'suspend' && context.canSuspend) count.held++
 
     const limitReached = usage.toolCalls >= (toolCalls ?? Infinity)
       || usage.elapsedMs >= (elapsedMs ?? Infinity)
-    const outcome: ToolCallDecision = decision.action === 'allow' && limitReached
-      ? { action: 'suspend', reason: reason(usage) }
-      : decision
-    // A suspended task calls again only after a person decided. Outside a task
-    // the suspension fails and the agent carries on, so the limit stays reached.
-    if (outcome.action === 'suspend' && context.taskId !== undefined) {
-      stretch.ended = true
-      stretches.delete(key)
-    }
-    return outcome
+    if (decision.action !== 'allow' || !limitReached) return decision
+    if (!context.canSuspend) return REFUSE
+    // Another call of this turn already waits. One question is enough.
+    if (count.held !== held) return decision
+
+    // Nothing clears the count here. The task gets no further unless a person
+    // decides, and restore() then continues it under a new execution ID.
+    const suspension: ToolCallDecision = { action: 'suspend', reason: reason(usage) }
+    count.held++
+    return suspension
   }
 }

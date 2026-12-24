@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { z } from 'zod'
 import {
+  Agent,
   APPROVAL_KEY_PREFIX,
   DurableApprovalLedger,
   DurableApprovalError,
@@ -12,6 +13,8 @@ import {
   getApprovalRecord,
   InMemoryStore,
   OpenMultiAgent,
+  ToolExecutor,
+  ToolRegistry,
 } from '../src/index.js'
 import { Checkpoint } from '../src/memory/checkpoint.js'
 import type {
@@ -23,6 +26,8 @@ import type {
   LLMMessage,
   LLMResponse,
   MemoryStore,
+  ToolCallContext,
+  ToolCallDecision,
   ToolResultBlock,
   TraceEvent,
 } from '../src/index.js'
@@ -887,6 +892,76 @@ describe('durable tool-call approval', () => {
       .rejects.toThrow('not a checkpoint snapshot')
     expect(harness.executions).toEqual([])
     expect(resumedAdapter.calls()).toBe(0)
+  })
+})
+
+describe('tool gate context', () => {
+  it('tells the gate which calls can suspend and which belong to the same work', async () => {
+    const seen: Array<Pick<ToolCallContext, 'agentName' | 'taskId' | 'executionId' | 'canSuspend'>> = []
+    const gate = vi.fn(async (context: ToolCallContext): Promise<ToolCallDecision> => {
+      const { agentName, taskId, executionId, canSuspend } = context
+      seen.push({ agentName, taskId, executionId, canSuspend })
+      return context.toolCallId === 'held' ? { action: 'suspend' } : { action: 'allow' }
+    })
+    const look = defineTool({
+      name: 'look',
+      description: 'Look.',
+      inputSchema: z.object({}),
+      execute: async () => ({ data: 'nothing' }),
+    })
+    const delegation = toolResponse(
+      'delegate_to_agent', { target_agent: 'helper', prompt: 'Look around.' }, 'delegate',
+    )
+    const lead = (responses: readonly LLMResponse[]) =>
+      worker('lead', scriptedAdapter(responses).adapter, { customTools: [look], tools: ['delegate_to_agent'] })
+    const helper = (responses: readonly LLMResponse[]) =>
+      worker('helper', scriptedAdapter(responses).adapter, { customTools: [look] })
+    const oma = new OpenMultiAgent({ onToolCall: gate })
+    const team = (...agents: AgentConfig[]) => new OpenMultiAgent()
+      .createTeam('search', { name: 'search', agents, sharedMemory: false })
+    const tasks = [{ title: 'Search', description: 'Search.', assignee: 'lead' }]
+    const store = new InMemoryStore()
+
+    // A checkpointed task: its own agent can suspend, the agent it delegates to
+    // cannot, and both belong to the same work.
+    const suspended = await oma.runTasks(team(
+      lead([delegation, toolResponse('look', {}, 'held')]),
+      helper([toolResponse('look', {}, 'helper-look'), textResponse('nothing')]),
+    ), tasks, { checkpoint: { store } })
+    const work = seen[0]!.executionId
+    const taskId = seen[0]!.taskId
+    expect(work).toEqual(expect.any(String))
+    expect(seen.splice(0)).toEqual([
+      { agentName: 'lead', taskId, executionId: work, canSuspend: true },
+      { agentName: 'helper', taskId, executionId: work, canSuspend: undefined },
+      { agentName: 'lead', taskId, executionId: work, canSuspend: true },
+    ])
+
+    // restore() continues the same task as new work.
+    await approve(store, onePending(suspended))
+    await oma.restore(team(
+      lead([toolResponse('look', {}, 'after-restore'), textResponse('done')]), helper([]),
+    ), { checkpoint: { store } })
+    const [restored] = seen.splice(0)
+    expect(restored).toMatchObject({ agentName: 'lead', taskId, canSuspend: true })
+    expect(restored!.executionId).not.toBe(work)
+
+    // Nothing to resume from: no checkpoint, and no task.
+    await oma.runTasks(team(
+      lead([toolResponse('look', {}, 'no-checkpoint'), textResponse('done')]), helper([]),
+    ), tasks)
+    await oma.runAgent(lead([toolResponse('look', {}, 'no-task'), textResponse('done')]), 'Search.')
+    const registry = new ToolRegistry()
+    const standalone = new Agent({
+      ...lead([toolResponse('look', {}, 'streamed'), textResponse('done')]), onToolCall: gate,
+    }, registry, new ToolExecutor(registry))
+    standalone.addTool(look)
+    for await (const _event of standalone.stream('Search.')) { /* drain */ }
+    expect(seen).toHaveLength(3)
+    for (const context of seen) expect(context.canSuspend).toBeUndefined()
+    const ids = [work, restored!.executionId, ...seen.map((context) => context.executionId)]
+    expect(ids).not.toContain(undefined)
+    expect(new Set(ids).size).toBe(5)
   })
 })
 
