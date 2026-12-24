@@ -90,12 +90,15 @@ export const grepTool = defineTool({
     // Attempt ripgrep first.
     const rgAvailable = await isRipgrepAvailable()
     if (rgAvailable) {
-      return runRipgrep(input.pattern, searchPath, {
+      const result = await runRipgrep(input.pattern, searchPath, {
         glob: input.glob,
         maxResults,
         root: safePath.root,
         signal: context.abortSignal,
       })
+      // JavaScript accepts patterns that ripgrep's regex engine refuses, such as
+      // `interface Foo {` or a lookahead, so search those with the engine that knows them.
+      if (!result.isError || !result.data.includes('regex parse error:')) return result
     }
 
     // Fallback: pure Node.js recursive search.
