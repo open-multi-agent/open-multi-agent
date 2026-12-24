@@ -2542,6 +2542,7 @@ export class OpenMultiAgent {
           ...(snapshot.goal !== undefined ? { goal: snapshot.goal } : {}),
           runId: identity.runId,
           inFlightTasks: new Map(restoredInFlightTasks.map((state) => [state.taskId, state])),
+          dispatchedTaskIds: new Set(snapshot.queue.inProgress),
           ...(snapshot.version === 5
             ? { journalWatermarkSeq: snapshot.journalWatermarkSeq }
             : {}),

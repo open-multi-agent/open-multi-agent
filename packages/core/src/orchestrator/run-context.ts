@@ -207,6 +207,8 @@ export interface ActiveCheckpoint {
   readonly approvalDecisions: Map<string, ApprovalDecisionRecord>
   /** Approved task/round boundaries that the execution loop may consume once. */
   readonly approvedBoundaries: Map<string, ApprovalDecisionRecord>
+  /** Set on a restore: tasks that were in progress when the run stopped. */
+  readonly dispatchedTaskIds?: ReadonlySet<string>
   /**
    * Lease acquired for this run, when a `runStore` is configured. Held here so
    * `restore()` can take ownership before it reconciles approvals and hand the

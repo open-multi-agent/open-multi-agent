@@ -140,6 +140,8 @@ boundary. Protect and audit the store accordingly.
   [external-side-effect idempotency window](checkpoint.md#mid-task-tool-recovery)
   still applies if a process dies after an external system commits but before
   the tool returns.
+- A task that was running when the run stopped continues without a second
+  dispatch request, whether it stopped for a tool approval or in a crash.
 - An ordinary checkpoint write remains best-effort. The write that makes a
   pending approval resumable is strict: OMA does not report suspension unless
   the exact continuation was saved and the primary request was created.

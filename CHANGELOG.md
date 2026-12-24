@@ -60,6 +60,11 @@
   runs. Rolling back a plan patch that could not be saved no longer drops
   `verify` either. See
   [docs/checkpoint.md](docs/checkpoint.md#tasks-with-verify).
+- `restore()` no longer asks `onTaskDispatch` again about a task that was already
+  running. With a gate that returns `suspend`, the second request could not be
+  restored after its approval (`APPROVAL_STALE_DECISION`), so a run that used
+  both dispatch and tool approvals never finished. See
+  [docs/durable-approvals.md](docs/durable-approvals.md#rejection-and-recovery-semantics).
 
 ### Compatibility
 

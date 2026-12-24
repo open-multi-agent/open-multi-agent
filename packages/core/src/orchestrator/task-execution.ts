@@ -1052,7 +1052,12 @@ export async function executeQueue(
           }
         }
 
-        if (config.onTaskDispatch && assigned.assignee) {
+        // Resuming a task is not a new dispatch, so nobody is asked about it again.
+        if (
+          config.onTaskDispatch
+          && assigned.assignee
+          && !ctx.checkpoint?.dispatchedTaskIds?.has(assigned.id)
+        ) {
           const taskSnapshot = queue.snapshot().tasks.find((task) => task.id === assigned.id)
           if (!taskSnapshot) throw new Error(`Task "${assigned.id}" has no approval snapshot.`)
           const content = {
