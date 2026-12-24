@@ -106,6 +106,24 @@ await orchestrator.restore(team, plan,  { checkpoint: { store } })  // PlanArtif
 await orchestrator.restore(team,        { checkpoint: { store } })  // resume-only, no-op on empty store
 ```
 
+### Tasks with `verify`
+
+A checkpoint records that a task has to be [verified](consensus.md#per-task-verify-hook), but it does not store the judges, `verdictSchema`, or `judgePrompt`. Pass them again:
+
+```typescript
+// runTasks: the original tasks, with their verify config
+await orchestrator.restore(resumedTeam, tasks, { checkpoint: { store } })
+
+// runTeam: the original judges. The settings the coordinator chose are in the checkpoint.
+await orchestrator.restore(resumedTeam, { checkpoint: { store }, coordinator, verifyJudges: [judgeA, judgeB] })
+```
+
+Tasks are matched to the checkpoint by title, equal titles in order, and only their `verify` is used. A task that a [plan patch](adaptive-recovery.md) added brought its own judges, so pass a task with its title too, also for a `runTeam` run.
+
+If the config of an unfinished task is missing, `restore()` throws an error with code `VERIFY_CONFIG_MISSING` that names the task. It does so before anything runs or is written, so you can restore the same checkpoint once you pass the config. Finished tasks need nothing, and a task that stopped while its judges ran is judged again from the first round.
+
+Checkpoints from version 1.28.1 and earlier do not record `verify`. Tasks you pass are still verified, but `verifyJudges` has no effect and a missing config goes unnoticed.
+
 ## What gets saved
 
 At each safe in-flight runner boundary and after each successfully completed task, the orchestrator writes the latest `CheckpointSnapshot`:
@@ -142,6 +160,9 @@ At each safe in-flight runner boundary and after each successfully completed tas
 - **Task handoff/provenance config** — `dependencyPayload`, logical `role`, and
   validated task `metadata` remain on the queue snapshot, so resumed consumers
   use the same data-flow and trace references as the original run.
+- **Verification** — for a task with `verify`, that it has to be verified, and
+  its `mode`, `quorum`, `maxRounds`, and `onDissent`. See
+  [Tasks with `verify`](#tasks-with-verify).
 - **Journal watermark (schema v5 only)** — `journalWatermarkSeq`, the highest
   [run journal](run-journal.md) sequence this snapshot folds, plus an
   informational `journalRef` naming the backend. Each in-flight entry also

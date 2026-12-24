@@ -150,7 +150,9 @@ All of these items are detailed in [budgets and limits](budgets-and-limits.md).
 - [ ] **Rehearse the resume path.** `restore()` needs the team wiring rebuilt
   and, for a `runTeam` run, the same `coordinator` config, because a checkpoint
   cannot persist a live adapter. Without it, restore falls back to raw per-task
-  output. See [resume](checkpoint.md#resume).
+  output. It throws without the judges of unfinished
+  [tasks with `verify`](checkpoint.md#tasks-with-verify). See
+  [resume](checkpoint.md#resume).
 
 ## Observability and audit
 

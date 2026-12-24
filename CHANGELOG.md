@@ -41,6 +41,24 @@
   keep state per task. See
   [docs/hooks-and-callbacks.md](docs/hooks-and-callbacks.md#ontoolcall).
 
+### Fixed
+
+- `restore()` now verifies the unfinished tasks that have `verify`. Before, it
+  dropped their `verify` config, so they completed without being judged and
+  without a warning. The config comes from the tasks you pass or, for a
+  `runTeam` run, from the new `RestoreOptions.verifyJudges`. If it is missing,
+  `restore()` throws an error with code `VERIFY_CONFIG_MISSING` before anything
+  runs. Rolling back a plan patch that could not be saved no longer drops
+  `verify` either. See
+  [docs/checkpoint.md](docs/checkpoint.md#tasks-with-verify).
+
+### Compatibility
+
+- To restore a run whose unfinished tasks have `verify`, pass the original tasks
+  or `verifyJudges` again. Checkpoints written by 1.28.1 and earlier do not
+  record `verify`: they restore as before, and are verified only if you pass the
+  tasks.
+
 ## 1.28.1 - 2026-12-18
 
 ### Changed

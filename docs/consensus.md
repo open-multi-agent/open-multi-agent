@@ -54,6 +54,8 @@ await orchestrator.runTasks(team, [
 
 After the task completes, its result is fed into the same consensus loop. Only an **accepted** revision supersedes the task output: when the verdict is `accepted` and the loop produced a different answer, that answer becomes the task's `output` (and its `structured` value) for the queue, shared memory, progress events, and `agentResults` alike. A `rejected` verdict is recorded as dissent and the task finalises with its original output. Judge and revision usage is added to the task's own `tokenUsage` either way. Tasks **without** `verify` run unchanged and pay nothing — the hook is fully opt-in.
 
+A checkpoint does not store judges. [`restore()`](checkpoint.md#tasks-with-verify) needs the `verify` config of unfinished tasks again, or the `verifyJudges` described next, and throws without it.
+
 ## Coordinator-generated verification in `runTeam`
 
 `runTeam()` has no per-task specs to hang `verify` on, so the roster is supplied at the run level instead. Set `RunTeamOptions.verifyJudges` and the coordinator can opt individual tasks into the same hook:

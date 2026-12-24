@@ -235,6 +235,7 @@ import {
   findInvalidAssignees,
   type ParsedTaskSpec,
 } from './coordinator.js'
+import { restoredVerifyOptions } from './restore-verify.js'
 
 // ---------------------------------------------------------------------------
 // Re-exports — keep the public import surface stable after the split so callers
@@ -2350,6 +2351,13 @@ export class OpenMultiAgent {
    * synthesis call fails, restore falls back to raw outputs and emits an
    * `onProgress` `synthesis_failed` event. A restored `runTasks`/`runFromPlan`
    * run never synthesizes; pass the original tasks/plan to resume it unchanged.
+   *
+   * The checkpoint does not store judges either. Unfinished tasks with `verify`
+   * take their config from the tasks you pass, or from `options.verifyJudges`
+   * for a `runTeam` run.
+   *
+   * @throws an error with code `VERIFY_CONFIG_MISSING`, before anything runs, when
+   *   an unfinished task has to be verified and its config is not passed.
    */
   async restore(
     team: Team,
@@ -2487,7 +2495,14 @@ export class OpenMultiAgent {
     const restoreMetadata = resolveRestoreMetadata(snapshot, restoreIdentityOptions)
     const identity = createRestoreIdentity(snapshot, restoreIdentityOptions)
 
-    const queue = TaskQueue.fromSnapshot(snapshot.queue, { resetInProgress: true })
+    const queue = TaskQueue.fromSnapshot(snapshot.queue, {
+      resetInProgress: true,
+      verify: restoredVerifyOptions(
+        snapshot,
+        Array.isArray(tasksOrOptions) ? tasksOrOptions : undefined,
+        options?.verifyJudges,
+      ),
+    })
     const validation = validateTaskDependencies(queue.list())
     if (!validation.valid) {
       throw new Error(`Invalid checkpoint task dependencies: ${validation.errors.join(' ')}`)

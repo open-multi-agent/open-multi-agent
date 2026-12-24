@@ -272,7 +272,9 @@ An integrator therefore supplies three things:
   data when that distinction matters.
 - A task with `verify` may still use existing inline boolean approval, but its
   plan/round/dispatch gate cannot return `suspend`. Model verification as an
-  explicit task when it must be part of a durable approval boundary.
+  explicit task when it must be part of a durable approval boundary. Its tool
+  calls can suspend, and `restore()` then needs
+  [the `verify` config again](checkpoint.md#tasks-with-verify).
 - Adaptive recovery's `onPlanPatch` callback is not suspendable in this
   contract. It remains an inline boolean decision.
 - There is no built-in expiry, reassignment, revocation, quorum, or replacement
