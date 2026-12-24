@@ -8,6 +8,7 @@
 import { readFile } from 'fs/promises'
 import { z } from 'zod'
 import { defineTool } from '../framework.js'
+import { inPathOrder } from './path-order.js'
 import { resolvePathWithinCwd } from './path-safety.js'
 
 // ---------------------------------------------------------------------------
@@ -47,7 +48,7 @@ export const fileReadTool = defineTool({
       ),
   }),
 
-  execute: async (input, context) => {
+  execute: inPathOrder(async (input, context) => {
     const safePath = await resolvePathWithinCwd(input.path, context)
     if (!safePath.ok) {
       return { data: safePath.error, isError: true }
@@ -110,5 +111,5 @@ export const fileReadTool = defineTool({
       data: numbered + meta,
       isError: false,
     }
-  },
+  }),
 })
