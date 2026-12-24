@@ -336,6 +336,8 @@ export type {
   CreateApprovalRequestInput,
   DurableApprovalErrorCode,
 } from './approval/durable.js'
+export { suspendAfter } from './approval/suspend-after.js'
+export type { SuspendAfterOptions, SuspendAfterUsage } from './approval/suspend-after.js'
 export {
   Checkpoint,
   CHECKPOINT_KEY_PREFIX,

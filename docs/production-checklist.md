@@ -75,6 +75,10 @@ production run.
 - [ ] **Turn on `loopDetection` for long-running agents.** Off by default. It
   stops a repeating agent before `maxTurns` would, and its default action warns
   once before terminating.
+- [ ] **Decide how long a task may work before a person looks.** No limit by
+  default, and loop detection misses an agent that is stuck without repeating
+  itself. `suspendAfter()` suspends the task after a number of tool calls or a
+  length of time.
 - [ ] **Know that two stop conditions look like success.** Exhausting
   `maxTurns` and terminating on a detected loop both return `success: true`.
   Check `result.loopDetected`, and treat a truncated answer as unfinished if
