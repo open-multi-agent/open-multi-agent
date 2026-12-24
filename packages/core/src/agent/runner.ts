@@ -528,6 +528,25 @@ function hasContextRewrite(rewrite: ContextRewriteDraft): boolean {
   return rewrite.replacements.length > 0 || rewrite.droppedBlocks.length > 0
 }
 
+/**
+ * What remains of the estimate's shortfall once tool results were compressed.
+ *
+ * The last reported count included those results, and nothing says how much of it
+ * was theirs. So take off the most it can have been: one token per character, of
+ * which the estimate drops a quarter by itself, or everything when a result held
+ * media, whose size says nothing about its tokens. Taking off too much only
+ * delays the strategy, while too little would run it for results that are gone.
+ */
+function shortfallWithoutResults(shortfall: number, compressed: ContextRewriteDraft): number {
+  let remaining = shortfall
+  for (const block of compressed.replacements.flatMap((replacement) => replacement.sources)) {
+    if (block.type !== 'tool_result') continue
+    if (toolResultHasMedia(block.content)) return 0
+    remaining -= toolResultContentSize(block.content) * 0.75
+  }
+  return Math.max(0, Math.floor(remaining))
+}
+
 /** Union of the journal events that produced `blocks`, ascending and unique. */
 function lineageOf(
   recorder: JournalRecorder,
@@ -1649,19 +1668,10 @@ export class AgentRunner implements AgentBackend {
         // Compress consumed tool results before context strategy (lightweight,
         // no LLM calls) so the strategy operates on already-reduced messages.
         if (this.options.compressToolResults && nextTurn > 1) {
-          const rewrite = journal ? newContextRewriteDraft() : undefined
+          const rewrite = journal || shortfall > 0 ? newContextRewriteDraft() : undefined
           const before = snapshotHistory()
-          const sizeBefore = shortfall > 0 ? estimateTokens(conversationMessages) : 0
           conversationMessages = this.compressConsumedToolResults(conversationMessages, rewrite)
-          if (shortfall > 0) {
-            // The last count included the results just shortened, and nothing says
-            // how much of it was theirs. Take off the most it can have been, one
-            // token per character: the estimate drops by a quarter of that and
-            // this by the rest. Too much only delays the strategy, while too
-            // little would run it for results that are already gone.
-            const removed = Math.max(0, sizeBefore - estimateTokens(conversationMessages))
-            shortfall = Math.max(0, shortfall - 3 * removed)
-          }
+          if (rewrite) shortfall = shortfallWithoutResults(shortfall, rewrite)
           if (journal && rewrite && hasContextRewrite(rewrite)) {
             this.recordContextRewrite(journal, journalScope, 'compress-tool-results', rewrite)
           }

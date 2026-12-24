@@ -18,6 +18,7 @@ import type {
   TokenUsage,
   ToolCallRecord,
 } from '../types.js'
+import { tokenEstimateShortfall } from '../utils/tokens.js'
 import type { RunEvent } from './events.js'
 import type { JournalRecorder } from './journal.js'
 
@@ -59,8 +60,6 @@ interface TaskDraft {
   /** Call in the last folded response that the output limit may have cut off. */
   cutOffCallId: string | undefined
   lastRequest: InFlightTaskCheckpoint['lastRequest']
-  /** A context strategy rewrote the conversation in a way the fold does not replay. */
-  rewritten: boolean
 }
 
 /**
@@ -139,7 +138,7 @@ export function foldJournalTail(
       return discard(`event ${event.seq} does not extend the journal append-only`)
     }
     previousSeq = event.seq
-    if (!isFoldable(event) && event.type !== 'context/replace') continue
+    if (!isFoldable(event)) continue
     if (event.taskId === undefined || event.agentName === undefined) continue
     // An unknown task is a task this snapshot is not resuming — another
     // worker, a delegated child, or an attempt that never checkpointed.
@@ -147,10 +146,6 @@ export function foldJournalTail(
     if (draft === undefined) continue
     // Already folded into this entry when it was written.
     if (event.seq <= draft.watermark) continue
-    if (event.type === 'context/replace') {
-      draft.rewritten = true
-      continue
-    }
     const failure = applyEvent(draft, event)
     if (failure !== undefined) return discard(failure)
     draft.lastSeq = event.seq
@@ -220,7 +215,6 @@ function toDraft(state: InFlightTaskCheckpoint, watermarkSeq: number): TaskDraft
     pendingToolResultText: state.pendingToolResultText,
     cutOffCallId: undefined,
     lastRequest: state.lastRequest,
-    rewritten: false,
   }
 }
 
@@ -257,6 +251,16 @@ function requestsToolCall(message: LLMMessage | undefined, toolCallId: string): 
     && message.content.some((block) => block.type === 'tool_use' && block.id === toolCallId)
 }
 
+/** How far the token estimate fell short of a request over the start of `draft`. */
+function shortfallOf(
+  draft: TaskDraft,
+  request: NonNullable<InFlightTaskCheckpoint['lastRequest']>,
+): number {
+  return tokenEstimateShortfall(
+    draft.conversation.slice(0, request.messageCount), request.inputTokens,
+  )
+}
+
 function appendMessage(draft: TaskDraft, message: LLMMessage, seq: number): void {
   draft.conversation.push(message)
   draft.lineage.push(message.content.map(() => [seq]))
@@ -270,18 +274,17 @@ function applyEvent(draft: TaskDraft, event: RunEvent): string | undefined {
   }
   switch (event.type) {
     case 'assistant/message': {
-      // Its request carried the conversation folded so far, unless a rewrite came
-      // first. Then the older count still fits: the fold only appends to what it
-      // was taken of.
-      if (
-        draft.lastRequest !== undefined
-        && !draft.rewritten
-        && event.usage !== undefined
-        && event.usage.input_tokens > 0
-      ) {
-        draft.lastRequest = {
+      if (draft.lastRequest !== undefined && event.usage !== undefined) {
+        const reported = {
           inputTokens: event.usage.input_tokens,
           messageCount: draft.conversation.length,
+        }
+        // A context strategy may have shortened the conversation for this request,
+        // which the fold does not replay and the journal does not always show.
+        // Its count is then too low for these messages, so keep the older one,
+        // which still fits: the fold only appends to what it was taken of.
+        if (shortfallOf(draft, reported) > shortfallOf(draft, draft.lastRequest)) {
+          draft.lastRequest = reported
         }
       }
       appendMessage(draft, event.message, event.seq)

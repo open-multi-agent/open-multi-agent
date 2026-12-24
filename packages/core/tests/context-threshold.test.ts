@@ -25,6 +25,7 @@ import type {
   LLMChatOptions,
   LLMMessage,
   LLMResponse,
+  ToolResultContent,
 } from '../src/types.js'
 
 const SENTENCE = '今天天气很好适合出门散步看书喝茶'
@@ -91,19 +92,22 @@ class MeteredProvider implements LLMAdapter {
 }
 
 /** A `lookup` tool that returns the next of `outputs` on each call. */
-function lookupTool(outputs: readonly string[]) {
+function lookupTool(outputs: ReadonlyArray<string | ToolResultContent>) {
   let calls = 0
   return defineTool({
     name: 'lookup',
     description: 'Look something up.',
     inputSchema: z.object({ q: z.string() }),
-    execute: async () => ({ data: outputs[Math.min(calls++, outputs.length - 1)]! }),
+    execute: async () => {
+      const output = outputs[Math.min(calls++, outputs.length - 1)]!
+      return typeof output === 'string' ? { data: output } : { data: 'media', modelOutput: output }
+    },
   })
 }
 
 function runnerWith(
   adapter: LLMAdapter,
-  outputs: readonly string[],
+  outputs: ReadonlyArray<string | ToolResultContent>,
   options: Partial<RunnerOptions>,
 ): AgentRunner {
   const registry = new ToolRegistry()
@@ -247,13 +251,28 @@ describe('token thresholds with compressToolResults', () => {
 
     const [, second, third] = provider.requests
     expect(holds(third!, '[Tool output compressed')).toBe(true)
-    const uncompressed = [...second!.messages, ...third!.messages.slice(second!.messages.length)]
-    const removed = estimateTokens(uncompressed) - estimateTokens(third!.messages)
-    // The estimate lost a quarter token per character. The other three quarters go too.
-    expect(sizes[2]).toBe(second!.tokens + estimateTokens(third!.messages)
-      - estimateTokens(second!.messages) - 3 * removed)
+    // 400 characters: the estimate dropped by a quarter of that, the count by the rest.
+    expect(sizes[2]).toBe(reportedPlusChange(second!, third!) - 300)
     expect(sizes[2]).toBeGreaterThan(estimateTokens(third!.messages) + 1_500)
     expect(sizes[2]).toBeLessThanOrEqual(third!.tokens)
+  })
+
+  it('goes back to the estimate when a compressed result held media', async () => {
+    const sizes: number[] = []
+    const images: ToolResultContent = Array.from({ length: 10 }, (_, i) => ({
+      type: 'image',
+      source: { type: 'url', media_type: 'image/png', url: `https://example.com/${i}.png` },
+    }))
+    // An image costs far more tokens than its URL has characters.
+    const provider = new MeteredProvider(calls(3), (tokens, index) => tokens + (index === 1 ? 15_000 : 0))
+    await runnerWith(provider, [images, 'ok'], {
+      compressToolResults: { minChars: 100 },
+      contextStrategy: recordSizes(sizes),
+    }).run([user('go')])
+
+    expect(holds(provider.requests[1]!, 'example.com')).toBe(true)
+    expect(holds(provider.requests[2]!, 'example.com')).toBe(false)
+    expect(sizes[2]).toBe(estimateTokens(provider.requests[2]!.messages))
   })
 
   it('does not run for a large result that is already compressed', async () => {
@@ -452,28 +471,32 @@ describe('token thresholds after a restore', () => {
   })
 
   describe('extended from the run journal', () => {
+    const call = (id: string) => ({ type: 'tool_use' as const, id, name: 'lookup', input: {} })
+    // Saved after the first turn. Its result is new since the last request.
     const state: InFlightTaskCheckpoint = {
       taskId: 'task-1',
       assignee: 'worker',
       phase: 'awaiting_model',
-      conversationMessages: [user('go')],
+      conversationMessages: [
+        user('go'),
+        { role: 'assistant', content: [call('call-1')] },
+        { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'call-1', content: chinese(1_000) }] },
+      ],
       messages: [],
       tokenUsage: { input_tokens: 90, output_tokens: 1 },
       toolCalls: [],
       turns: 1,
       lastRequest: { inputTokens: 90, messageCount: 1 },
     }
-    const call = { type: 'tool_use' as const, id: 'call-1', name: 'lookup', input: {} }
-    /** A model turn the checkpoint missed, up to its tool call. */
-    const turn = (inputTokens: number, rewrittenFirst = false): RunEvent[] => [
-      ...(rewrittenFirst ? [{ type: 'context/replace', strategy: 'compact', replacements: [] }] : []),
+    /** The model turn the checkpoint missed, up to its tool call. */
+    const missedTurn = (inputTokens: number): RunEvent[] => [
       {
         type: 'assistant/message',
         origin: 'response',
-        message: { role: 'assistant', content: [call] },
+        message: { role: 'assistant', content: [call('call-2')] },
         usage: { input_tokens: inputTokens, output_tokens: 1 },
       },
-      { type: 'tool/call', call },
+      { type: 'tool/call', call: call('call-2') },
     ].map((event, index) => ({
       seq: 5 + index,
       timestampUnixMs: 0,
@@ -485,21 +508,21 @@ describe('token thresholds after a restore', () => {
     }) as unknown as RunEvent)
 
     it.each([
-      ['takes the size reported for a turn the checkpoint missed', turn(700), 700],
-      ['keeps the older size when that turn reported none', turn(0), 90],
-      ['keeps the older size when history was rewritten first, which the fold does not replay',
-        turn(700, true), 90],
-    ])('%s', (_name, events, inputTokens) => {
-      const fold = foldJournalTail([state], events, 4)
+      ['takes the size reported for a turn the checkpoint missed', 1_100, { inputTokens: 1_100, messageCount: 3 }],
+      ['keeps the older size when that turn reported none', 0, { inputTokens: 90, messageCount: 1 }],
+      ['keeps the older size when a strategy had shortened that request, which the fold does not replay',
+        120, { inputTokens: 90, messageCount: 1 }],
+    ])('%s', (_name, inputTokens, lastRequest) => {
+      const fold = foldJournalTail([state], missedTurn(inputTokens), 4)
 
       expect(fold.discardReason).toBeUndefined()
-      expect(fold.tasks[0]!.conversationMessages).toHaveLength(2)
-      expect(fold.tasks[0]!.lastRequest).toEqual({ inputTokens, messageCount: 1 })
+      expect(fold.tasks[0]!.conversationMessages).toHaveLength(4)
+      expect(fold.tasks[0]!.lastRequest).toEqual(lastRequest)
     })
 
     it('adds no size to a checkpoint that did not keep one', () => {
       const { lastRequest: _lastRequest, ...untracked } = state
-      expect(foldJournalTail([untracked], turn(700), 4).tasks[0]).not.toHaveProperty('lastRequest')
+      expect(foldJournalTail([untracked], missedTurn(1_100), 4).tasks[0]).not.toHaveProperty('lastRequest')
     })
   })
 })
