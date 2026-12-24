@@ -829,6 +829,9 @@ export async function executeQueue(
     requestStop('Skipped: run aborted.')
   }
 
+  // Called on every pass of the loop, so it may request a stop only once. Each
+  // request wakes the loop, and a loop that is always awake never yields to the
+  // timers and I/O its in-flight tasks are waiting for.
   const requestTerminalGateStop = (): boolean => {
     const dispatchGate = evaluateDispatchGate(ctx, inFlight.size)
     if (dispatchGate === 'abort') {
@@ -845,7 +848,9 @@ export async function executeQueue(
       return true
     }
     if (dispatchGate === 'budget') {
-      requestStop(ctx.budgetExceededReason ?? 'Skipped: token budget exceeded.')
+      if (!stopDispatch) {
+        requestStop(ctx.budgetExceededReason ?? 'Skipped: token budget exceeded.')
+      }
       return true
     }
     return false
@@ -941,7 +946,8 @@ export async function executeQueue(
           dispatchErrors.length = 0
         }
 
-        if (ctx.outcomeStatus?.code === 'suspended') requestSuspend()
+        // Not requestSuspend(): that would wake the loop again on every pass.
+        if (ctx.outcomeStatus?.code === 'suspended') suspendDispatch = true
 
         // A durable suspension drains work that was already admitted but
         // preserves every not-yet-started task for restore.
