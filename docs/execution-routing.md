@@ -187,7 +187,7 @@ directly.
 `DeterministicRouter` wraps the single `isSimpleGoal()` heuristic; OMA does not maintain a second competing heuristic.
 
 - An empty roster cannot select the Single path; otherwise the goal heuristic decides.
-- English sequence, coordination, parallelism, and multi-deliverable signals remain supported.
+- English sequence, coordination, parallelism, and multi-deliverable signals are supported. Two explicit commands such as `Read orders.csv, then write revenue.md` route to Team even without `first`. A conditional such as `If the check fails, then write a warning` does not trigger this rule.
 - Chinese sequence markers (`先…然后`, `第一步/第二步`), circled steps, action enumerations, semicolon-separated clauses, and connected action verbs are recognized.
 - Japanese (`まず…次に`, `第一に…第二に`, `ステップ1/手順1`) and Korean (`먼저…그다음`, `첫째…둘째`, `1단계/2단계`) sequence markers are recognized, and dense `、` enumeration counts for kana- and Hangul-initial lists as well as Han. Each marker pair must appear, so a lone marker does not force Team.
 - Length uses a cheap script-aware information estimate. CJK characters — Han, Japanese kana, and Korean Hangul — count as 2.25 units; ordinary Latin word runs approximate token density; long unbroken runs keep their raw length.

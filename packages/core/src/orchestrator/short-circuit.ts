@@ -17,6 +17,11 @@ import { AgentSelector } from './agent-selector.js'
  */
 const CJK_RANGES = '\\u3400-\\u4dbf\\u4e00-\\u9fff\\uf900-\\ufaff\\u3040-\\u30ff\\uac00-\\ud7af'
 
+const SEQUENTIAL_ACTION = String.raw`(?:work\s+out|read|analy[sz]e|calculate|summari[sz]e|build|create|implement|design|write|develop|test|review|deploy)`
+// Keep dots in filenames and consume quoted text as a unit so a comma inside
+// a quoted string cannot introduce the next command.
+const ACTION_ARGUMENT = String.raw`(?:[^.!?\n"“]|\.(?=\S)|"[^"\n]{0,80}"|“[^”\n]{0,80}”){1,80}`
+
 /**
  * Regex patterns that indicate a goal requires multi-agent coordination.
  *
@@ -39,6 +44,8 @@ const CJK_RANGES = '\\u3400-\\u4dbf\\u4e00-\\u9fff\\uf900-\\ufaff\\u3040-\\u30ff
 export const COMPLEXITY_PATTERNS: RegExp[] = [
   // Explicit sequencing
   /\bfirst\b.{3,60}\bthen\b/i,
+  // "Read orders.csv, then write revenue.md" has two commands even without "first".
+  new RegExp(String.raw`^\s*(?:please\s+)?${SEQUENTIAL_ACTION}\b${ACTION_ARGUMENT},\s*then\s+${SEQUENTIAL_ACTION}\b`, 'i'),
   /\bstep\s*\d/i,
   /\bphase\s*\d/i,
   /\bstage\s*\d/i,
