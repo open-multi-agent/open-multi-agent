@@ -34,7 +34,7 @@ import type {
   ContentBlock as BedrockContentBlock,
   ConversationRole,
   Message as BedrockMessage,
-  TokenUsage,
+  TokenUsage as BedrockTokenUsage,
   ToolResultContentBlock as BedrockToolResultContentBlock,
   ToolConfiguration,
   InferenceConfiguration,
@@ -52,6 +52,7 @@ import type {
   ReasoningBlock,
   StreamEvent,
   TextBlock,
+  TokenUsage,
   ToolResultBlock,
   ToolUseBlock,
   VideoBlock,
@@ -65,6 +66,7 @@ import { acceptsSamplingParams, claudeIdFromBedrock } from './anthropic-models.j
 import { assertValidMessages } from './validate.js'
 import { incompleteStreamError, UnsupportedContentBlockError, UnsupportedToolResultContentError } from '../errors.js'
 import { toolResultContentParts } from '../tool/result.js'
+import { callUsage } from '../utils/usage.js'
 
 // ---------------------------------------------------------------------------
 // Internal helpers
@@ -373,10 +375,11 @@ const BEDROCK_CONTENT_FILTER_REASONS = new Set([
  * Bedrock Converse reports cached prompt tokens separately from `inputTokens`.
  * Add them back so `input_tokens` stays the total prompt size, matching AnthropicAdapter.
  */
-function totalBedrockInputTokens(usage: TokenUsage | undefined): number {
-  return (usage?.inputTokens ?? 0)
+function fromBedrockUsage(usage: BedrockTokenUsage | undefined): TokenUsage {
+  const inputTokens = (usage?.inputTokens ?? 0)
     + (usage?.cacheReadInputTokens ?? 0)
     + (usage?.cacheWriteInputTokens ?? 0)
+  return callUsage(inputTokens, usage?.outputTokens ?? 0, usage?.cacheReadInputTokens)
 }
 
 function mapBedrockStopReason(reason: string | undefined): string {
@@ -448,10 +451,7 @@ export class BedrockAdapter implements LLMAdapter {
       content,
       model: options.model,
       stop_reason: mapBedrockStopReason(response.stopReason),
-      usage: {
-        input_tokens: totalBedrockInputTokens(response.usage),
-        output_tokens: response.usage?.outputTokens ?? 0,
-      },
+      usage: fromBedrockUsage(response.usage),
     }
   }
 
@@ -495,8 +495,7 @@ export class BedrockAdapter implements LLMAdapter {
     const accumulatedContent: ContentBlock[] = []
     let stopReason = 'end_turn'
     let sawMessageStop = false
-    let inputTokens = 0
-    let outputTokens = 0
+    let usage: TokenUsage = { input_tokens: 0, output_tokens: 0 }
     const requestId = ''
 
     try {
@@ -593,8 +592,7 @@ export class BedrockAdapter implements LLMAdapter {
         }
 
         if (event.metadata?.usage) {
-          inputTokens = totalBedrockInputTokens(event.metadata.usage)
-          outputTokens = event.metadata.usage.outputTokens ?? 0
+          usage = fromBedrockUsage(event.metadata.usage)
         }
       }
 
@@ -630,7 +628,7 @@ export class BedrockAdapter implements LLMAdapter {
         content: accumulatedContent,
         model: options.model,
         stop_reason: stopReason,
-        usage: { input_tokens: inputTokens, output_tokens: outputTokens },
+        usage,
       }
       const doneEvent: StreamEvent = { type: 'done', data: finalResponse }
       yield doneEvent

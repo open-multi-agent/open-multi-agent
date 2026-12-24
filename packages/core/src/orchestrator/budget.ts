@@ -17,15 +17,15 @@ import type {
 } from '../types.js'
 import { CostBudgetExceededError, TokenBudgetExceededError } from '../errors.js'
 import { classifyRunFailure } from '../observability/status.js'
-import { addUsage, totalTokens, type RunContext } from './run-context.js'
+import { addUsage } from '../utils/usage.js'
+import { totalTokens, ZERO_USAGE, type RunContext } from './run-context.js'
 
 export function computeRunMetrics(
   tasks?: readonly TaskExecutionRecord[],
 ): RunMetrics | undefined {
   if (!tasks || tasks.length === 0) return undefined
 
-  let inputTokens = 0
-  let outputTokens = 0
+  let tokens: TokenUsage = ZERO_USAGE
   let totalRetries = 0
   let errorCount = 0
   let failureCount = 0
@@ -47,8 +47,7 @@ export function computeRunMetrics(
 
     const metrics = task.metrics
     if (metrics) {
-      inputTokens += metrics.tokenUsage.input_tokens
-      outputTokens += metrics.tokenUsage.output_tokens
+      tokens = addUsage(tokens, metrics.tokenUsage)
       totalRetries += metrics.retries
     }
 
@@ -64,7 +63,7 @@ export function computeRunMetrics(
   }
 
   return {
-    totalTokens: { input_tokens: inputTokens, output_tokens: outputTokens },
+    totalTokens: tokens,
     totalRetries,
     errorCount,
     failureCount,

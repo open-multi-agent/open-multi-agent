@@ -290,15 +290,22 @@ none. You supply the pricing.
 ```typescript
 import { OpenMultiAgent, type CostEstimateContext, type TokenUsage } from '@open-multi-agent/core'
 
-const priceTable: Record<string, { input: number; output: number }> = {
-  'claude-sonnet-4-6': { input: 3 / 1_000_000, output: 15 / 1_000_000 },
+const priceTable: Record<string, { input: number; cachedInput: number; output: number }> = {
+  'claude-sonnet-4-6': {
+    input: 3 / 1_000_000,
+    cachedInput: 0.3 / 1_000_000,
+    output: 15 / 1_000_000,
+  },
 }
 
 const orchestrator = new OpenMultiAgent({
   maxCostBudget: 1,
   estimateCost: (usage: TokenUsage, context: CostEstimateContext): number => {
-    const price = priceTable[context.model] ?? { input: 0, output: 0 }
-    return usage.input_tokens * price.input + usage.output_tokens * price.output
+    const price = priceTable[context.model] ?? { input: 0, cachedInput: 0, output: 0 }
+    const cached = usage.cache_read_input_tokens ?? 0
+    return (usage.input_tokens - cached) * price.input
+      + cached * price.cachedInput
+      + usage.output_tokens * price.output
   },
 })
 ```
@@ -316,6 +323,30 @@ and returns the amount to add to the run's estimate. Its `context` carries:
 
 `phase` and `provider` are what make a per-provider or per-stage price table
 possible without threading your own state through the run.
+
+### Prompt-cache hits
+
+`TokenUsage.cache_read_input_tokens` is the part of `input_tokens` that the
+provider read from its prompt cache. Agent and team results, stored run
+summaries, and the `usage` given to `estimateCost` all have it, and each
+model-call span carries it as `oma.usage.cache_read_input_tokens`.
+
+- **It is absent when the provider did not report it.** `0` means the provider
+  reported no hit. A total has the field when at least one of its calls did.
+- **It is never more than `input_tokens`.** A larger count is dropped, because it
+  cannot be part of the input and would make the cost above negative.
+- **`input_tokens` is still the full count**, so token budgets do not change.
+- **Sources:** Anthropic, Bedrock, Gemini, OpenAI, Azure OpenAI, Copilot, and
+  OpenAI-compatible servers that send `prompt_tokens_details.cached_tokens`,
+  `prompt_cache_hit_tokens`, or `cached_tokens`. External agents do not report
+  it.
+- **The AI SDK bridge reports hits only**, and only from providers built for AI
+  SDK 6 or later. Those providers also return 0 when their API reported nothing,
+  so a 0 is left out. Providers built for AI SDK 5 may count cached tokens
+  outside the input, so their count is not used.
+- **Cache writes are not reported separately.** They are part of `input_tokens`.
+  Anthropic charges more for them than for other input, so the estimate above is
+  slightly low for a request that writes to the cache.
 
 ## Concurrency ceiling: `maxConcurrency`
 

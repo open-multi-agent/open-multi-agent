@@ -59,6 +59,7 @@ import {
 import { incompleteStreamError, UnsupportedContentBlockError } from '../errors.js'
 import { assertValidMessages } from './validate.js'
 import { toolResultContentParts, toolResultText } from '../tool/result.js'
+import { callUsage } from '../utils/usage.js'
 
 // ---------------------------------------------------------------------------
 // Internal helpers
@@ -461,11 +462,12 @@ function fromGeminiResponse(
     content,
     model,
     stop_reason,
-    usage: {
-      input_tokens: usage?.promptTokenCount ?? 0,
+    usage: callUsage(
+      usage?.promptTokenCount ?? 0,
       // Thinking tokens are billed as output but reported apart from candidates.
-      output_tokens: (usage?.candidatesTokenCount ?? 0) + (usage?.thoughtsTokenCount ?? 0),
-    },
+      (usage?.candidatesTokenCount ?? 0) + (usage?.thoughtsTokenCount ?? 0),
+      usage?.cachedContentTokenCount,
+    ),
   }
 }
 
@@ -561,6 +563,7 @@ export class GeminiAdapter implements LLMAdapter {
       let inputTokens = 0
       let outputTokens = 0
       let thoughtsTokens = 0
+      let cachedTokens: number | undefined
       let lastFinishReason: string | undefined
       let promptBlocked = false
 
@@ -572,6 +575,7 @@ export class GeminiAdapter implements LLMAdapter {
           inputTokens = chunk.usageMetadata.promptTokenCount ?? inputTokens
           outputTokens = chunk.usageMetadata.candidatesTokenCount ?? outputTokens
           thoughtsTokens = chunk.usageMetadata.thoughtsTokenCount ?? thoughtsTokens
+          cachedTokens = chunk.usageMetadata.cachedContentTokenCount ?? cachedTokens
         }
         if (isPromptBlocked(chunk)) promptBlocked = true
         if (candidate?.finishReason) {
@@ -648,7 +652,7 @@ export class GeminiAdapter implements LLMAdapter {
         content: accumulatedContent,
         model: options.model,
         stop_reason,
-        usage: { input_tokens: inputTokens, output_tokens: outputTokens + thoughtsTokens },
+        usage: callUsage(inputTokens, outputTokens + thoughtsTokens, cachedTokens),
       }
 
       yield { type: 'done', data: finalResponse } satisfies StreamEvent

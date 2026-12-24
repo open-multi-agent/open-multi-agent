@@ -234,7 +234,7 @@ describe('BedrockAdapter', () => {
       }))
 
       const result = await adapter.chat([textMsg('user', 'Hi')], chatOpts())
-      expect(result.usage).toEqual({ input_tokens: 167, output_tokens: 17 })
+      expect(result.usage).toEqual({ input_tokens: 167, output_tokens: 17, cache_read_input_tokens: 100 })
     })
 
     it('forwards abortSignal to client.send', async () => {
@@ -613,7 +613,7 @@ describe('BedrockAdapter', () => {
 
       const events = await collectEvents(adapter.stream([textMsg('user', 'Hi')], chatOpts()))
       const response = events.find(e => e.type === 'done')?.data as LLMResponse
-      expect(response.usage).toEqual({ input_tokens: 260, output_tokens: 5 })
+      expect(response.usage).toEqual({ input_tokens: 260, output_tokens: 5, cache_read_input_tokens: 200 })
     })
 
     it('maps model_context_window_exceeded messageStop to max_tokens on done', async () => {

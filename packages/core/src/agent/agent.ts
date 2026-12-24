@@ -60,6 +60,7 @@ import type {
 } from '../types.js'
 import { emitTrace, generateSpanId } from '../utils/trace.js'
 import { mergeAbortSignals, type MergedAbortSignal } from '../utils/abort.js'
+import { addUsage, cacheReadAttribute } from '../utils/usage.js'
 import { createRunIdentity } from '../observability/identity.js'
 import { classifyRunFailure, statusOnly } from '../observability/status.js'
 import { DurableApprovalError } from '../approval/durable.js'
@@ -97,13 +98,6 @@ import {
 // ---------------------------------------------------------------------------
 
 const ZERO_USAGE: TokenUsage = { input_tokens: 0, output_tokens: 0 }
-
-function addUsage(a: TokenUsage, b: TokenUsage): TokenUsage {
-  return {
-    input_tokens: a.input_tokens + b.input_tokens,
-    output_tokens: a.output_tokens + b.output_tokens,
-  }
-}
 
 // ---------------------------------------------------------------------------
 // Agent
@@ -733,6 +727,7 @@ export class Agent {
           'oma.agent.tool_calls': result.toolCalls.length,
           'oma.usage.input_tokens': result.tokenUsage.input_tokens,
           'oma.usage.output_tokens': result.tokenUsage.output_tokens,
+          ...cacheReadAttribute(result.tokenUsage),
         },
         ...(legacyEvent ? { legacyEvent } : {}),
       })

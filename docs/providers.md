@@ -229,14 +229,16 @@ Anthropic requests for `claude-` models turn on automatic prompt caching
 (`cache_control: { type: 'ephemeral' }`), so each turn of an agent loop reads
 the tools, system prompt, and earlier history from cache. Reported
 `input_tokens` still counts cache reads and writes, so token budgets are
-unchanged. Caching stays off by default where a cache write would not be read
-back: model ids that do not start with `claude-` (a non-Claude model behind an
-Anthropic-compatible `baseURL`), agents that set `compressToolResults` or a
-`sliding-window` context strategy (both rewrite earlier history before every
-call), and the one-off summary request of the `summarize` strategy. An explicit
-`extraBody.cache_control` always wins: set it to turn caching on in those
-cases, or to `null` to turn it off, which also works in the JSON configs the
-`oma` CLI reads.
+unchanged, and
+[`cache_read_input_tokens`](budgets-and-limits.md#prompt-cache-hits) says how
+many of them were reads. Caching stays off by default where a cache write would
+not be read back: model ids that do not start with `claude-` (a non-Claude model
+behind an Anthropic-compatible `baseURL`), agents that set `compressToolResults`
+or a `sliding-window` context strategy (both rewrite earlier history before
+every call), and the one-off summary request of the `summarize` strategy. An
+explicit `extraBody.cache_control` always wins: set it to turn caching on in
+those cases, or to `null` to turn it off, which also works in the JSON configs
+the `oma` CLI reads.
 
 Gemini forwards `topK` on `GenerateContentConfig`. Gemini 3.6 and later
 ignore a custom value; earlier models accept it. The adapter does not send

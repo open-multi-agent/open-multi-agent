@@ -7,6 +7,7 @@
 import type { AgentRunResult, Task, TokenUsage } from '../types.js'
 import { isRetryableError } from '../errors.js'
 import { abortableDelay } from '../utils/abort.js'
+import { addUsage } from '../utils/usage.js'
 import { DurableApprovalError } from '../approval/durable.js'
 
 /** Maximum delay cap to prevent runaway exponential backoff (30 seconds). */
@@ -90,10 +91,7 @@ export async function executeWithRetry(
 
     try {
       const result = await run(attempt)
-      totalUsage = {
-        input_tokens: totalUsage.input_tokens + result.tokenUsage.input_tokens,
-        output_tokens: totalUsage.output_tokens + result.tokenUsage.output_tokens,
-      }
+      totalUsage = addUsage(totalUsage, result.tokenUsage)
 
       if (result.success) {
         return { ...result, tokenUsage: totalUsage }

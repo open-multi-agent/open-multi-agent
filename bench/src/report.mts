@@ -702,8 +702,8 @@ function main(): void {
     '### Measurement',
     '',
     'Token counts are read off each provider response by a loopback recording proxy, not taken from the '
-    + 'framework. OMA\'s `TokenUsage` is `{ input_tokens, output_tokens }` with no cache field and no per-model '
-    + 'split, so it cannot price a group-A run that deliberately mixes two tiers. The framework\'s own counts are '
+    + 'framework. OMA\'s `TokenUsage` has no per-model split, '
+    + 'so it cannot price a group-A run that deliberately mixes two tiers. The framework\'s own counts are '
     + 'recorded alongside in `framework_*_tokens`; any disagreement is written into the row\'s `notes` rather than '
     + `reconciled silently. \`bench/runs/${stamp}/calls.json\` holds every individual call, so cost stays recomputable `
     + 'if a rate is later corrected.',
