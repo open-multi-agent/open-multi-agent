@@ -35,6 +35,7 @@ import type {
   ContextStrategy,
   ThinkingConfig,
   RunIdentity,
+  ToolCallContext,
   ToolCallGate,
   InFlightTaskCheckpoint,
   PendingToolCallCheckpoint,
@@ -259,6 +260,12 @@ export interface RunOptions {
   readonly runId?: string
   /** Task ID for trace correlation. */
   readonly taskId?: string
+  /**
+   * Work this run belongs to, passed on as {@link ToolCallContext.executionId}.
+   * The orchestrator shares one across a task's retries and the agents it
+   * delegates to. Agent supplies one per run when absent.
+   */
+  readonly executionId?: string
   /** Agent name for trace correlation (overrides RunnerOptions.agentName). */
   readonly traceAgent?: string
   /** Span ID for the current agent run; child LLM/tool spans point at it. */
@@ -627,6 +634,9 @@ interface ToolExecution {
   /** Filled after the pending runner state and primary record are durable. */
   readonly approvalRequest?: ApprovalRequest
 }
+
+/** What a per-call gate learns about the run around the call. */
+type GateContext = Pick<ToolCallContext, 'executionId' | 'canSuspend'>
 
 // ---------------------------------------------------------------------------
 // AgentRunner
@@ -1287,6 +1297,16 @@ export class AgentRunner implements AgentBackend {
     // still emit a tool_use for an ungranted name; gate execution on this set
     // so a registered-but-ungranted tool can never run silently.
     const grantedToolNames = new Set(toolDefs.map((t) => t.name))
+    const gateContext: GateContext = {
+      ...(options.executionId !== undefined ? { executionId: options.executionId } : {}),
+      ...(options.onCheckpoint !== undefined
+        && options.onApprovalPrepare !== undefined
+        && options.onApprovalRequest !== undefined
+        && options.taskId !== undefined
+        && options.runId !== undefined
+        ? { canSuspend: true }
+        : {}),
+    }
 
     // Per-call abortSignal takes precedence over the static one.
     const effectiveAbortSignal = options.abortSignal ?? this.options.abortSignal
@@ -1454,6 +1474,7 @@ export class AgentRunner implements AgentBackend {
               pending.call,
               grantedToolNames,
               toolContext,
+              gateContext,
               options,
               pending.approvalRequest && pending.approvalDecision
                 ? {
@@ -2023,6 +2044,7 @@ export class AgentRunner implements AgentBackend {
     block: ToolUseBlock,
     grantedToolNames: ReadonlySet<string>,
     toolContext: ToolUseContext,
+    gateContext: GateContext,
     options: RunOptions,
     durableApproval?: {
       readonly request: ApprovalRequest
@@ -2084,6 +2106,7 @@ export class AgentRunner implements AgentBackend {
           executionContext,
           {
             onToolCall: this.options.onToolCall,
+            ...gateContext,
             ...(durableApproval ? { durableApproval } : {}),
           },
         )
@@ -2095,12 +2118,7 @@ export class AgentRunner implements AgentBackend {
     }
 
     const approvalContent = result.metadata?.approvalRequestContent
-    const canSuspend = approvalContent !== undefined
-      && options.onCheckpoint !== undefined
-      && options.onApprovalPrepare !== undefined
-      && options.onApprovalRequest !== undefined
-      && options.taskId !== undefined
-      && options.runId !== undefined
+    const canSuspend = approvalContent !== undefined && gateContext.canSuspend === true
     if (approvalContent !== undefined && !canSuspend) {
       const { approvalRequestContent: _approvalRequestContent, ...metadata } = result.metadata ?? {}
       result = {

@@ -36,6 +36,7 @@
  * ```
  */
 
+import { randomUUID } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 
 import type {
@@ -547,6 +548,7 @@ export class Agent {
       const runOptions: RunOptions = {
         ...callerOptions,
         identity,
+        executionId: callerOptions?.executionId ?? randomUUID(),
         ...(traceRuntime ? { traceRuntime } : {}),
         ...(traceSpan ? { traceSpan } : {}),
         ...(traceRuntimeOwner ? { traceRuntimeOwner: true } : {}),
@@ -925,6 +927,7 @@ export class Agent {
       const runOptions: RunOptions = {
         ...callerOptions,
         identity,
+        executionId: callerOptions?.executionId ?? randomUUID(),
         ...(traceRuntime ? { traceRuntime } : {}),
         ...(traceSpan ? { traceSpan } : {}),
         ...(traceRuntimeOwner ? { traceRuntimeOwner: true } : {}),

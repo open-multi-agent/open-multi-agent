@@ -703,6 +703,20 @@ export interface ToolCallContext {
   readonly taskId?: string
   /** Stable model-issued ID for this tool call, when available. */
   readonly toolCallId?: string
+  /**
+   * Identifies the work this call belongs to: one task, including its retries
+   * and the agents it delegates to, or one agent run outside a task.
+   * `restore()` continues a task under a new ID.
+   */
+  readonly executionId?: string
+  /**
+   * True when `suspend` can pause the run at this call. Otherwise `suspend`
+   * fails the call: in a task without a checkpoint, in an agent reached through
+   * `delegate_to_agent`, and outside a task. Two conditions are only checked
+   * when the call suspends, and end the run with an error when they do not hold:
+   * the store supports `compareAndSet`, and `input` is plain JSON.
+   */
+  readonly canSuspend?: boolean
 }
 
 /** Decision returned by the optional per-call tool gate. */

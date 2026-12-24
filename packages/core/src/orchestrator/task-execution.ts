@@ -8,6 +8,7 @@
  * per-task prompt construction ({@link buildTaskPrompt}).
  */
 
+import { randomUUID } from 'node:crypto'
 import type { RunOptions } from '../agent/runner.js'
 import type {
   AgentConfig,
@@ -1369,6 +1370,8 @@ export async function executeQueue(
           identity: ctx.identity,
           runId: ctx.runId,
           taskId: task.id,
+          // One per dispatch, so a gate sees a restored task as new work.
+          executionId: randomUUID(),
           traceAgent: assignee,
           ...(ctx.traceRuntime ? {
             traceRuntime: ctx.traceRuntime,
