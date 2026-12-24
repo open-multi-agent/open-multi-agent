@@ -63,6 +63,7 @@ import {
   fromOpenAIUsage,
   normalizeFinishReason,
   buildOpenAIMessageList,
+  openAIAcceptsSamplingParams,
   openAIMaxTokensParam,
   toOpenAISdkReasoningEffort,
   createToolCallSlotResolver,
@@ -158,10 +159,12 @@ export class AzureOpenAIAdapter implements LLMAdapter {
         // `top_k` / `min_p` deliberately omitted — vLLM-only, not accepted
         // by Azure OpenAI's hosted endpoint.
         ...openAIMaxTokensParam(deploymentName, options.maxTokens),
-        temperature: options.temperature,
+        ...(openAIAcceptsSamplingParams(deploymentName) ? {
+          temperature: options.temperature,
+          top_p: options.topP,
+        } : {}),
         frequency_penalty: options.frequencyPenalty,
         presence_penalty: options.presencePenalty,
-        top_p: options.topP,
         parallel_tool_calls: options.parallelToolCalls,
         reasoning_effort: toOpenAISdkReasoningEffort(options.thinking?.effort),
         ...options.extraBody,
@@ -206,10 +209,12 @@ export class AzureOpenAIAdapter implements LLMAdapter {
         // See chat() above for the field-ordering rationale and the
         // `top_k` / `min_p` exclusion.
         ...openAIMaxTokensParam(deploymentName, options.maxTokens),
-        temperature: options.temperature,
+        ...(openAIAcceptsSamplingParams(deploymentName) ? {
+          temperature: options.temperature,
+          top_p: options.topP,
+        } : {}),
         frequency_penalty: options.frequencyPenalty,
         presence_penalty: options.presencePenalty,
-        top_p: options.topP,
         parallel_tool_calls: options.parallelToolCalls,
         reasoning_effort: toOpenAISdkReasoningEffort(options.thinking?.effort),
         ...options.extraBody,

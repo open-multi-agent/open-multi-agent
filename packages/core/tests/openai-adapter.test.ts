@@ -626,6 +626,66 @@ describe('OpenAIAdapter', () => {
   })
 
   // =========================================================================
+  // sampling parameter filtering
+  // =========================================================================
+
+  describe('sampling parameter filtering', () => {
+    it.each([
+      'gpt-5',
+      'gpt-5.4-mini',
+      'gpt-6-astra',
+      'o1',
+      'o3-mini',
+      'o4-mini',
+      'openai/o3-mini',
+      'anthropic/claude-opus-4-7',
+      'anthropic/claude-opus-4.7',
+      'anthropic/claude-sonnet-5',
+    ])(
+      'omits sampling params for %s (chat and stream)',
+      async (model) => {
+        mockCreate.mockResolvedValue(makeCompletion())
+        await adapter.chat(
+          [textMsg('user', 'Hi')],
+          chatOpts({ model, temperature: 0, topP: 0.9, topK: 40, minP: 0.05 }),
+        )
+        const chatArgs = mockCreate.mock.calls[0][0]
+        expect(chatArgs).not.toHaveProperty('temperature')
+        expect(chatArgs).not.toHaveProperty('top_p')
+        expect(chatArgs).not.toHaveProperty('top_k')
+        expect(chatArgs).not.toHaveProperty('min_p')
+
+        mockCreate.mockResolvedValue(makeChunks([
+          textChunk('Hi', 'stop', { prompt_tokens: 5, completion_tokens: 2 }),
+        ]))
+        await collectEvents(adapter.stream(
+          [textMsg('user', 'Hi')],
+          chatOpts({ model, temperature: 0, topP: 0.9, topK: 40, minP: 0.05 }),
+        ))
+        const streamArgs = mockCreate.mock.calls[1][0]
+        expect(streamArgs).not.toHaveProperty('temperature')
+        expect(streamArgs).not.toHaveProperty('top_p')
+        expect(streamArgs).not.toHaveProperty('top_k')
+        expect(streamArgs).not.toHaveProperty('min_p')
+      },
+    )
+
+    it.each(['gpt-4o', 'gpt-4.1', 'anthropic/claude-sonnet-4-6', 'anthropic/claude-sonnet-4.6'])(
+      'keeps sampling params for %s',
+      async (model) => {
+        mockCreate.mockResolvedValue(makeCompletion())
+        await adapter.chat(
+          [textMsg('user', 'Hi')],
+          chatOpts({ model, temperature: 0.3, topP: 0.9 }),
+        )
+        const args = mockCreate.mock.calls[0][0]
+        expect(args.temperature).toBe(0.3)
+        expect(args.top_p).toBe(0.9)
+      },
+    )
+  })
+
+  // =========================================================================
   // reasoning_effort forwarding (RFC #200 follow-up)
   // =========================================================================
 
