@@ -82,14 +82,14 @@ The public reviewer helpers are:
 - `getApprovalRecord(store, requestId)` — read the primary request and any
   decision;
 - `decideApproval(store, input)` — atomically approve or reject an exact
-  `requestHash`;
+  `requestHash`, with an optional [reason for a rejection](#explain-a-rejection);
 - `DurableApprovalLedger` — the lower-level equivalent for applications that
   want a long-lived ledger object.
 
 `decideApproval` records the reviewer's required `id`, optional `displayName`,
-the normalized decision, and the decision-writer's current time. Decisions are
-immutable: the first successful compare-and-set wins; concurrent or repeated
-decisions fail with `APPROVAL_CONFLICT`.
+the normalized decision, any rejection `reason`, and the decision-writer's
+current time. Decisions are immutable: the first successful compare-and-set
+wins; concurrent or repeated decisions fail with `APPROVAL_CONFLICT`.
 
 ## Exact-content binding
 
@@ -143,8 +143,49 @@ boundary. Protect and audit the store accordingly.
 
 `approvalDecisions` on the final result contains decisions consumed by the
 logical run. `buildExecutionReceipt()` copies a bounded approval summary from
-that result. The receipt is derived evidence; the primary row under
-`__oma_approval__/<requestId>` remains authoritative.
+that result, without rejection reasons. The receipt is derived evidence; the
+primary row under `__oma_approval__/<requestId>` remains authoritative.
+
+### Explain a rejection
+
+Pass `reason` with a rejection to say what should change:
+
+```typescript
+await decideApproval(store, {
+  requestId: request.id,
+  requestHash: request.requestHash,
+  decision: 'reject',
+  reason: 'Over the travel limit. Book the 9:40 train instead.',
+  reviewer: { id: currentUser.id },
+})
+```
+
+After a rejected tool call, the model reads the text unchanged in the tool
+result:
+
+```text
+Tool "book_travel" denied by durable approval: Over the travel limit. Book the 9:40 train instead.
+```
+
+If it calls the tool again, the gate decides again. Another suspension creates a
+new request with its own ID and hash, so the earlier decision never covers the
+revised call.
+
+Rejecting a plan, round, or task dispatch ends the run, so no model reads the
+reason. The application reads it from `result.approvalDecisions` and can use it
+in the goal of its next run.
+
+- A reason is plain text of up to `MAX_APPROVAL_REASON_CHARS` (4,000)
+  characters. A longer one fails with `APPROVAL_VALIDATION_ERROR` and leaves the
+  request undecided. Blank text counts as no reason.
+- `approve` refuses a reason. An approval runs exactly the reviewed content, so
+  "yes, but at most 100" would still run the full amount. Reject the call and
+  say what to change.
+- The reason describes the decision, not the reviewed content, so `requestHash`
+  does not include it. It is separate from `request.reason`, the gate's note to
+  the reviewer.
+- It is stored as written in the approval row, the checkpoint, and the run
+  journal when there is one. Do not put secrets in it.
 
 ## Store requirements
 
@@ -200,14 +241,14 @@ An integrator therefore supplies three things:
    See [Store requirements](#store-requirements) for what the bundled stores
    do and do not give you.
 2. **A review surface.** Something that shows the reviewer `request.content`
-   and `request.requestHash`, and collects back a decision plus a reviewer
-   identity. The hash is the part that matters: a reviewer who submits a hash
-   they did not inspect defeats the exact-content binding, and OMA cannot tell
-   the difference. Authentication, authorization, and the audit trail of who
-   was shown what are entirely yours.
+   and `request.requestHash`, and collects back a decision, a reviewer
+   identity, and optionally the reason for a rejection. The hash is the part
+   that matters: a reviewer who submits a hash they did not inspect defeats the
+   exact-content binding, and OMA cannot tell the difference. Authentication,
+   authorization, and the audit trail of who was shown what are entirely yours.
 3. **A resume path.** A process that calls `decideApproval(store, { requestId,
-   requestHash, decision, reviewer })` and then rebuilds the team wiring and
-   calls `restore(team, { checkpoint: { store } })`. The two can be the same
+   requestHash, decision, reason, reviewer })` and then rebuilds the team wiring
+   and calls `restore(team, { checkpoint: { store } })`. The two can be the same
    process or different ones, subject to the store's cross-writer guarantees.
 
 ## Explicit limits

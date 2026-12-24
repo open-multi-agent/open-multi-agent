@@ -15,6 +15,15 @@
   progress notifications. Like
   `connectMCPTools()`, it loads the optional `@modelcontextprotocol/sdk` peer
   lazily. See [docs/mcp.md](docs/mcp.md#serving-agents-and-teams-over-mcp).
+- `decideApproval()` accepts a `reason` with a rejection. After a rejected tool
+  call, the model reads it in the denied tool result and can submit a changed
+  call, which is a new approval request. Rejecting a plan, round, or task
+  dispatch still ends the run, and the reason is on
+  `TeamRunResult.approvalDecisions`. A reason has at most
+  `MAX_APPROVAL_REASON_CHARS` (4,000) characters and is refused with an
+  approval. A rejection without one behaves as before, and approval records
+  from earlier versions still restore. See
+  [docs/durable-approvals.md](docs/durable-approvals.md#explain-a-rejection).
 
 ## 1.28.1 - 2026-12-18
 

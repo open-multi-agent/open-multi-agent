@@ -242,11 +242,12 @@ export class ToolExecutor {
       }
       approvalDecision = restoredApproval.decision
       if (approvalDecision.decision === 'rejected') {
+        const suffix = approvalDecision.reason ? `: ${approvalDecision.reason}` : '.'
         gateMetadata = {
           action: 'deny',
-          reason: `Rejected by durable reviewer "${approvalDecision.reviewer.id}".`,
+          reason: `Rejected by durable reviewer "${approvalDecision.reviewer.id}"${suffix}`,
         }
-        return this.errorResult(`Tool "${tool.name}" denied by durable approval.`, {
+        return this.errorResult(`Tool "${tool.name}" denied by durable approval${suffix}`, {
           toolCallGate: gateMetadata,
           approvalDecision,
         })

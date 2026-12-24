@@ -477,6 +477,12 @@ export interface ApprovalDecisionRecord {
   readonly scope: ApprovalScope
   readonly requestHash: string
   readonly decision: 'approved' | 'rejected'
+  /**
+   * The reviewer's explanation of a rejection, verbatim. For a rejected tool
+   * call the model reads it in the denied tool result. It is not part of the
+   * reviewed content or its hash.
+   */
+  readonly reason?: string
   readonly reviewer: ApprovalReviewer
   readonly decidedAt: string
 }
@@ -494,6 +500,13 @@ export interface ApprovalDecisionInput {
   /** Reviewer-side optimistic binding to the exact request that was inspected. */
   readonly requestHash: string
   readonly decision: 'approve' | 'reject'
+  /**
+   * Plain-text explanation of a rejection, up to `MAX_APPROVAL_REASON_CHARS`
+   * characters. A blank string counts as no reason. It is refused with
+   * `approve`, which runs exactly the reviewed content: a condition written
+   * here would have no effect.
+   */
+  readonly reason?: string
   readonly reviewer: ApprovalReviewer
 }
 
