@@ -111,7 +111,7 @@ See [plan replay](plan-replay.md).
 
 Called after a ready task has an assignee and immediately before it is dispatched. This is the pipeline-mode gate. `deny` stops new dispatches; already-running tasks settle, then every remaining task is marked `skipped` and the run reports `status.code: 'rejected'`. A throwing callback closes the same terminal gate and additionally records the classified callback error on the run outcome. `suspend` persists that one task boundary and drains the run to a `suspended` result.
 
-Mutually exclusive with `onApproval`. A durable decision recorded for this boundary is consumed on restore instead of re-running the gate.
+Mutually exclusive with `onApproval`. A durable decision recorded for this boundary is consumed on restore instead of re-running the gate. The gate does not run again for a restored task that was already running.
 
 ### `onApproval`
 

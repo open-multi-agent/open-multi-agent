@@ -26,6 +26,8 @@ import type {
   LLMMessage,
   LLMResponse,
   MemoryStore,
+  OrchestratorConfig,
+  RunTaskSpec,
   ToolCallContext,
   ToolCallDecision,
   ToolResultBlock,
@@ -103,6 +105,81 @@ async function approve(store: MemoryStore, request: ApprovalRequest, reviewer = 
 function toolResults(messages: readonly LLMMessage[] | undefined): readonly ToolResultBlock[] {
   return (messages ?? []).flatMap((message) => message.content)
     .filter((block): block is ToolResultBlock => block.type === 'tool_result')
+}
+
+const suspend = async () => ({ action: 'suspend' as const })
+
+function describeRequest({ scope, content }: ApprovalRequest): string {
+  return content.kind === 'task_dispatch' ? `dispatch ${content.task.title}` : scope
+}
+
+/**
+ * Run `tasks` and approve every request, with a new process after each one. Then
+ * do the same from what every single store write leaves behind. The task that is
+ * described as "Send the letter" makes one tool call.
+ */
+async function stopAfterEveryWrite(tasks: RunTaskSpec[], config: OrchestratorConfig) {
+  interface Seen { readonly asked: Map<string, string>; readonly done: string[] }
+  const copy = ({ asked, done }: Seen): Seen => ({ asked: new Map(asked), done: [...done] })
+
+  const finish = async (store: MemoryStore, seen: Seen, start: boolean) => {
+    for (let life = 0; life < 20; life++) {
+      const operator = worker('operator', {
+        name: 'conversation',
+        async chat(messages) {
+          const [first] = messages[0]!.content
+          const prompt = first?.type === 'text' ? first.text : ''
+          if (prompt.includes('Send the letter') && toolResults(messages).length === 0) return toolResponse('send', {})
+          return textResponse('done')
+        },
+        async *stream() {},
+      }, {
+        customTools: [defineTool({
+          name: 'send', description: 'Send it.', inputSchema: z.object({}),
+          execute: async () => { seen.done.push('letter sent'); return { data: 'sent' } },
+        })],
+      })
+      const oma = new OpenMultiAgent(config)
+      const team = oma.createTeam('office', { name: 'office', agents: [operator], sharedMemory: false })
+      const options = { checkpoint: { store } }
+      const result = await (start && life === 0 ? oma.runTasks(team, tasks, options) : oma.restore(team, options))
+      if (result.status?.code !== 'suspended') {
+        const completed = (result.tasks ?? []).filter((task) => task.status === 'completed').map((task) => task.title)
+        return {
+          status: result.status?.code,
+          asked: [...seen.asked.values()].sort(),
+          done: [...completed, ...seen.done].sort(),
+        }
+      }
+      for (const request of result.pendingApprovals ?? []) {
+        seen.asked.set(request.id, describeRequest(request))
+        await approve(store, request)
+      }
+    }
+    throw new Error('The run did not end.')
+  }
+
+  const store = new InMemoryStore()
+  const seen: Seen = { asked: new Map(), done: [] }
+  const images: Array<{ readonly store: InMemoryStore; readonly seen: Seen }> = []
+  const keepImage = async () => {
+    const image = new InMemoryStore()
+    for (const entry of await store.list()) await image.set(entry.key, entry.value, entry.metadata)
+    images.push({ store: image, seen: copy(seen) })
+  }
+  const { set, compareAndSet } = store
+  store.set = async (...args) => { await set.apply(store, args); await keepImage() }
+  store.compareAndSet = async (...args) => {
+    const written = await compareAndSet.apply(store, args)
+    await keepImage()
+    return written
+  }
+
+  const whole = await finish(store, seen, true)
+  expect(images.length).toBeGreaterThan(5)
+  const stopped = []
+  for (const image of images) stopped.push(await finish(image.store, image.seen, false))
+  return { whole, stopped }
 }
 
 function ledgerRequest(): ApprovalRequest {
@@ -394,6 +471,18 @@ describe('durable orchestration boundaries', () => {
     expect(result.tasks?.[0]?.status).toBe('completed')
     expect(resumedWorker.calls()).toBe(1)
     expect(restoredGate).not.toHaveBeenCalled()
+  })
+
+  it('asks once about dispatching a task, however often the task is resumed', async () => {
+    const { whole, stopped } = await stopAfterEveryWrite([
+      { title: 'Send', description: 'Send the letter', assignee: 'operator' },
+      { title: 'File', description: 'File the letter', assignee: 'operator', dependsOn: ['Send'] },
+    ], { onTaskDispatch: suspend, onToolCall: suspend })
+
+    expect(whole).toEqual({
+      status: 'ok', asked: ['dispatch File', 'dispatch Send', 'tool_call'], done: ['File', 'Send', 'letter sent'],
+    })
+    for (const run of stopped) expect(run).toEqual(whole)
   })
 
   it('keeps a rejected dispatch terminal across repeated restores', async () => {
