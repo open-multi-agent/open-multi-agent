@@ -96,7 +96,7 @@ test('every built-in provider is documented in providers.md and in the egress-po
   // here until it gets a name and a row that states how egressPolicy treats it.
   const egressName = {
     anthropic: 'Anthropic', 'azure-openai': 'Azure OpenAI', bedrock: 'AWS Bedrock', copilot: 'GitHub Copilot',
-    deepseek: 'DeepSeek', doubao: 'Doubao', grok: 'Grok', nvidia: 'NVIDIA', venice: 'Venice', hunyuan: 'Hunyuan',
+    deepseek: 'DeepSeek', doubao: 'Doubao', grok: 'Grok', nvidia: 'NVIDIA', venice: 'Venice', fluence: 'Fluence', hunyuan: 'Hunyuan',
     minimax: 'MiniMax', mimo: 'MiMo', openai: 'OpenAI', gemini: 'Gemini', qiniu: 'Qiniu',
   }
   const providersDoc = read('docs/providers.md')
