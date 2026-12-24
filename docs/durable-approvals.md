@@ -27,6 +27,11 @@ Plan, round, and dispatch gates accept `ApprovalGateDecision`. Tool gates accept
 forms. The boolean forms remain supported on the three existing orchestration
 gates for backward compatibility.
 
+To suspend a task after a number of tool calls or a length of time, rather than
+at a particular call, use the
+[`suspendAfter()`](budgets-and-limits.md#stopping-to-ask-a-person-suspendafter)
+gate.
+
 ## Suspend, decide, and restore
 
 Suspension requires checkpoint configuration and a checkpoint `MemoryStore`

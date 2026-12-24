@@ -24,6 +24,14 @@
   approval. A rejection without one behaves as before, and approval records
   from earlier versions still restore. See
   [docs/durable-approvals.md](docs/durable-approvals.md#explain-a-rejection).
+- `suspendAfter()` builds an `onToolCall` gate that suspends a task once it has
+  made `toolCalls` tool calls, or worked for `elapsedMs`, since it started or a
+  person last decided. It covers an agent that is stuck without repeating
+  itself, which `loopDetection` cannot see. Approving runs the held call,
+  rejecting shows the model the reviewer's reason, and both start the count
+  again. It can wrap an existing gate. The count is in memory, so a new process
+  starts at zero. See
+  [docs/budgets-and-limits.md](docs/budgets-and-limits.md#stopping-to-ask-a-person-suspendafter).
 
 ## 1.28.1 - 2026-12-18
 

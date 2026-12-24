@@ -73,6 +73,8 @@ The per-call gate. `context` is `{ toolName, input, agentName, consequential?, r
 
 Ordering matters: name-based grant resolution runs first, so an ungranted tool is refused before the gate ever sees it; then Zod input validation; then the gate; then execution. A `deny` produces an error `ToolResult` carrying the reason rather than throwing. A gate that throws, or returns something that is not a valid decision, is also turned into an error `ToolResult`, which is what "fail closed" means here. `suspend` requires an orchestrated task with checkpoint persistence and an atomic store; without those the call fails closed and the tool does not run.
 
+[`suspendAfter()`](budgets-and-limits.md#stopping-to-ask-a-person-suspendafter) builds a gate that suspends a task after a number of tool calls or a length of time, and can wrap your own gate.
+
 Resolution order is `AgentConfig.onToolCall` over `OrchestratorConfig.onToolCall`, applied by `applyAgentDefaults()`. `CoordinatorConfig.onToolCall` follows the same rule for the coordinator agent. The gate is a coordination layer, not a sandbox.
 
 See [tool configuration](tool-configuration.md#per-call-gating-with-ontoolcall) and, for the durable variant, [durable approvals](durable-approvals.md).
