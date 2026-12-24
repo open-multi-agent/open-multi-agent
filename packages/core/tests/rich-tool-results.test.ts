@@ -2,16 +2,21 @@ import { describe, expect, it } from 'vitest'
 import { z } from 'zod'
 
 import { AgentRunner, type RunResult } from '../src/agent/runner.js'
+import { decideApproval } from '../src/approval/durable.js'
+import { Checkpoint } from '../src/memory/checkpoint.js'
+import { InMemoryStore } from '../src/memory/store.js'
 import { OpenMultiAgent } from '../src/orchestrator/orchestrator.js'
 import { ToolExecutor } from '../src/tool/executor.js'
 import { defineTool, ToolRegistry } from '../src/tool/framework.js'
 import type { Scorer } from '../src/eval/scorer.js'
 import type {
   AgentRunResult,
+  CheckpointSnapshotV4,
   LLMAdapter,
   LLMMessage,
   LLMResponse,
   OrchestratorEvent,
+  ToolCallGate,
   ToolResult,
   ToolResultContentPart,
   TraceEvent,
@@ -390,5 +395,142 @@ describe('rich results in progress and evaluation', () => {
     expect(richBlock(progressResult)).toEqual(expected)
     expect(richBlock(scoredResult as AgentRunResult)).toEqual(expected)
     expect(richBlock(result)).toEqual(expected)
+  })
+})
+
+describe('rich results of a turn that was not finished', () => {
+  const SCAN: ToolResultContentPart[] = [
+    { type: 'text', text: 'Page 1' },
+    { type: 'image', source: { type: 'base64', media_type: 'image/png', data: IMAGE_DATA } },
+    {
+      type: 'file', filename: 'page-1.pdf',
+      source: { type: 'url', media_type: 'application/pdf', url: 'https://example.com/page-1.pdf' },
+    },
+  ]
+
+  /** One model turn asks for a scan and for a stamp. The scan is back first. */
+  function office(store = new InMemoryStore()) {
+    const ran: string[] = []
+    const seen: LLMMessage[][] = []
+    let onStamp: (() => Promise<void>) | undefined
+    const scan = defineTool({
+      name: 'scan',
+      description: 'Scan a page.',
+      inputSchema: z.object({}),
+      execute: async () => {
+        ran.push('scan')
+        return { data: { pages: 1 }, modelOutput: SCAN }
+      },
+    })
+    const stamp = defineTool({
+      name: 'stamp',
+      description: 'Stamp a page.',
+      inputSchema: z.object({}),
+      execute: async () => {
+        await onStamp?.()
+        ran.push('stamp')
+        return { data: 'stamped' }
+      },
+    })
+    const team = (oma: OpenMultiAgent, turns: LLMResponse[]) => oma.createTeam('office', {
+      name: 'office',
+      agents: [{
+        name: 'clerk',
+        model: 'test-model',
+        adapter: {
+          name: 'rich-checkpoint-test',
+          async chat(messages) {
+            seen.push(structuredClone(messages))
+            return turns.shift()!
+          },
+          async *stream() {},
+        },
+        customTools: [scan, stamp],
+      }],
+      sharedMemory: false,
+    })
+    const bothCalls: LLMResponse = {
+      ...textResponse(''),
+      content: [
+        { type: 'tool_use', id: 'scan-1', name: 'scan', input: {} },
+        { type: 'tool_use', id: 'stamp-1', name: 'stamp', input: {} },
+      ],
+      stop_reason: 'tool_use',
+    }
+    return {
+      store,
+      ran,
+      seen,
+      onStamp: (callback: () => Promise<void>) => { onStamp = callback },
+      start(onToolCall?: ToolCallGate) {
+        const oma = new OpenMultiAgent({ ...(onToolCall ? { onToolCall } : {}) })
+        return oma.runTasks(team(oma, [bothCalls, textResponse('filed')]), [
+          { title: 'File', description: 'File the page.', assignee: 'clerk' },
+        ], { checkpoint: { store } })
+      },
+      restore() {
+        const oma = new OpenMultiAgent()
+        return oma.restore(team(oma, [textResponse('filed')]), { checkpoint: { store } })
+      },
+    }
+  }
+
+  const RESULTS = [
+    { type: 'tool_result', tool_use_id: 'scan-1', content: SCAN },
+    { type: 'tool_result', tool_use_id: 'stamp-1', content: 'stamped' },
+  ]
+
+  it('restores a turn in which another call waits for approval', async () => {
+    const run = office()
+    const suspended = await run.start(({ toolName }) => ({ action: toolName === 'stamp' ? 'suspend' : 'allow' }))
+    const [request] = suspended.pendingApprovals!
+    await decideApproval(run.store, {
+      requestId: request!.id,
+      requestHash: request!.requestHash,
+      decision: 'approve',
+      reviewer: { id: 'reviewer-1' },
+    })
+
+    const result = await run.restore()
+
+    expect(result.success).toBe(true)
+    expect(run.ran).toEqual(['scan', 'stamp'])
+    expect(run.seen.at(-1)?.at(-1)?.content).toMatchObject(RESULTS)
+  })
+
+  it('restores a turn in which another call was running when the process died', async () => {
+    const before = office()
+    const image = new InMemoryStore()
+    before.onStamp(async () => {
+      // Let the scan be saved first, then keep what the next process will find.
+      await new Promise((resolve) => setTimeout(resolve, 10))
+      for (const entry of await before.store.list()) await image.set(entry.key, entry.value, entry.metadata)
+    })
+    await before.start()
+
+    const after = office(image)
+    const result = await after.restore()
+
+    expect(result.success).toBe(true)
+    // The scan is replayed as data, only the stamp runs again.
+    expect(after.ran).toEqual(['stamp'])
+    expect(after.seen[0]?.at(-1)?.content).toMatchObject(RESULTS)
+  })
+
+  it.each<[string, unknown]>([
+    ['an unknown part', [{ type: 'video', url: 'https://example.com/a.mp4' }]],
+    ['damaged image data', [{ type: 'image', source: { type: 'base64', media_type: 'image/png', data: '%%%' } }]],
+    ['no parts at all', []],
+    ['something that is not content', 42],
+  ])('still refuses a stored result with %s', async (_name, content) => {
+    const run = office()
+    await run.start(({ toolName }) => ({ action: toolName === 'stamp' ? 'suspend' : 'allow' }))
+    const [entry] = (await run.store.list()).filter(({ key }) => key.startsWith('__oma_checkpoint__/'))
+    const snapshot = JSON.parse(entry!.value) as CheckpointSnapshotV4
+    const committed = snapshot.inFlightTasks[0]!.pendingToolCalls!.find((call) => call.commit)!
+    ;(committed.commit!.result as { content: unknown }).content = content
+    await run.store.set(entry!.key, JSON.stringify(snapshot))
+
+    await expect(new Checkpoint(run.store).loadLatest()).rejects.toThrow('not a checkpoint snapshot')
   })
 })
