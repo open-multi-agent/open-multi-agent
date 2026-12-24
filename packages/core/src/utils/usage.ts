@@ -41,6 +41,16 @@ export function addUsage(a: TokenUsage, b: TokenUsage): TokenUsage {
   )
 }
 
+/** `total` without `part`, for a part that was added to it. */
+export function subtractUsage(total: TokenUsage, part: TokenUsage): TokenUsage {
+  const cached = total.cache_read_input_tokens
+  return callUsage(
+    total.input_tokens - part.input_tokens,
+    total.output_tokens - part.output_tokens,
+    cached !== undefined ? cached - (part.cache_read_input_tokens ?? 0) : undefined,
+  )
+}
+
 /** Span attribute for the cache count, empty when there is none. */
 export function cacheReadAttribute(
   usage: TokenUsage,

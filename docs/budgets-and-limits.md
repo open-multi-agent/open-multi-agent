@@ -276,6 +276,12 @@ For task retry, a budget outcome is **terminal**: `errorInfo.retryable` is
   against the run ceiling exactly like `runAgent()` does.
 - **The coordinator** checks the budget before decomposition output is priced
   and again before synthesis runs.
+- **`restore()`** continues the count, so a run cannot spend its budget again
+  after a crash or an approval. If the run is already over its budget, tasks
+  that were running finish and the others are skipped. To continue such a run,
+  restore it with a higher ceiling. Checkpoints from version 1.28.1 and earlier
+  hold no count: `restore()` adds up the tokens of their completed tasks, and
+  the cost starts at zero.
 
 Reaching the ceiling mid-turn does not leave the conversation malformed. The
 runner defers its break until the pending `tool_result` blocks are appended, so

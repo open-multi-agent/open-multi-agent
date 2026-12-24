@@ -52,6 +52,10 @@
 
 ### Fixed
 
+- `restore()` now continues to count toward `maxTokenBudget` and `maxCostBudget`.
+  Before, every restore started both at zero, so a run that was stopped for
+  approvals or crashed could spend its whole budget again each time. See
+  [docs/budgets-and-limits.md](docs/budgets-and-limits.md#where-accounting-happens).
 - `restore()` now verifies the unfinished tasks that have `verify`. Before, it
   dropped their `verify` config, so they completed without being judged and
   without a warning. The config comes from the tasks you pass or, for a
@@ -68,6 +72,8 @@
 
 ### Compatibility
 
+- Restoring a run that stopped at its budget no longer gives it a new one. Raise
+  `maxTokenBudget` or `maxCostBudget` to continue it.
 - To restore a run whose unfinished tasks have `verify`, pass the original tasks
   or `verifyJudges` again. Checkpoints written by 1.28.1 and earlier do not
   record `verify`: they restore as before, and are verified only if you pass the

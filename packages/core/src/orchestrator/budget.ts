@@ -132,38 +132,23 @@ export function applyBudgetAccounting(params: {
     ? params.currentCost + estimateIncrementalCost(params.usage, params.costContext, params.estimateCost)
     : params.currentCost
 
-  if (
-    params.maxTokenBudget !== undefined
-    && totalTokens(cumulativeUsage) > params.maxTokenBudget
-  ) {
-    return {
-      cumulativeUsage,
-      cumulativeCost,
-      exceeded: new TokenBudgetExceededError(
-        params.costContext.agentName,
-        totalTokens(cumulativeUsage),
-        params.maxTokenBudget,
-      ),
-    }
-  }
+  const exceeded = findExceededBudget({ ...params, cumulativeUsage, cumulativeCost }, params.costContext.agentName)
+  return { cumulativeUsage, cumulativeCost, ...(exceeded ? { exceeded } : {}) }
+}
 
-  if (
-    params.maxCostBudget !== undefined
-    && params.estimateCost !== undefined
-    && cumulativeCost > params.maxCostBudget
-  ) {
-    return {
-      cumulativeUsage,
-      cumulativeCost,
-      exceeded: new CostBudgetExceededError(
-        params.costContext.agentName,
-        cumulativeCost,
-        params.maxCostBudget,
-      ),
-    }
+/** The budget that the totals are over, if any. */
+export function findExceededBudget(
+  totals: Pick<RunContext, 'cumulativeUsage' | 'cumulativeCost' | 'maxTokenBudget' | 'maxCostBudget' | 'estimateCost'>,
+  agent: string,
+): BudgetExceededError | undefined {
+  const { cumulativeUsage, cumulativeCost, maxTokenBudget, maxCostBudget, estimateCost } = totals
+  if (maxTokenBudget !== undefined && totalTokens(cumulativeUsage) > maxTokenBudget) {
+    return new TokenBudgetExceededError(agent, totalTokens(cumulativeUsage), maxTokenBudget)
   }
-
-  return { cumulativeUsage, cumulativeCost }
+  if (maxCostBudget !== undefined && estimateCost !== undefined && cumulativeCost > maxCostBudget) {
+    return new CostBudgetExceededError(agent, cumulativeCost, maxCostBudget)
+  }
+  return undefined
 }
 
 export function emitBudgetExceeded(
@@ -200,14 +185,24 @@ export function recordRunUsage(
   ctx.cumulativeCost = accounting.cumulativeCost
 
   if (!ctx.budgetExceededTriggered && accounting.exceeded) {
-    ctx.budgetExceededTriggered = true
-    ctx.budgetExceededReason = accounting.exceeded.message
-    const classified = classifyRunFailure(accounting.exceeded)
-    ctx.outcomeStatus = classified.status
-    ctx.outcomeErrorInfo = classified.errorInfo
-    emitBudgetExceeded(ctx.config, accounting.exceeded, agent, task)
+    closeBudget(ctx, accounting.exceeded, agent, task)
     return accounting.exceeded
   }
 
   return undefined
+}
+
+/** Let no further task start, and report the run as out of budget. */
+export function closeBudget(
+  ctx: RunContext,
+  exceeded: BudgetExceededError,
+  agent: string,
+  task?: string,
+): void {
+  ctx.budgetExceededTriggered = true
+  ctx.budgetExceededReason = exceeded.message
+  const classified = classifyRunFailure(exceeded)
+  ctx.outcomeStatus = classified.status
+  ctx.outcomeErrorInfo = classified.errorInfo
+  emitBudgetExceeded(ctx.config, exceeded, agent, task)
 }

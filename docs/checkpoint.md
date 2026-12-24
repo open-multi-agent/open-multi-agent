@@ -163,6 +163,9 @@ At each safe in-flight runner boundary and after each successfully completed tas
 - **Task handoff/provenance config** — `dependencyPayload`, logical `role`, and
   validated task `metadata` remain on the queue snapshot, so resumed consumers
   use the same data-flow and trace references as the original run.
+- **Budget count** — the tokens and estimated cost the run has counted toward its
+  [budgets](budgets-and-limits.md#where-accounting-happens). A task that is still
+  running is counted when it finishes.
 - **Verification** — for a task with `verify`, that it has to be verified, and
   its `mode`, `quorum`, `maxRounds`, and `onDissent`. See
   [Tasks with `verify`](#tasks-with-verify).

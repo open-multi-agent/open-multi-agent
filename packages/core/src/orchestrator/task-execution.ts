@@ -50,7 +50,8 @@ import {
 } from './run-context.js'
 import { InvalidTaskRequirementsError } from '../errors.js'
 import { validateTaskRequirements } from './agent-selector.js'
-import { recordRunUsage, buildCostEstimateContext } from './budget.js'
+import { recordRunUsage, buildCostEstimateContext, closeBudget, findExceededBudget } from './budget.js'
+import { addUsage, subtractUsage } from '../utils/usage.js'
 import {
   routeMatches,
   withModelRoute,
@@ -286,6 +287,13 @@ export async function saveRunCheckpoint(queue: TaskQueue, ctx: RunContext): Prom
       messageBus: ctx.team.snapshotMessageBus(),
       ...(sharedMem ? { turnCount: sharedMem.getTurnCount() } : {}),
       completedTaskResults,
+      spent: [...active.countedInFlight.values()].reduce(
+        (rest, counted) => ({
+          usage: subtractUsage(rest.usage, counted.usage),
+          cost: Math.max(0, rest.cost - counted.cost),
+        }),
+        { usage: ctx.cumulativeUsage, cost: ctx.cumulativeCost },
+      ),
       pendingApprovals: [...pendingApprovals.values()],
       approvalDecisions: [...active.approvalDecisions.values()],
     }
@@ -913,6 +921,19 @@ export async function executeQueue(
   }
 
   try {
+    // A restored run can already be over a budget. What was running may finish, as
+    // it would have if the run had not stopped. Nothing else starts.
+    const exceeded = ctx.checkpoint?.restoredSpent ? findExceededBudget(ctx, 'restore') : undefined
+    if (exceeded) {
+      for (const { id } of queue.list()) {
+        const status = queue.get(id)!.status
+        if ((status === 'pending' || status === 'blocked') && !ctx.checkpoint!.dispatchedTaskIds!.has(id)) {
+          queue.skip(id, exceeded.message)
+        }
+      }
+      if (queue.isComplete()) closeBudget(ctx, exceeded, 'restore')
+    }
+
     while (true) {
       // Legacy approval is checked only between complete rounds.
       if (legacyRoundMode && ctx.abortSignal?.aborted) {
@@ -1556,6 +1577,7 @@ export async function executeQueue(
           const costAttempts = routedConfigs.length > 1
             ? attemptUsages
             : [{ usage: result.tokenUsage, config: workerEffectiveConfig }]
+          const costBefore = ctx.cumulativeCost
           for (const attemptUsage of costAttempts) {
             const budgetError = recordRunUsage(ctx, attemptUsage.usage, buildCostEstimateContext({
               agentName: assignee,
@@ -1568,6 +1590,10 @@ export async function executeQueue(
               taskSpan?.event('budget_exhausted', {})
             }
           }
+          ctx.checkpoint?.countedInFlight.set(task.id, {
+            usage: costAttempts.reduce((sum, { usage }) => addUsage(sum, usage), ZERO_USAGE),
+            cost: ctx.cumulativeCost - costBefore,
+          })
         } catch (error) {
           const message = errorMessage(error)
           ctx.agentResults.set(`${assignee}:${task.id}`, {
@@ -1652,6 +1678,7 @@ export async function executeQueue(
           }
 
           ctx.checkpoint?.inFlightTasks.delete(task.id)
+          ctx.checkpoint?.countedInFlight.delete(task.id)
           const completedTask = queue.complete(task.id, effective.output)
           completedThisRound.push(completedTask)
           await saveRunCheckpoint(queue, ctx)
@@ -1678,6 +1705,7 @@ export async function executeQueue(
         } else {
           await applyRecoveryAtOutcome(queue, task, result, undefined, ctx)
           ctx.checkpoint?.inFlightTasks.delete(task.id)
+          ctx.checkpoint?.countedInFlight.delete(task.id)
           queue.fail(task.id, result.output)
           taskSpan?.end({
             status: result.status ?? statusOnly('error', result.output),

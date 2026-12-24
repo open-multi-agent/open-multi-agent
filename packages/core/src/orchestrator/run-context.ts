@@ -209,6 +209,13 @@ export interface ActiveCheckpoint {
   readonly approvedBoundaries: Map<string, ApprovalDecisionRecord>
   /** Set on a restore: tasks that were in progress when the run stopped. */
   readonly dispatchedTaskIds?: ReadonlySet<string>
+  /** Set on a restore: what the run had spent when it stopped. */
+  readonly restoredSpent?: { readonly usage: TokenUsage; readonly cost: number }
+  /**
+   * What is already counted for tasks whose runner state is still saved. A
+   * restore counts it when the task finishes, so a checkpoint leaves it out.
+   */
+  readonly countedInFlight: Map<string, { readonly usage: TokenUsage; readonly cost: number }>
   /**
    * Lease acquired for this run, when a `runStore` is configured. Held here so
    * `restore()` can take ownership before it reconciles approvals and hand the

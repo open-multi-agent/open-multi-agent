@@ -119,6 +119,11 @@ export class Checkpoint {
     ) return false
     if (typeof snapshot['createdAt'] !== 'string') return false
     if (!Array.isArray(snapshot['completedTaskResults'])) return false
+    if (snapshot['spent'] !== undefined) {
+      const spent = snapshot['spent']
+      if (!Checkpoint.isRecord(spent) || !Checkpoint.isTokenUsage(spent['usage'])) return false
+      if (!Number.isFinite(spent['cost']) || (spent['cost'] as number) < 0) return false
+    }
     if (snapshot['metadata'] !== undefined) {
       try {
         validateRunMetadata(snapshot['metadata'] as CheckpointSnapshot['metadata'])
