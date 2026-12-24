@@ -566,13 +566,7 @@ export class Agent {
       this.state.tokenUsage = addUsage(this.state.tokenUsage, result.tokenUsage)
 
       if (result.suspended) {
-        const suspendedResult = this.toAgentRunResult(
-          result,
-          false,
-          undefined,
-          identity,
-          statusOnly('suspended', 'Durable approval required before execution can continue.'),
-        )
+        const suspendedResult = this.toSuspendedResult(result, identity)
         this.transitionTo('completed')
         this.emitAgentTrace(runOptions, agentStartMs, suspendedResult)
         return suspendedResult
@@ -617,6 +611,11 @@ export class Agent {
           runOptions,
           identity,
         )
+        if (agentResult.status?.code === 'suspended') {
+          this.transitionTo('completed')
+          this.emitAgentTrace(runOptions, agentStartMs, agentResult)
+          return agentResult
+        }
 
         // The schema retry uses the same whole-run signal. A backend may
         // return a late, valid response after that signal fires, so re-check
@@ -791,13 +790,32 @@ export class Agent {
       }],
     }
 
+    // The correction is the next turn of this conversation, not another resume.
+    // With `resumeState` the runner would start over from the checkpoint and run
+    // the calls it holds, approved ones included, a second time.
+    const { resumeState, onCheckpoint, ...retryOptions } = runOptions
     const retryMessages: LLMMessage[] = [
-      ...originalMessages,
-      ...result.messages,
+      // A restored agent continued the conversation in its checkpoint. That one
+      // has what `beforeRun` changed; the hook does not run again on restore.
+      ...(resumeState
+        ? [...resumeState.conversationMessages, ...result.messages.slice(resumeState.messages.length)]
+        : [...originalMessages, ...result.messages]),
       errorFeedbackMessage,
     ]
 
-    const retryResult = await backend.run(retryMessages, runOptions)
+    const retryResult = await backend.run(retryMessages, {
+      ...retryOptions,
+      // The runner reports only the correction. A checkpoint taken during it has
+      // to cover the first attempt too, or the result after restore() lacks it.
+      ...(onCheckpoint ? {
+        onCheckpoint: (state) => onCheckpoint({
+          ...state,
+          messages: [...result.messages, errorFeedbackMessage, ...state.messages],
+          tokenUsage: addUsage(result.tokenUsage, state.tokenUsage),
+          toolCalls: [...result.toolCalls, ...state.toolCalls],
+        }),
+      } : {}),
+    })
     this.state.tokenUsage = addUsage(this.state.tokenUsage, retryResult.tokenUsage)
 
     const mergedTokenUsage = addUsage(result.tokenUsage, retryResult.tokenUsage)
@@ -805,6 +823,16 @@ export class Agent {
     // which is required by Anthropic's API for subsequent prompt() calls.
     const mergedMessages = [...result.messages, errorFeedbackMessage, ...retryResult.messages]
     const mergedToolCalls = [...result.toolCalls, ...retryResult.toolCalls]
+
+    if (retryResult.suspended) {
+      return this.toSuspendedResult({
+        ...retryResult,
+        messages: mergedMessages,
+        tokenUsage: mergedTokenUsage,
+        toolCalls: mergedToolCalls,
+      }, identity)
+    }
+
     const mergedTokens = mergedTokenUsage.input_tokens + mergedTokenUsage.output_tokens
     const budgetExceeded = retryResult.budgetExceeded
       || (this.config.maxTokenBudget !== undefined && mergedTokens > this.config.maxTokenBudget)
@@ -943,14 +971,11 @@ export class Agent {
           this.state.tokenUsage = addUsage(this.state.tokenUsage, result.tokenUsage)
 
           let agentResult: AgentRunResult
-          if (result.budgetExceeded) {
+          if (result.suspended) {
+            agentResult = this.toSuspendedResult(result, identity)
+          } else if (result.budgetExceeded) {
             agentResult = this.toAgentRunResult(
               result, false, undefined, identity, statusOnly('budget_exhausted'),
-            )
-          } else if (result.suspended) {
-            agentResult = this.toAgentRunResult(
-              result, false, undefined, identity,
-              statusOnly('suspended', 'Durable approval required before execution can continue.'),
             )
           } else if (timeoutSignal?.aborted) {
             agentResult = this.toAbortedResult(result, identity, 'timeout')
@@ -967,7 +992,8 @@ export class Agent {
               identity,
             )
 
-            if (timeoutSignal?.aborted) {
+            const waits = agentResult.status?.code === 'suspended'
+            if (timeoutSignal?.aborted && !waits) {
               const timeoutError = new Error(
                 `Agent "${this.name}" exceeded whole-run timeout of ${this.config.timeoutMs}ms`,
               )
@@ -984,7 +1010,7 @@ export class Agent {
                 structured: undefined,
                 error: timeoutError,
               }
-            } else if (callerAbort?.aborted) {
+            } else if (callerAbort?.aborted && !waits) {
               const abortError = new Error('Run cancelled by caller.')
               abortError.name = 'AbortError'
               const classified = classifyRunFailure(abortError)
@@ -998,12 +1024,16 @@ export class Agent {
               }
             }
           }
-          if (this.config.afterRun && !result.suspended) {
-            failureKind = 'callback'
-            agentResult = await this.config.afterRun(agentResult)
-            failureKind = undefined
+          // As in run(), a suspended result is final: it is neither shown to
+          // afterRun nor reclassified by a budget crossed in the same turn.
+          if (agentResult.status?.code !== 'suspended') {
+            if (this.config.afterRun) {
+              failureKind = 'callback'
+              agentResult = await this.config.afterRun(agentResult)
+              failureKind = undefined
+            }
+            agentResult = this.ensureAgentOutcome(agentResult, identity)
           }
-          agentResult = this.ensureAgentOutcome(agentResult, identity)
           this.transitionTo('completed')
           this.emitAgentTrace(runOptions, agentStartMs, agentResult)
           agentTraceEmitted = true
@@ -1226,6 +1256,14 @@ export class Agent {
       ),
       error,
     }
+  }
+
+  /** Outcome of a run that waits for a person to decide about a tool call. */
+  private toSuspendedResult(result: RunResult, identity: RunIdentity): AgentRunResult {
+    return this.toAgentRunResult(
+      result, false, undefined, identity,
+      statusOnly('suspended', 'Durable approval required before execution can continue.'),
+    )
   }
 
   /** Failed outcome for a run that the whole-run timeout or the caller cut short. */
