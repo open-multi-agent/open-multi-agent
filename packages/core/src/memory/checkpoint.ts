@@ -13,6 +13,7 @@ import type {
   MemoryStore,
 } from '../types.js'
 import { validateRunMetadata } from '../observability/identity.js'
+import { copyToolResultContent } from '../tool/result.js'
 import {
   assertApprovalDecision,
   isApprovalRequest,
@@ -325,7 +326,7 @@ export class Checkpoint {
     const resultRecord = result as Record<string, unknown>
     if (resultRecord['type'] !== 'tool_result') return false
     if (resultRecord['tool_use_id'] !== callRecord['id']) return false
-    if (typeof resultRecord['content'] !== 'string') return false
+    if (!Checkpoint.isToolResultContent(resultRecord['content'])) return false
     if (resultRecord['is_error'] !== undefined && typeof resultRecord['is_error'] !== 'boolean') {
       return false
     }
@@ -341,6 +342,16 @@ export class Checkpoint {
     }
     return commitRecord['delegationUsage'] === undefined
       || Checkpoint.isTokenUsage(commitRecord['delegationUsage'])
+  }
+
+  /** Accepts what the runner stores: the content the tool boundary validated. */
+  private static isToolResultContent(value: unknown): boolean {
+    try {
+      copyToolResultContent(value)
+      return true
+    } catch {
+      return false
+    }
   }
 
   private static isTokenUsage(value: unknown): boolean {
