@@ -2607,6 +2607,13 @@ export interface RestoreOptions extends RunTasksOptions {
    * `synthesis_failed` event.
    */
   readonly coordinator?: CoordinatorConfig
+  /**
+   * Judge roster used to resume a `runTeam` run. Re-supply the
+   * {@link RunTeamOptions.verifyJudges} of the original call: without it,
+   * restore throws when an unfinished task has to be verified. A `runTasks`
+   * run ignores it: pass the original tasks to `restore()` instead.
+   */
+  readonly verifyJudges?: readonly AgentConfig[]
 }
 
 /** Serializable form of a {@link MemoryEntry}. */
@@ -2669,6 +2676,12 @@ export interface TaskSnapshot {
   readonly retryBackoff?: number
   readonly supersededByRevision?: number
   readonly recoveredByRevision?: number
+  /**
+   * Present when the task's result has to be verified. Judges, `verdictSchema`,
+   * and `judgePrompt` are live configuration, which
+   * {@link OpenMultiAgent.restore} needs to be given again.
+   */
+  readonly verify?: Pick<ConsensusVerifyOptions, 'mode' | 'quorum' | 'maxRounds' | 'onDissent'>
 }
 
 /** Legacy serializable state of a {@link TaskQueue}. */
