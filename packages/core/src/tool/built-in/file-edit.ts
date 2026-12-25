@@ -99,7 +99,12 @@ export const fileEditTool = defineTool({
     // Perform the replacement.
     // Splice rather than String.prototype.replace, which would expand $&, $$,
     // $` and $' in new_string. With one match this replaces just that one.
-    const updated = replaceAllOccurrences(original, needle, Buffer.from(input.new_string, 'utf8'))
+    const updated = replaceAllOccurrences(
+      original,
+      needle,
+      Buffer.from(input.new_string, 'utf8'),
+      occurrences,
+    )
 
     // Persist the result.
     try {
@@ -151,16 +156,21 @@ function replaceAllOccurrences(
   haystack: Buffer,
   needle: Buffer,
   replacement: Buffer,
+  occurrences: number,
 ): Buffer {
   if (needle.length === 0) return haystack
-  const parts: Buffer[] = []
+  // One allocation: an object per match runs out of memory on a file with millions of them.
+  const result = Buffer.allocUnsafe(
+    haystack.length + occurrences * (replacement.length - needle.length),
+  )
   let pos = 0
+  let out = 0
   let next: number
   while ((next = haystack.indexOf(needle, pos)) !== -1) {
-    parts.push(haystack.subarray(pos, next))
-    parts.push(replacement)
+    out += haystack.copy(result, out, pos, next)
+    out += replacement.copy(result, out)
     pos = next + needle.length
   }
-  parts.push(haystack.subarray(pos))
-  return Buffer.concat(parts)
+  haystack.copy(result, out, pos)
+  return result
 }
