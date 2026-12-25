@@ -27,6 +27,7 @@ function aggregate(options: {
   readonly avg?: number
   readonly passRate?: number | null
   readonly scoredCount?: number
+  readonly errorCount?: number
   readonly passSampleCount?: number | null
   readonly byTag?: Readonly<Record<string, ScorerAggregate>>
 } = {}): ScorerAggregate {
@@ -35,7 +36,7 @@ function aggregate(options: {
   return {
     scorer: { name: options.name ?? 'exact', version: options.version ?? '1' },
     scoredCount: options.scoredCount ?? 10,
-    errorCount: 0,
+    errorCount: options.errorCount ?? 0,
     avg,
     p50: avg,
     p95: avg,
@@ -245,6 +246,65 @@ describe('evaluateGate thresholds', () => {
     expect(verdict.pass).toBe(true)
     expect(verdict.failures).toEqual([])
   })
+
+  it('fails every score metric without a scored record, for max and for min', () => {
+    const empty = aggregate({ scoredCount: 0, errorCount: 3, avg: 0, passRate: null })
+    const current = report({ aggregate: aggregate({ byTag: { critical: empty } }) })
+
+    for (const metric of ['avg', 'p50', 'p95', 'min'] as const) {
+      for (const bound of [{ max: 0.2 }, { min: 0.5 }, { min: 0 }]) {
+        const verdict = evaluateGate(current, policy([
+          { scorer: 'exact', metric, tag: 'critical', ...bound },
+        ]))
+
+        expect(verdict.pass).toBe(false)
+        expect(verdict.failures).toEqual([{
+          kind: 'missing_scorer',
+          scorer: 'exact',
+          metric,
+          tag: 'critical',
+          actual: 0,
+          limit: 1,
+          message: `Gate threshold references scorer "exact" for tag "critical", but the metric "${metric}" is unavailable: 0 of 3 scorer records have a score.`,
+        }])
+      }
+    }
+  })
+
+  it('still judges a single scored record, including a measured zero', () => {
+    const current = report({
+      aggregate: aggregate({ scoredCount: 1, errorCount: 9, avg: 0, passRate: null }),
+    })
+
+    expect(evaluateGate(current, policy([
+      { scorer: 'exact', metric: 'avg', max: 0.2 },
+    ])).pass).toBe(true)
+    expect(evaluateGate(current, policy([
+      { scorer: 'exact', metric: 'avg', min: 0.5 },
+    ])).failures).toEqual([
+      expect.objectContaining({ kind: 'threshold', actual: 0, limit: 0.5 }),
+    ])
+  })
+
+  it('keeps insufficient_samples when minSamples is set and nothing was scored', () => {
+    const current = report({
+      aggregate: aggregate({ scoredCount: 0, errorCount: 3, avg: 0, passRate: null }),
+    })
+
+    expect(evaluateGate(current, policy([
+      { scorer: 'exact', metric: 'avg', max: 0.2, minSamples: 1 },
+    ])).failures).toEqual([
+      expect.objectContaining({ kind: 'insufficient_samples', actual: 0, limit: 1 }),
+    ])
+  })
+
+  it('judges passRate from an old report without passSampleCount when minSamples is omitted', () => {
+    const current = report({ aggregate: aggregate({ scoredCount: 10, passRate: 0.75 }) })
+
+    expect(evaluateGate(current, policy([
+      { scorer: 'exact', metric: 'passRate', min: 0.75 },
+    ])).pass).toBe(true)
+  })
 })
 
 describe('evaluateGate baseline regression', () => {
@@ -359,6 +419,33 @@ describe('evaluateGate baseline regression', () => {
     expect(sufficient.failures).toEqual([
       expect.objectContaining({ kind: 'regression', actual: 0.5, limit: 0 }),
     ])
+  })
+
+  it('skips regression with a warning when either report has no scored record', () => {
+    const rules = policy([{ scorer: 'exact', metric: 'avg', min: 0 }], {
+      baseline: { maxRegression: 0.1 },
+    })
+    const empty = report({ aggregate: aggregate({ scoredCount: 0, errorCount: 2, avg: 0 }) })
+    const scored = report({ aggregate: aggregate({ scoredCount: 1, avg: 0.9 }) })
+
+    const currentEmpty = evaluateGate(empty, rules, scored)
+    const baselineEmpty = evaluateGate(scored, rules, empty)
+    const oneEach = evaluateGate(
+      report({ aggregate: aggregate({ scoredCount: 1, avg: 0.4 }) }),
+      rules,
+      scored,
+    )
+
+    expect(currentEmpty.failures.map((failure) => failure.kind)).toEqual(['missing_scorer'])
+    expect(currentEmpty.warnings).toHaveLength(1)
+    expect(currentEmpty.warnings[0]).toContain('current aggregate has 0 samples')
+    expect(baselineEmpty.pass).toBe(true)
+    expect(baselineEmpty.warnings).toHaveLength(1)
+    expect(baselineEmpty.warnings[0]).toContain('baseline aggregate has 0 samples')
+    expect(oneEach.failures).toEqual([
+      expect.objectContaining({ kind: 'regression', actual: 0.5, limit: 0.1 }),
+    ])
+    expect(oneEach.warnings).toEqual([])
   })
 
   it('treats a baseline without passSampleCount as insufficient for passRate', () => {
