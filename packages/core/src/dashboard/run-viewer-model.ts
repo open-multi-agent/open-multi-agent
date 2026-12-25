@@ -1,5 +1,7 @@
 import type {
   ExecutionRoutingDecisionRecord,
+  GovernanceConclusion,
+  GovernanceUnsatisfiedReason,
   RunStatusCode,
   StructuredTraceError,
   TaskStatus,
@@ -132,6 +134,8 @@ export interface RunViewerDagLayout {
 export interface RunViewerSummary {
   readonly runId?: string
   readonly status: RunViewerStatus
+  readonly governanceConclusion?: GovernanceConclusion
+  readonly governanceReason?: GovernanceUnsatisfiedReason
   readonly incomplete: boolean
   readonly startedAt?: string
   readonly endedAt?: string
@@ -558,6 +562,12 @@ function summary(
   return {
     ...(run?.runId ?? result?.identity?.runId ? { runId: run?.runId ?? result?.identity?.runId } : {}),
     status: runStatus(result, run),
+    ...(result?.governanceConclusion !== undefined
+      ? { governanceConclusion: result.governanceConclusion }
+      : {}),
+    ...(result?.governanceReason !== undefined
+      ? { governanceReason: result.governanceReason }
+      : {}),
     incomplete: run?.incomplete ?? false,
     ...(run?.startedAt ? { startedAt: run.startedAt } : {}),
     ...(run?.endedAt ? { endedAt: run.endedAt } : {}),

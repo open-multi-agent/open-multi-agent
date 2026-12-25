@@ -152,6 +152,61 @@ describe('renderTeamRunDashboard', () => {
     expect(html).toContain('class="run-context"')
   })
 
+  it.each([
+    ['satisfied', undefined, 'Satisfied'],
+    ['unsatisfied', 'overridden', 'Unsatisfied · Application override'],
+    ['unsatisfied', 'budget', 'Unsatisfied · Budget exhausted'],
+    ['not-applicable', undefined, 'Not applicable'],
+  ] as const)(
+    'includes %s governance in the safe viewer payload',
+    (governanceConclusion, governanceReason, label) => {
+      const html = renderTeamRunDashboard({
+        success: true,
+        governanceConclusion,
+        ...(governanceReason ? { governanceReason } : {}),
+        tasks: [],
+        agentResults: new Map(),
+        totalTokenUsage: { input_tokens: 0, output_tokens: 0 },
+      })
+
+      const start = html.indexOf('id="oma-data">') + 'id="oma-data">'.length
+      const end = html.indexOf('</script>', start)
+      const parsed = JSON.parse(html.slice(start, end)) as {
+        summary: {
+          governanceConclusion?: string
+          governanceReason?: string
+        }
+      }
+
+      expect(parsed.summary.governanceConclusion).toBe(governanceConclusion)
+      expect(parsed.summary.governanceReason).toBe(governanceReason)
+      expect(html).toContain(`return '${label}';`)
+    },
+  )
+
+  it('labels missing governance without adding a fabricated conclusion', () => {
+    const html = renderTeamRunDashboard({
+      success: true,
+      tasks: [],
+      agentResults: new Map(),
+      totalTokenUsage: { input_tokens: 0, output_tokens: 0 },
+    })
+
+    const start = html.indexOf('id="oma-data">') + 'id="oma-data">'.length
+    const end = html.indexOf('</script>', start)
+    const parsed = JSON.parse(html.slice(start, end)) as {
+      summary: {
+        governanceConclusion?: string
+        governanceReason?: string
+      }
+    }
+
+    expect(parsed.summary.governanceConclusion).toBeUndefined()
+    expect(parsed.summary.governanceReason).toBeUndefined()
+    expect(html).toContain("return 'Not provided';")
+    expect(html).toContain("metric('Governance', governanceLabel(summary), governanceClass(summary))")
+  })
+
   it('renders one linked routing summary from the decision and execution receipt', () => {
     const html = renderTeamRunDashboard({
       success: true,
