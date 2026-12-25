@@ -72,6 +72,7 @@ import { estimateTokens, tokenEstimateShortfall } from '../utils/tokens.js'
 import { redactSensitiveObject, redactSensitiveText } from '../utils/redaction.js'
 import { addUsage, cacheReadAttribute } from '../utils/usage.js'
 import type { TraceRuntime, TraceSpan } from '../observability/runtime.js'
+import { withToolTrace } from '../observability/tool-context.js'
 import { classifyRunFailure } from '../observability/status.js'
 import type { ToolRegistry } from '../tool/framework.js'
 import type { ToolExecutor } from '../tool/executor.js'
@@ -2130,10 +2131,13 @@ export class AgentRunner implements AgentBackend {
       }
     } else {
       try {
-        const callContext: ToolUseContext = {
+        const baseContext: ToolUseContext = {
           ...toolContext,
           toolCallId: block.id,
         }
+        const callContext = toolSpan && options.traceRuntime
+          ? withToolTrace(baseContext, options.traceRuntime, toolSpan)
+          : baseContext
         const executionContext: ToolUseContext = toolSpan && callContext.team?.runDelegatedAgent
           ? {
               ...callContext,

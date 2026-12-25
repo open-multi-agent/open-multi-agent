@@ -6,7 +6,9 @@
 
 import { ImageModelError } from '../errors.js'
 import { abortableDelay } from '../utils/abort.js'
+import type { TraceSpan } from '../observability/runtime.js'
 import { sniffImage } from './sniff.js'
+import { createImageTrace, endAttempt, imageTraceContext, startAttempt } from './trace.js'
 import type {
   ImageAttemptRecord,
   ImageModelAdapter,
@@ -123,10 +125,22 @@ export async function runImage(options: RunImageOptions): Promise<RunImageResult
   const startedAt = Date.now()
   const attempts: ImageAttemptRecord[] = []
   let lastError: ImageModelError | undefined
+  const trace = createImageTrace(options.trace)
+  const imageSpan = trace?.runtime.startSpan({
+    kind: 'image',
+    name: 'image.run',
+    parent: trace.parent,
+    attributes: imageTraceContext(trace.parent),
+  })
+  const finish = (code: 'ok' | 'error' | 'cancelled') => {
+    imageSpan?.end({ status: { code } })
+    if (trace?.owned) trace.runtime.close({ status: { code } })
+  }
 
   // Attempt sinks are observability: they are not awaited, and neither a throw
   // nor a stalled promise may change or delay the result.
-  const record = (entry: ImageAttemptRecord): void => {
+  const record = (entry: ImageAttemptRecord, span: TraceSpan | undefined, validating = false): void => {
+    endAttempt(span, entry, validating)
     attempts.push(entry)
     if (options.onAttempt === undefined) return
     try {
@@ -137,105 +151,133 @@ export async function runImage(options: RunImageOptions): Promise<RunImageResult
     }
   }
 
-  for (const adapter of options.chain) {
-    for (let modelAttempt = 1; modelAttempt <= maxRetries + 1; modelAttempt++) {
-      if (options.signal?.aborted) throw callerAbortReason(options.signal)
-      const base = {
-        attempt: attempts.length + 1,
-        modelAttempt,
-        provider: adapter.provider,
-        model: adapter.model,
-      }
-      const attemptStart = Date.now()
-      let failure: ImageModelError
+  try {
+    for (const adapter of options.chain) {
+      for (let modelAttempt = 1; modelAttempt <= maxRetries + 1; modelAttempt++) {
+        if (options.signal?.aborted) throw callerAbortReason(options.signal)
+        const base = {
+          attempt: attempts.length + 1,
+          modelAttempt,
+          provider: adapter.provider,
+          model: adapter.model,
+        }
+        const attemptStart = Date.now()
+        const attemptSpan = startAttempt(trace, imageSpan, base.attempt, modelAttempt, base.provider, base.model)
+        let failure: ImageModelError
+        let validating = false
 
-      try {
-        const raw = await callWithDeadline(adapter, options, attemptTimeoutMs, maxRetryAfterMs)
-        const sniffed = sniffImage(raw.data)
-        if (sniffed === undefined) {
-          throw new ImageModelError(
+        try {
+          const raw = await callWithDeadline(adapter, options, attemptTimeoutMs, maxRetryAfterMs)
+          const sniffed = sniffImage(raw.data)
+          if (sniffed === undefined) {
+            throw new ImageModelError(
+              'invalid_output',
+              `${adapter.provider} returned bytes that are not a PNG, JPEG, or WebP image`,
+              true,
+              { provider: adapter.provider },
+            )
+          }
+          const output: ImageOutput = { data: raw.data, ...sniffed }
+          const outputSummary = { ...sniffed, byteLength: raw.data.byteLength }
+          validating = options.validate !== undefined
+          const verdict = options.validate === undefined
+            ? { ok: true as const }
+            : await options.validate(output, options.request)
+          validating = false
+          // A caller that cancelled while validate was pending gets its abort, not an image.
+          if (options.signal?.aborted) throw callerAbortReason(options.signal)
+
+          if (verdict.ok) {
+            record({
+              ...base,
+              startMs: attemptStart,
+              durationMs: Date.now() - attemptStart,
+              status: 'succeeded',
+              params: raw.params,
+              output: outputSummary,
+            }, attemptSpan)
+            finish('ok')
+            return {
+              status: 'succeeded',
+              output,
+              provider: adapter.provider,
+              model: adapter.model,
+              attempts,
+              durationMs: Date.now() - startedAt,
+              ...(trace ? { identity: trace.runtime.identity } : {}),
+            }
+          }
+
+          failure = new ImageModelError(
             'invalid_output',
-            `${adapter.provider} returned bytes that are not a PNG, JPEG, or WebP image`,
-            true,
+            `Output rejected by validate: ${verdict.reason}`,
+            verdict.retryable ?? true,
             { provider: adapter.provider },
           )
-        }
-        const output: ImageOutput = { data: raw.data, ...sniffed }
-        const outputSummary = { ...sniffed, byteLength: raw.data.byteLength }
-        const verdict = options.validate === undefined
-          ? { ok: true as const }
-          : await options.validate(output, options.request)
-        // A caller that cancelled while validate was pending gets its abort, not an image.
-        if (options.signal?.aborted) throw callerAbortReason(options.signal)
-
-        if (verdict.ok) {
           record({
             ...base,
             startMs: attemptStart,
             durationMs: Date.now() - attemptStart,
-            status: 'succeeded',
+            status: 'rejected',
+            errorType: failure.type,
+            errorMessage: failure.message,
+            retryable: failure.retryable,
             params: raw.params,
             output: outputSummary,
-          })
-          return {
-            status: 'succeeded',
-            output,
-            provider: adapter.provider,
-            model: adapter.model,
-            attempts,
-            durationMs: Date.now() - startedAt,
+            rejectedOutput: output,
+          }, attemptSpan)
+        } catch (error) {
+          // Preserve existing ImageModelError handling, including when the
+          // caller uses one as its abort reason.
+          if (!(error instanceof ImageModelError)) {
+            if (options.signal?.aborted) {
+              attemptSpan?.end({ status: { code: 'cancelled' }, attributes: { 'oma.image.status': 'cancelled' } })
+            } else {
+              attemptSpan?.end({
+                status: { code: 'error' },
+                attributes: {
+                  'oma.image.status': 'failed',
+                  ...(validating ? { 'oma.image.error_type': 'validator_error' } : {}),
+                },
+              })
+            }
+            throw error
           }
+          failure = error
+          record({
+            ...base,
+            startMs: attemptStart,
+            durationMs: Date.now() - attemptStart,
+            status: 'failed',
+            errorType: failure.type,
+            errorMessage: failure.message,
+            retryable: failure.retryable,
+            ...(failure.params !== undefined ? { params: failure.params } : {}),
+          }, attemptSpan, validating)
         }
 
-        failure = new ImageModelError(
-          'invalid_output',
-          `Output rejected by validate: ${verdict.reason}`,
-          verdict.retryable ?? true,
-          { provider: adapter.provider },
-        )
-        record({
-          ...base,
-          startMs: attemptStart,
-          durationMs: Date.now() - attemptStart,
-          status: 'rejected',
-          errorType: failure.type,
-          errorMessage: failure.message,
-          retryable: failure.retryable,
-          params: raw.params,
-          output: outputSummary,
-          rejectedOutput: output,
-        })
-      } catch (error) {
-        if (!(error instanceof ImageModelError)) throw error
-        failure = error
-        record({
-          ...base,
-          startMs: attemptStart,
-          durationMs: Date.now() - attemptStart,
-          status: 'failed',
-          errorType: failure.type,
-          errorMessage: failure.message,
-          retryable: failure.retryable,
-          ...(failure.params !== undefined ? { params: failure.params } : {}),
-        })
+        lastError = failure
+        if (!failure.retryable || modelAttempt > maxRetries) break
+        const retryAfterMs = failure.retryAfterMs ?? 0
+        if (retryAfterMs > maxRetryAfterMs) break
+        const backoffMs = backoffBaseMs * 2 ** (modelAttempt - 1) * (0.5 + 0.5 * Math.random())
+        await abortableDelay(Math.max(backoffMs, retryAfterMs), options.signal)
       }
-
-      lastError = failure
-      if (!failure.retryable || modelAttempt > maxRetries) break
-      const retryAfterMs = failure.retryAfterMs ?? 0
-      if (retryAfterMs > maxRetryAfterMs) break
-      const backoffMs = backoffBaseMs * 2 ** (modelAttempt - 1) * (0.5 + 0.5 * Math.random())
-      await abortableDelay(Math.max(backoffMs, retryAfterMs), options.signal)
     }
-  }
 
-  return {
-    status: 'failed',
-    error: {
-      type: lastError?.type ?? 'api_error',
-      message: lastError?.message ?? 'No model produced an image',
-    },
-    attempts,
-    durationMs: Date.now() - startedAt,
+    finish('error')
+    return {
+      status: 'failed',
+      error: {
+        type: lastError?.type ?? 'api_error',
+        message: lastError?.message ?? 'No model produced an image',
+      },
+      attempts,
+      durationMs: Date.now() - startedAt,
+      ...(trace ? { identity: trace.runtime.identity } : {}),
+    }
+  } catch (error) {
+    finish(options.signal?.aborted ? 'cancelled' : 'error')
+    throw error
   }
 }
