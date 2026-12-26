@@ -41,6 +41,8 @@ cp .env.example .env   # add your key and model configuration
 npm run dev -- --repo ../your-repo --base origin/main
 ```
 
+The PR review and security templates only read the repository you name with `--repo`, or the pull request you name with `--pr`. The demo template needs neither.
+
 For an Ollama scaffold, start Ollama and an installed model before `npm run dev`; no cloud API key is needed.
 
 Other combinations:
