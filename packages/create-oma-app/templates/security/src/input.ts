@@ -138,7 +138,8 @@ export async function collectSecurityInput(argv: readonly string[]): Promise<Sec
   const args = parseSecurityArgs(argv)
   if (args.demo) return { label: 'Bundled vulnerable service fixture', evidence: DEMO_EVIDENCE, incomplete: false, metadata: { source: 'demo', onlineAudit: false } }
 
-  const root = resolve(args.repo ?? resolve(process.cwd(), '..'))
+  if (!args.repo) throw new Error('Choose what to scan: --repo <path>. For the bundled example, run npm run demo.')
+  const root = resolve(args.repo)
   if (!lstatSync(root).isDirectory()) throw new Error(`Repository path is not a directory: ${root}`)
   const files = listFiles(root)
   let scannedBytes = 0

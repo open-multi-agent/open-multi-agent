@@ -65,7 +65,7 @@ function shellPath(path: string): string {
   return JSON.stringify(path)
 }
 
-function printManualSteps(projectName: string, providerId: ProviderId, includeInstall = true): void {
+function printManualSteps(projectName: string, templateId: TemplateId, providerId: ProviderId, includeInstall = true): void {
   console.log()
   console.log('  Next steps:')
   console.log()
@@ -75,7 +75,8 @@ function printManualSteps(projectName: string, providerId: ProviderId, includeIn
   if (providerId === 'cloud') {
     console.log(`    ${cyan('cp .env.example .env')}   ${dim('# add your key for a real run')}`)
   }
-  console.log(`    ${cyan('npm run dev')}    ${dim('# real Cloud/Ollama model')}`)
+  const dev = templateId === 'demo' ? 'npm run dev' : 'npm run dev -- --repo <path>'
+  console.log(`    ${cyan(dev)}    ${dim('# real Cloud/Ollama model')}`)
 }
 
 async function chooseTemplate(): Promise<TemplateId> {
@@ -151,7 +152,7 @@ async function main(): Promise<void> {
   })
 
   if (!actions.install) {
-    printManualSteps(projectName, providerId)
+    printManualSteps(projectName, templateId, providerId)
     console.log()
     return
   }
@@ -172,7 +173,7 @@ async function main(): Promise<void> {
       if (guidance) console.error(dim(`  ${guidance}`))
     }
     console.error(dim('  The generated project was kept; resume with:'))
-    printManualSteps(projectName, providerId, post.failedStep === 'install')
+    printManualSteps(projectName, templateId, providerId, post.failedStep === 'install')
     process.exitCode = 1
     return
   }
@@ -180,7 +181,7 @@ async function main(): Promise<void> {
   console.log()
   console.log(`  ${green('✓')} ${actions.runDemo ? 'No-key demo complete.' : 'Dependencies installed.'}`)
   console.log(dim('  npm run demo uses scripted model responses; OMA orchestration runs locally for real.'))
-  printManualSteps(projectName, providerId, false)
+  printManualSteps(projectName, templateId, providerId, false)
   console.log()
 }
 
