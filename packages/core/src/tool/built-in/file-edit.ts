@@ -57,11 +57,11 @@ export const fileEditTool = defineTool({
       return { data: safePath.error, isError: true }
     }
 
-    // Read the existing file.
-    let original: string
+    // Read the existing file. It is edited as bytes: decoding it as UTF-8 and
+    // writing it back would replace every byte that is not valid UTF-8.
+    let original: Buffer
     try {
-      const buffer = await readFile(safePath.path)
-      original = buffer.toString('utf8')
+      original = await readFile(safePath.path)
     } catch (err) {
       const message =
         err instanceof Error ? err.message : 'Unknown error reading file.'
@@ -71,7 +71,8 @@ export const fileEditTool = defineTool({
       }
     }
 
-    const occurrences = countOccurrences(original, input.old_string)
+    const needle = Buffer.from(input.old_string, 'utf8')
+    const occurrences = countOccurrences(original, needle)
 
     if (occurrences === 0) {
       return {
@@ -98,11 +99,16 @@ export const fileEditTool = defineTool({
     // Perform the replacement.
     // Splice rather than String.prototype.replace, which would expand $&, $$,
     // $` and $' in new_string. With one match this replaces just that one.
-    const updated = replaceAllOccurrences(original, input.old_string, input.new_string)
+    const updated = replaceAllOccurrences(
+      original,
+      needle,
+      Buffer.from(input.new_string, 'utf8'),
+      occurrences,
+    )
 
     // Persist the result.
     try {
-      await writeFile(safePath.path, updated, 'utf8')
+      await writeFile(safePath.path, updated)
     } catch (err) {
       const message =
         err instanceof Error ? err.message : 'Unknown error writing file.'
@@ -131,7 +137,7 @@ export const fileEditTool = defineTool({
  * Uses a plain loop to avoid constructing a potentially large regex from
  * untrusted input.
  */
-function countOccurrences(haystack: string, needle: string): number {
+function countOccurrences(haystack: Buffer, needle: Buffer): number {
   if (needle.length === 0) return 0
   let count = 0
   let pos = 0
@@ -147,19 +153,24 @@ function countOccurrences(haystack: string, needle: string): number {
  * without using a regex (avoids regex-special-character escaping issues).
  */
 function replaceAllOccurrences(
-  haystack: string,
-  needle: string,
-  replacement: string,
-): string {
+  haystack: Buffer,
+  needle: Buffer,
+  replacement: Buffer,
+  occurrences: number,
+): Buffer {
   if (needle.length === 0) return haystack
-  const parts: string[] = []
+  // One allocation: an object per match runs out of memory on a file with millions of them.
+  const result = Buffer.allocUnsafe(
+    haystack.length + occurrences * (replacement.length - needle.length),
+  )
   let pos = 0
+  let out = 0
   let next: number
   while ((next = haystack.indexOf(needle, pos)) !== -1) {
-    parts.push(haystack.slice(pos, next))
-    parts.push(replacement)
+    out += haystack.copy(result, out, pos, next)
+    out += replacement.copy(result, out)
     pos = next + needle.length
   }
-  parts.push(haystack.slice(pos))
-  return parts.join('')
+  haystack.copy(result, out, pos)
+  return result
 }

@@ -52,6 +52,9 @@
 
 ### Fixed
 
+- `file_edit` changes only the text it replaces. Before, it rewrote the whole
+  file as UTF-8, so editing a Latin-1 or Windows-1252 file turned every accented
+  character in it into `U+FFFD`, also far from the edit.
 - `restore()` now continues to count toward `maxTokenBudget` and `maxCostBudget`.
   Before, every restore started both at zero, so a run that was stopped for
   approvals or crashed could spend its whole budget again each time. See
