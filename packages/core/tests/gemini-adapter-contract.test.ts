@@ -478,6 +478,21 @@ describe('GeminiAdapter (contract)', () => {
       expect(result.usage).toEqual({ input_tokens: 10, output_tokens: 45 })
     })
 
+    it('counts tool-use prompt tokens as input tokens', async () => {
+      mockGenerateContent.mockResolvedValue({
+        ...makeGeminiResponse([{ text: 'Hello' }]),
+        usageMetadata: {
+          promptTokenCount: 100,
+          toolUsePromptTokenCount: 25,
+          candidatesTokenCount: 12,
+        },
+      })
+
+      const result = await adapter.chat([textMsg('user', 'Hi')], chatOpts())
+
+      expect(result.usage).toEqual({ input_tokens: 125, output_tokens: 12 })
+    })
+
     it('handles missing usageMetadata (defaults to 0)', async () => {
       mockGenerateContent.mockResolvedValue({
         candidates: [{ content: { parts: [{ text: 'ok' }] }, finishReason: 'STOP' }],
@@ -571,6 +586,26 @@ describe('GeminiAdapter (contract)', () => {
 
       const response = events.find(e => e.type === 'done')!.data as LLMResponse
       expect(response.usage).toEqual({ input_tokens: 10, output_tokens: 45 })
+    })
+
+    it('counts tool-use prompt tokens from usageMetadata as input tokens', async () => {
+      mockGenerateContentStream.mockResolvedValue(
+        asyncGen([
+          {
+            candidates: [{ content: { parts: [{ text: 'Hi' }] } }],
+            usageMetadata: { promptTokenCount: 100, toolUsePromptTokenCount: 20, candidatesTokenCount: 2 },
+          },
+          {
+            candidates: [{ content: { parts: [{ text: '!' }] }, finishReason: 'STOP' }],
+            usageMetadata: { promptTokenCount: 100, toolUsePromptTokenCount: 25, candidatesTokenCount: 12 },
+          },
+        ]),
+      )
+
+      const events = await collectEvents(adapter.stream([textMsg('user', 'Hi')], chatOpts()))
+
+      const response = events.find(e => e.type === 'done')!.data as LLMResponse
+      expect(response.usage).toEqual({ input_tokens: 125, output_tokens: 12 })
     })
 
     it('yields done event with correct stop_reason', async () => {
