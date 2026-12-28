@@ -689,6 +689,16 @@
       "level": "beginner"
     },
     {
+      "id": "greenpt",
+      "path": "providers/greenpt.ts",
+      "title": "GreenPT",
+      "description": "Build a REST API with DeepSeek and optionally switch the reviewer to GLM-5.4 on the same EU endpoint.",
+      "section": "models-providers",
+      "capabilities": ["provider-adapter", "openai-compatible", "run-tasks", "task-dependencies"],
+      "format": "script",
+      "level": "beginner"
+    },
+    {
       "id": "moonshot",
       "path": "providers/moonshot.ts",
       "title": "Moonshot AI",
