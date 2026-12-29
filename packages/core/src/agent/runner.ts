@@ -1974,6 +1974,14 @@ export class AgentRunner implements AgentBackend {
       if (lastAssistant !== undefined) {
         finalOutput = extractText(lastAssistant.content)
       }
+      // A turn that only called tools has no text, so look further back in this
+      // run. A cut-off turn stays empty: that is reported as an error.
+      if (finalOutput === '' && !truncated && lastAssistant?.content.some(b => b.type === 'tool_use')) {
+        for (let i = newMessages.length - 1; i >= 0 && finalOutput === ''; i--) {
+          const message = newMessages[i]!
+          if (message.role === 'assistant') finalOutput = extractText(message.content)
+        }
+      }
     }
 
     const runResult: RunResult = {
