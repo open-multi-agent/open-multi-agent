@@ -342,6 +342,52 @@ describe('Scheduler: compatibility strategies', () => {
   )
 })
 
+describe('Scheduler: rotation with constrained tasks', () => {
+  const rotatingStrategies = [
+    'round-robin',
+    'dependency-first',
+    'capability-match',
+  ] satisfies SchedulingStrategy[]
+  // One-letter titles share no keywords, so capability-match scores them zero.
+  const agents: AgentConfig[] = [
+    agent('a'),
+    agent('b'),
+    { ...agent('c'), capabilities: ['sql'] },
+  ]
+  const constrained = (title: string): Task =>
+    pendingTask(title, { requires: { requiredCapabilities: ['sql'] } })
+
+  it.each(rotatingStrategies)(
+    '%s keeps rotating the other agents around a task only one can run',
+    (strategy) => {
+      const tasks = [
+        pendingTask('q'), constrained('r'),
+        pendingTask('s'), constrained('t'),
+        pendingTask('u'), constrained('v'),
+        pendingTask('w'),
+      ]
+
+      const assignments = new Scheduler(strategy).schedule(tasks, agents)
+
+      expect(tasks.map((task) => assignments.get(task.id)))
+        .toEqual(['a', 'c', 'b', 'c', 'a', 'c', 'b'])
+    },
+  )
+
+  it.each(rotatingStrategies)(
+    '%s keeps the rotation across one-task-at-a-time scheduling',
+    (strategy) => {
+      const scheduler = new Scheduler(strategy)
+      const tasks = [
+        pendingTask('q'), constrained('r'), pendingTask('s'), pendingTask('u'),
+      ]
+
+      expect(tasks.map((task) => scheduler.scheduleTask(task, agents, tasks)))
+        .toEqual(['a', 'c', 'b', 'a'])
+    },
+  )
+})
+
 // ---------------------------------------------------------------------------
 // composite
 // ---------------------------------------------------------------------------
