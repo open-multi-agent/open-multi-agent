@@ -173,6 +173,64 @@ describe('runConsensus quorum and rounds', () => {
 })
 
 // ---------------------------------------------------------------------------
+// A judge that fails (429, outage) next to judges that accept
+// ---------------------------------------------------------------------------
+
+describe('a failing judge', () => {
+  const failing = captureAdapter(() => {
+    throw new Error('429 rate limited')
+  })
+  const accepting = captureAdapter(ACCEPT)
+
+  it.each([
+    { onDissent: 'reject', judges: [failing, accepting, accepting], verdict: 'accepted', status: 'ok' },
+    { onDissent: 'reject', judges: [failing, failing, accepting], verdict: 'rejected', status: 'error' },
+    // Kept without quorum, so the failure may be the reason nobody accepted it.
+    { onDissent: 'keep', judges: [failing, failing, accepting], verdict: 'accepted', status: 'error' },
+  ] as const)('runConsensus with onDissent $onDissent: $verdict, status $status', async (c) => {
+    const orch = new OpenMultiAgent()
+    const team = orch.createTeam('t', { name: 't', agents: [] })
+
+    const res = await orch.runConsensus(team, 'go', {
+      proposer: agent('proposer', captureAdapter('answer').adapter),
+      judges: c.judges.map((judge, i) => agent(`judge${i}`, judge.adapter)),
+      quorum: 2,
+      onDissent: c.onDissent,
+    })
+
+    expect(res.verdict).toBe(c.verdict)
+    expect(res.status?.code ?? 'ok').toBe(c.status)
+    expect(res.errorInfo === undefined).toBe(c.status === 'ok')
+    expect(res.dissent.length).toBeGreaterThan(0)
+  })
+
+  it.each([
+    { judges: [failing, accepting, accepting], success: true },
+    { judges: [failing, failing, accepting], success: false },
+  ])('a verified task: run success is $success', async ({ judges, success }) => {
+    const orch = new OpenMultiAgent()
+    const team = orch.createTeam('t', {
+      name: 't',
+      agents: [agent('worker', captureAdapter('task output').adapter)],
+    })
+
+    const res = await orch.runTasks(team, [{
+      title: 'verified',
+      description: 'do work',
+      assignee: 'worker',
+      verify: {
+        judges: judges.map((judge, i) => agent(`judge${i}`, judge.adapter)),
+        quorum: 2,
+        onDissent: 'reject',
+      },
+    }])
+
+    expect(res.success).toBe(success)
+    expect(res.status?.code).toBe(success ? 'ok' : 'error')
+  })
+})
+
+// ---------------------------------------------------------------------------
 // Judge prompting (refute vs lens, judgePrompt override)
 // ---------------------------------------------------------------------------
 
