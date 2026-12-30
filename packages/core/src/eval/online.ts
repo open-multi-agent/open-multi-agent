@@ -500,7 +500,8 @@ export class OnlineEvaluator implements OnlineEvaluationLifecycle {
   }
 
   private schedule(): void {
-    if (this.scheduled !== undefined || this.active > 0) return
+    // With every slot busy, the next worker to finish takes the entry instead.
+    if (this.scheduled !== undefined || this.active >= this.maxConcurrent) return
     this.scheduled = unrefTimer(() => {
       this.scheduled = undefined
       this.startWorkers()
