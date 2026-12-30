@@ -424,6 +424,38 @@ describe('evaluateGate health and warnings', () => {
     expect(explicitBoundary.pass).toBe(true)
   })
 
+  it('fails an aborted report that is missing samples, whatever the scores say', () => {
+    const records = [record('scored', 0), record('scored', 1), record('scorer_error', 1)]
+    const rules = policy(
+      [{ scorer: 'exact', metric: 'avg', min: 0.8, minSamples: 1 }],
+      { maxScorerErrorRate: 1 },
+    )
+    const partial = { ...report({ records, caseCount: 2, repeats: 2 }), aborted: true }
+
+    expect(evaluateGate(partial, rules)).toEqual({
+      pass: false,
+      failures: [{
+        kind: 'insufficient_samples',
+        actual: 2,
+        limit: 4,
+        message: 'Evaluation run was aborted after 2 of 4 samples.',
+      }],
+      warnings: [],
+    })
+  })
+
+  it('judges an aborted report normally when every sample has a record', () => {
+    const records = [record('scored', 0), { ...record('scored', 0), repeat: 2 }]
+    const complete = { ...report({ records, caseCount: 1, repeats: 2 }), aborted: true }
+
+    expect(evaluateGate(complete, policy([
+      { scorer: 'exact', metric: 'avg', min: 0.8 },
+    ])).pass).toBe(true)
+    expect(evaluateGate(complete, policy([
+      { scorer: 'exact', metric: 'avg', min: 0.9 },
+    ])).failures).toEqual([expect.objectContaining({ kind: 'threshold' })])
+  })
+
   it('allows an empty threshold list and warns when baseline rules lack a report', () => {
     const verdict = evaluateGate(
       report(),

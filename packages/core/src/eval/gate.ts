@@ -226,6 +226,12 @@ function thresholdFailures(
   return failures
 }
 
+/** Samples with at least one record. An aborted run never started the others. */
+function recordedSampleCount(report: EvalRunReport): number {
+  return new Set(report.records.map((record) =>
+    JSON.stringify([record.caseId, record.repeat]))).size
+}
+
 function scorerVersion(report: EvalRunReport, scorer: string): string | undefined {
   return report.aggregates.find((aggregate) => aggregate.scorer.name === scorer)?.scorer.version
 }
@@ -274,6 +280,18 @@ export function evaluateGate(
   }
 
   const sampleCount = report.caseCount * report.repeats
+  if (report.aborted === true) {
+    const recordedCount = recordedSampleCount(report)
+    if (recordedCount < sampleCount) {
+      failures.push({
+        kind: 'insufficient_samples',
+        actual: recordedCount,
+        limit: sampleCount,
+        message: `Evaluation run was aborted after ${recordedCount} of ${sampleCount} samples.`,
+      })
+    }
+  }
+
   const targetErrorRate = sampleCount === 0 ? 0 : report.totals.targetErrors / sampleCount
   const maxTargetErrorRate = validatedPolicy.maxTargetErrorRate ?? 0
   if (targetErrorRate > maxTargetErrorRate) {
