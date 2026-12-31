@@ -180,6 +180,52 @@ describe('BatchingTraceSink delivery lifecycle', () => {
     expect(retried.getStats().retried).toBe(1)
   })
 
+  it('honors retryAfterMs as a minimum delay even when retryJitter is enabled', async () => {
+    vi.useFakeTimers()
+    vi.spyOn(Math, 'random').mockReturnValue(0)
+    try {
+      let calls = 0
+      const sink = new BatchingTraceSink(exporter(async (records) => {
+        calls++
+        return calls === 1
+          ? { status: 'retryable', exported: 0, retryAfterMs: 1_000, code: 'RATE_LIMIT' }
+          : { status: 'success', exported: records.length }
+      }), sinkOptions({ retryJitter: true, retryDelayMs: 10, maxRetries: 1, exportTimeoutMs: 5_000 }))
+
+      sink.emit(end())
+      const flush = sink.forceFlush({ timeoutMs: 5_000 })
+
+      await vi.advanceTimersByTimeAsync(999)
+      expect(calls).toBe(1)
+
+      await vi.advanceTimersByTimeAsync(1)
+      await expect(flush).resolves.toMatchObject({ status: 'ok', exported: 1, failed: 0 })
+      expect(calls).toBe(2)
+
+      // Without retryAfterMs, jitter still applies to the configured backoff.
+      let backoffCalls = 0
+      const backoffSink = new BatchingTraceSink(exporter(async (records) => {
+        backoffCalls++
+        return backoffCalls === 1
+          ? { status: 'retryable', exported: 0, code: 'RATE_LIMIT' }
+          : { status: 'success', exported: records.length }
+      }), sinkOptions({ retryJitter: true, retryDelayMs: 100, maxRetries: 1, exportTimeoutMs: 5_000 }))
+
+      backoffSink.emit(end())
+      const backoffFlush = backoffSink.forceFlush({ timeoutMs: 5_000 })
+
+      await vi.advanceTimersByTimeAsync(49)
+      expect(backoffCalls).toBe(1)
+
+      await vi.advanceTimersByTimeAsync(1)
+      await expect(backoffFlush).resolves.toMatchObject({ status: 'ok', exported: 1, failed: 0 })
+      expect(backoffCalls).toBe(2)
+    } finally {
+      vi.restoreAllMocks()
+      vi.useRealTimers()
+    }
+  })
+
   it('enforces record-count and byte bounds with consistent stats', async () => {
     const delivered: TraceRecord[] = []
     const byCount = new BatchingTraceSink(exporter(async (records) => {

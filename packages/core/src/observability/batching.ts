@@ -378,13 +378,14 @@ export class BatchingTraceSink implements TraceSink {
       if (result.status === 'retryable' && retry < this.options.maxRetries) {
         retry++
         this.mutable.retried += remaining.length
-        const nominal = result.retryAfterMs ?? Math.min(
+        const backoff = Math.min(
           this.options.retryDelayMs * this.options.retryBackoff ** (retry - 1),
           this.options.maxRetryDelayMs,
         )
-        const delay = this.options.retryJitter
-          ? Math.floor(nominal / 2 + Math.random() * nominal / 2)
-          : nominal
+        const jittered = this.options.retryJitter
+          ? Math.floor(backoff / 2 + Math.random() * backoff / 2)
+          : backoff
+        const delay = Math.max(jittered, result.retryAfterMs ?? 0)
         this.diagnostics.report('export_failed', 'Trace exporter reported a retryable delivery failure.')
         await abortableDelay(delay)
         continue
