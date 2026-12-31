@@ -1491,7 +1491,12 @@ export async function executeQueue(
               await saveRunCheckpoint(queue, ctx)
             }
             const { resumeState: _resumeState, ...freshRunOptions } = runOptions
-            const attemptRunOptions = attempt === 1 ? runOptions : freshRunOptions
+            let streamedFailure: AgentRunResult | undefined
+            const attemptRunOptions: Partial<RunOptions> = {
+              ...(attempt === 1 ? runOptions : freshRunOptions),
+              traceAgentAttempt: attempt,
+              onStreamFailure: streamCallback ? result => { streamedFailure = result } : undefined,
+            }
             const activeRouteIndex = Math.min(routeIndex, routedAgents.length - 1)
             const routedAgent = routedAgents.length > 0
               ? routedAgents[activeRouteIndex]
@@ -1499,36 +1504,29 @@ export async function executeQueue(
             const activeConfig = routedConfigs.length > 0
               ? routedConfigs[activeRouteIndex]!
               : workerBaseConfig
+            let attemptResult: AgentRunResult
             try {
               streamedErrorInfo = undefined
-              const attemptResult = routedAgent
-                ? await pool.runEphemeral(
-                    routedAgent,
-                    prompt,
-                    { ...attemptRunOptions, traceAgentAttempt: attempt },
-                    streamCallback,
-                  )
-                : await pool.run(
-                    assignee,
-                    prompt,
-                    { ...attemptRunOptions, traceAgentAttempt: attempt },
-                    streamCallback,
-                  )
-              attemptUsages.push({ usage: attemptResult.tokenUsage, config: activeConfig })
-              lastFailureWasRetryableProviderError =
-                !attemptResult.success
-                && attemptResult.errorInfo?.kind === 'provider'
-                && attemptResult.errorInfo.retryable === true
-              return attemptResult
+              attemptResult = routedAgent
+                ? await pool.runEphemeral(routedAgent, prompt, attemptRunOptions, streamCallback)
+                : await pool.run(assignee, prompt, attemptRunOptions, streamCallback)
             } catch (error) {
-              // Streaming errors are thrown by AgentPool after they have been
-              // forwarded through onAgentStream. Use the source classification
-              // attached by Agent rather than inferring it from the raw Error.
-              lastFailureWasRetryableProviderError =
-                streamedErrorInfo?.kind === 'provider'
-                && streamedErrorInfo.retryable === true
-              throw error
+              // AgentPool rethrows the streamed error. A rejected afterRun already
+              // has a completed result to account for just like a non-streamed run.
+              if (!streamedFailure || streamedFailure.error !== error) {
+                lastFailureWasRetryableProviderError =
+                  streamedErrorInfo?.kind === 'provider'
+                  && streamedErrorInfo.retryable === true
+                throw error
+              }
+              attemptResult = streamedFailure
             }
+            attemptUsages.push({ usage: attemptResult.tokenUsage, config: activeConfig })
+            lastFailureWasRetryableProviderError =
+              !attemptResult.success
+              && attemptResult.errorInfo?.kind === 'provider'
+              && attemptResult.errorInfo.retryable === true
+            return attemptResult
           },
           task,
           (retryData) => {

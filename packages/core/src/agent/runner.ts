@@ -13,6 +13,7 @@
  */
 
 import type {
+  AgentRunResult,
   LLMMessage,
   ContentBlock,
   TextBlock,
@@ -250,6 +251,8 @@ export interface RunOptions {
   readonly onApprovalPrepare?: () => void | Promise<void>
   /** Internal notification used to remove a reviewed request after commit. */
   readonly onApprovalConsumed?: (requestId: string) => void | Promise<void>
+  /** Internal: retain a failed attempt for task accounting without changing stream events. */
+  readonly onStreamFailure?: (result: AgentRunResult) => void
   /**
    * Fired when the runner detects a potential configuration issue.
    * For example, when a model appears to ignore tool definitions.

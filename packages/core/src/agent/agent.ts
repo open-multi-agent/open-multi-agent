@@ -508,6 +508,8 @@ export class Agent {
     let callerAbort: AbortSignal | undefined
     let mergedAbort: MergedAbortSignal | undefined
     let failureKind: TraceErrorKind | undefined
+    // Agent state is cumulative. A rejected result still costs this attempt's usage.
+    let completedUsage: TokenUsage = ZERO_USAGE
 
     try {
       // --- beforeRun hook ---
@@ -583,6 +585,7 @@ export class Agent {
         )
         if (this.config.afterRun) {
           failureKind = 'callback'
+          completedUsage = budgetResult.tokenUsage
           budgetResult = await this.config.afterRun(budgetResult)
           failureKind = undefined
         }
@@ -651,6 +654,7 @@ export class Agent {
       // --- afterRun hook ---
       if (this.config.afterRun) {
         failureKind = 'callback'
+        completedUsage = agentResult.tokenUsage
         agentResult = await this.config.afterRun(agentResult)
         failureKind = undefined
       }
@@ -681,7 +685,7 @@ export class Agent {
         errorInfo: classified.errorInfo,
         output: error.message,
         messages: [],
-        tokenUsage: ZERO_USAGE,
+        tokenUsage: completedUsage,
         toolCalls: [],
         structured: undefined,
         // Preserve the structured error (e.g. a provider APIError with `.status`)
@@ -924,6 +928,7 @@ export class Agent {
     let callerAbort: AbortSignal | undefined
     let mergedAbort: MergedAbortSignal | undefined
     let failureKind: TraceErrorKind | undefined
+    let completedUsage: TokenUsage | undefined
 
     try {
       // --- beforeRun hook ---
@@ -1024,6 +1029,7 @@ export class Agent {
           if (agentResult.status?.code !== 'suspended') {
             if (this.config.afterRun) {
               failureKind = 'callback'
+              completedUsage = agentResult.tokenUsage
               agentResult = await this.config.afterRun(agentResult)
               failureKind = undefined
             }
@@ -1078,18 +1084,20 @@ export class Agent {
               provider: this.config.provider,
             })
       if (!agentTraceEmitted) {
-        this.emitAgentTrace(effectiveTraceOptions, agentStartMs, {
+        const errorResult: AgentRunResult = {
           success: false,
           identity,
           status: classified.status,
           errorInfo: classified.errorInfo,
           output: error.message,
           messages: [],
-          tokenUsage: ZERO_USAGE,
+          tokenUsage: completedUsage ?? ZERO_USAGE,
           toolCalls: [],
           structured: undefined,
           error,
-        })
+        }
+        this.emitAgentTrace(effectiveTraceOptions, agentStartMs, errorResult)
+        if (completedUsage) callerOptions?.onStreamFailure?.(errorResult)
       }
       yield { type: 'error', data: error, errorInfo: classified.errorInfo } satisfies StreamEvent
     } finally {
