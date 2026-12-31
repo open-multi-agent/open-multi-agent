@@ -88,6 +88,20 @@ describe('token budget enforcement', () => {
     expect(events.some(e => e.type === 'budget_exceeded')).toBe(true)
   })
 
+  it('keeps usage when afterRun rejects an over-budget result', async () => {
+    const usage = { input_tokens: 20, output_tokens: 15 }
+    mockAdapterUsage = [usage]
+    const reject = vi.fn(() => { throw new Error('budget result rejected') })
+    const oma = new OpenMultiAgent({ defaultModel: 'mock-model' })
+
+    const result = await oma.runAgent({ ...agentConfig('solo', 30), afterRun: reject }, 'test')
+
+    expect(reject).toHaveBeenCalledWith(expect.objectContaining({ budgetExceeded: true }))
+    expect(result.success).toBe(false)
+    expect(result.output).toContain('budget result rejected')
+    expect(result.tokenUsage).toEqual(usage)
+  })
+
   it('enforces orchestrator cost budget in runAgent', async () => {
     mockAdapterResponses = ['over cost budget']
     mockAdapterUsage = [{ input_tokens: 20, output_tokens: 15 }]
