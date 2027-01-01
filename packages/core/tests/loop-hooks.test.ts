@@ -113,7 +113,7 @@ const planned = (plans: Record<number, ModelCallPlan>) => {
 // ---------------------------------------------------------------------------
 
 describe('without loop hooks', () => {
-  it('never streams, ignores a failed checkpoint, and reports a failed run as before', async () => {
+  it('never streams, ignores a failed checkpoint, and reports only the usage of a failed run', async () => {
     const { adapter, stream, chat } = scripted((n) => {
       if (n === 1) return call(['c1', 'work'])
       throw Object.assign(new Error('503'), { status: 503 })
@@ -126,7 +126,7 @@ describe('without loop hooks', () => {
     expect(chat).toHaveBeenCalledTimes(2)
     expect(onCheckpoint).toHaveBeenCalledTimes(3)
     expect(result).toMatchObject({
-      success: false, output: '503', messages: [], toolCalls: [], tokenUsage: { input_tokens: 0, output_tokens: 0 },
+      success: false, output: '503', messages: [], toolCalls: [], tokenUsage: USAGE,
     })
   })
 

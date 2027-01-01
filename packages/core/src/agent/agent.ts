@@ -60,7 +60,7 @@ import type {
 } from '../types.js'
 import { emitTrace, generateSpanId } from '../utils/trace.js'
 import { mergeAbortSignals, type MergedAbortSignal } from '../utils/abort.js'
-import { addUsage, cacheReadAttribute } from '../utils/usage.js'
+import { addUsage, cacheReadAttribute, subtractUsage } from '../utils/usage.js'
 import { createRunIdentity } from '../observability/identity.js'
 import { classifyRunFailure, statusOnly } from '../observability/status.js'
 import { DurableApprovalError } from '../approval/durable.js'
@@ -535,7 +535,6 @@ export class Agent {
     // Agent state is cumulative. A rejected result still costs this attempt's usage.
     let completedUsage: TokenUsage = ZERO_USAGE
     let reached: ReachedRun | undefined
-    const usageBefore = this.state.tokenUsage
 
     try {
       // --- beforeRun hook ---
@@ -585,13 +584,19 @@ export class Agent {
           loopHooks: observeFailure(callerOptions.loopHooks, (run, source) => {
             reached = run
             failureKind = source
-            this.state.tokenUsage = addUsage(usageBefore, run.tokenUsage)
           }),
         } : {}),
+        onFailedUsage: (usage) => {
+          // Other runs of this agent may have added to the total meanwhile.
+          const added = subtractUsage(usage, completedUsage)
+          this.state.tokenUsage = addUsage(this.state.tokenUsage, added)
+          completedUsage = usage
+        },
       }
       effectiveTraceOptions = runOptions
 
       const result = await backend.run(messages, runOptions)
+      completedUsage = result.tokenUsage
       this.state.tokenUsage = addUsage(this.state.tokenUsage, result.tokenUsage)
 
       if (result.suspended) {
@@ -827,7 +832,7 @@ export class Agent {
     // The correction is the next turn of this conversation, not another resume.
     // With `resumeState` the runner would start over from the checkpoint and run
     // the calls it holds, approved ones included, a second time.
-    const { resumeState, onCheckpoint, loopHooks, ...retryOptions } = runOptions
+    const { resumeState, onCheckpoint, loopHooks, onFailedUsage, ...retryOptions } = runOptions
     const retryMessages: LLMMessage[] = [
       // A restored agent continued the conversation in its checkpoint. That one
       // has what `beforeRun` changed; the hook does not run again on restore.
@@ -849,7 +854,8 @@ export class Agent {
           toolCalls: [...result.toolCalls, ...state.toolCalls],
         }),
       } : {}),
-      // The same holds for what a failed correction had reached.
+      // The same holds for what a failed correction had used and reached.
+      onFailedUsage: (usage) => onFailedUsage?.(addUsage(result.tokenUsage, usage)),
       ...(loopHooks ? {
         loopHooks: {
           ...loopHooks,
@@ -985,7 +991,6 @@ export class Agent {
     let failureKind: TraceErrorKind | undefined
     let completedUsage: TokenUsage | undefined
     let reached: ReachedRun | undefined
-    const usageBefore = this.state.tokenUsage
 
     try {
       // --- beforeRun hook ---
@@ -1023,15 +1028,21 @@ export class Agent {
           loopHooks: observeFailure(callerOptions.loopHooks, (run, source) => {
             reached = run
             failureKind = source
-            this.state.tokenUsage = addUsage(usageBefore, run.tokenUsage)
           }),
         } : {}),
+        onFailedUsage: (usage) => {
+          // Other runs of this agent may have added to the total meanwhile.
+          const added = subtractUsage(usage, completedUsage ?? ZERO_USAGE)
+          this.state.tokenUsage = addUsage(this.state.tokenUsage, added)
+          completedUsage = usage
+        },
       }
       effectiveTraceOptions = runOptions
 
       for await (const event of backend.stream(messages, runOptions)) {
         if (event.type === 'done') {
           const result = event.data as RunResult
+          completedUsage = result.tokenUsage
           this.state.tokenUsage = addUsage(this.state.tokenUsage, result.tokenUsage)
 
           let agentResult: AgentRunResult
@@ -1126,13 +1137,13 @@ export class Agent {
             errorInfo: classified.errorInfo,
             output: error.message,
             messages: reached?.messages ?? [],
-            tokenUsage: reached?.tokenUsage ?? ZERO_USAGE,
+            tokenUsage: reached?.tokenUsage ?? completedUsage ?? ZERO_USAGE,
             toolCalls: reached?.toolCalls ?? [],
             structured: undefined,
             error,
           }
           this.emitAgentTrace(runOptions, agentStartMs, errorResult)
-          if (reached) callerOptions?.onStreamFailure?.(errorResult)
+          if (reached || completedUsage) callerOptions?.onStreamFailure?.(errorResult)
           agentTraceEmitted = true
           yield { ...event, errorInfo: classified.errorInfo } satisfies StreamEvent
           continue

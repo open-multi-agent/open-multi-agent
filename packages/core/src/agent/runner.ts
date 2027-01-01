@@ -263,6 +263,11 @@ export interface RunOptions {
   /** Internal: retain a failed attempt for task accounting without changing stream events. */
   readonly onStreamFailure?: (result: AgentRunResult) => void
   /**
+   * Internal: what a run used before it failed, told to the Agent just before
+   * the error. Custom backends may ignore it.
+   */
+  readonly onFailedUsage?: (usage: TokenUsage) => void
+  /**
    * Internal: openings in the loop for an experimental session layer, see
    * {@link LoopHooks}. Absent, the loop behaves as if they did not exist. Custom
    * backends may ignore it.
@@ -1603,9 +1608,10 @@ export class AgentRunner implements AgentBackend {
       ? undefined
       : new RunScopedShellExecutor(this.options.shellExecutor)
     let streamError: Error | undefined
-    /** Tell the hooks what the run had reached. A successor reports for itself. */
+    /** Tell the Agent and the hooks what the run had reached. A successor reports for itself. */
     const reportFailure = (): void => {
       if (successor) return
+      options.onFailedUsage?.(totalUsage)
       hooks?.hooks.onFailure?.({
         messages: newMessages,
         output: finalOutput,

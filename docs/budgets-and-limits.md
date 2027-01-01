@@ -269,9 +269,10 @@ For task retry, a budget outcome is **terminal**: `errorInfo.retryable` is
   `phase: 'agent'`.
 - **`runTeam()` / `runTasks()`** enforce the run ceiling at task boundaries:
   each attempt's usage is recorded after the task settles, so retry usage
-  counts toward the budget. Worker agents do **not** inherit the run ceiling
-  into their own config; an `AgentConfig.maxTokenBudget` on a worker bounds
-  that one agent run, and the run ceiling bounds the whole DAG.
+  counts toward the budget. So do the model calls an attempt completed before
+  one failed. Worker agents do **not** inherit the run ceiling into their own
+  config; an `AgentConfig.maxTokenBudget` on a worker bounds that one agent
+  run, and the run ceiling bounds the whole DAG.
 - **The `runTeam()` short circuit** resolves the selected agent's ceiling
   against the run ceiling exactly like `runAgent()` does.
 - **The coordinator** checks the budget before decomposition output is priced

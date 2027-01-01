@@ -83,7 +83,7 @@ export type ModelCallPlan =
  * them ends the run with that error.
  *
  * With any of them set, a failed run also reports what it had reached: its
- * result carries the messages, tool calls, and usage so far.
+ * result carries the messages and tool calls so far, and not only the usage.
  */
 export interface LoopHooks {
   /** Receives each piece of a response as it arrives. Makes the loop stream. */
