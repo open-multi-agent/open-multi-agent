@@ -3,7 +3,7 @@
  * every tool call is in it, also when a provider uses the same call id again.
  */
 
-import { appendFile, mkdtemp, open, readFile, rm } from 'node:fs/promises'
+import { appendFile, chmod, mkdtemp, open, readFile, rm } from 'node:fs/promises'
 import type { FileHandle } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -75,6 +75,16 @@ describe('JsonlRunJournal after a write that was cut off', () => {
 
   it('leaves a file that ends in a whole line as it is', async () => {
     expect(await goOn('')).toEqual([event(1), event(8), event(9)])
+  })
+
+  it('still writes to a file that may only be appended to', async () => {
+    await appendFile(path, lineOf(event(1)))
+    await chmod(path, 0o200)
+    const journal = new JsonlRunJournal(path, { flushIntervalMs: 0 })
+    await journal.append([event(2)])
+    await journal.close()
+    await chmod(path, 0o600)
+    expect(await new JsonlRunJournal(path).readFrom(0)).toEqual([event(1), event(2)])
   })
 
   it('goes on in the same process when the disk was full for a while', async () => {

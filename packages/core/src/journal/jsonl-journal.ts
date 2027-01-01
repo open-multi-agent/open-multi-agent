@@ -251,7 +251,9 @@ async function endWithWholeLine(path: string): Promise<void> {
     // Not the handle that appends: Windows does not let that one truncate.
     handle = await open(path, 'r+')
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return
+    // Nothing to mend, or a file that may only be appended to, like a protected
+    // audit log. That one is written to as it is.
+    if (['ENOENT', 'EACCES', 'EPERM'].includes((error as NodeJS.ErrnoException).code ?? '')) return
     throw error
   }
   try {
