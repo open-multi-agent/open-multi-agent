@@ -70,7 +70,7 @@ const team = oma.createTeam('research-team', {
   sharedMemory: true,
 })
 
-const result = await oma.runTeam(team, 'Compare three approaches and recommend one.')
+const result = await oma.runTeam(team, 'Compare three approaches and recommend one.', { mode: 'team' })
 
 // 以上代码没有声明任何任务图，任务 DAG 由 Coordinator 在运行时生成，
 // 运行结束后整个过程都是可以读回的数据。

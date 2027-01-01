@@ -71,7 +71,7 @@ const team = oma.createTeam('research-team', {
   sharedMemory: true,
 })
 
-const result = await oma.runTeam(team, 'Compare three approaches and recommend one.')
+const result = await oma.runTeam(team, 'Compare three approaches and recommend one.', { mode: 'team' })
 
 // Nothing above declares a task graph. The coordinator planned one at runtime,
 // and the finished run is data you can read back.
