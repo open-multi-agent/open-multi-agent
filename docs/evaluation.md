@@ -465,7 +465,8 @@ needed and supports:
 - `junit`: one testcase per record. `pass: false` becomes `<failure>`;
   `scorer_error` and `target_error` become `<error>`; records without `pass`
   and without an error are successful testcases. XML names and messages are
-  fully escaped.
+  fully escaped, and characters that XML 1.0 does not allow, such as the ESC of
+  an ANSI color code, become `U+FFFD`.
 
 `loadGatePolicy()` and `loadEvalReport()` validate their schema-versioned JSON
 contracts and report the resolved file path plus the first invalid field. Loaded

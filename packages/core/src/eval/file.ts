@@ -346,8 +346,12 @@ function markdownReport(report: EvalRunReport): string {
   return lines.join('\n')
 }
 
+// Everything outside the XML 1.0 `Char` production. Parsers refuse these even as `&#x1B;`.
+const XML_INVALID_CHARS = /[^\t\n\r\u0020-\uD7FF\uE000-\uFFFD\u{10000}-\u{10FFFF}]/gu
+
 function xmlEscape(value: unknown): string {
   return String(value)
+    .replace(XML_INVALID_CHARS, '\uFFFD')
     .replaceAll('&', '&amp;')
     .replaceAll('<', '&lt;')
     .replaceAll('>', '&gt;')

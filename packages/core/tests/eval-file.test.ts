@@ -337,4 +337,32 @@ describe('writeEvalReport', () => {
     expect(xml).toContain('<error message="judge &lt;&amp;&quot;&apos; failed">')
     expect(xml).toContain('<testcase')
   })
+
+  it('replaces characters that XML 1.0 does not allow in JUnit names and messages', async () => {
+    const fixture = reportFixture()
+    const report: EvalRunReport = {
+      ...fixture,
+      evalSet: { name: 'set\u0000', version: '1.0.0' },
+      records: fixture.records.map((record) => {
+        if (record.recordId === 'record-1') {
+          return { ...record, caseId: 'passing\u0008', scorer: { name: 'exact\uFFFF' } }
+        }
+        if (record.recordId === 'record-2') return { ...record, reason: 'tab\tline\nemoji 😀 \u000B' }
+        if (record.recordId === 'record-3') {
+          return { ...record, error: { ...record.error!, message: '\u001b[31mError:\u001b[39m <failed>' } }
+        }
+        return record
+      }),
+    }
+    const path = join(await temporaryDirectory(), 'report.junit.xml')
+
+    await writeEvalReport(report, { format: 'junit', path })
+
+    const xml = await readFile(path, 'utf8')
+    expect(xml).not.toMatch(/[^\t\n\r\u0020-\uD7FF\uE000-\uFFFD\u{10000}-\u{10FFFF}]/u)
+    expect(xml).toContain('<testsuite name="set\uFFFD@1.0.0"')
+    expect(xml).toContain('<testcase name="passing\uFFFD#r1 · exact\uFFFD" classname="set\uFFFD"')
+    expect(xml).toContain('>tab\tline\nemoji 😀 \uFFFD</failure>')
+    expect(xml).toContain('>\uFFFD[31mError:\uFFFD[39m &lt;failed&gt;</error>')
+  })
 })
