@@ -59,6 +59,14 @@ import type {
 import { canonicalJsonHash } from '../journal/hash.js'
 import type { JournalRecorder } from '../journal/journal.js'
 import { bindsThinkingToHistory } from '../llm/anthropic-models.js'
+import {
+  groupIntoTurns,
+  planSummary,
+  slideWindow,
+  stripMediaBlocksForSummary,
+  SUMMARY_PROMPT,
+  type SummarizedHistory,
+} from './compaction.js'
 import { LoopDetector } from './loop-detector.js'
 import {
   cutOffToolCallId,
@@ -97,7 +105,6 @@ import { createApprovalRequest, DurableApprovalError } from '../approval/durable
 import {
   copyToolResultContent,
   modelOutputFromToolResult,
-  stripToolResultMedia,
   summarizeToolResultContent,
   toolResultContentSize,
   toolResultHasMedia,
@@ -399,107 +406,6 @@ function stringifyToolContent(value: unknown): string {
 /** Extract every ToolUseBlock from a content array. */
 function extractToolUseBlocks(content: readonly ContentBlock[]): ToolUseBlock[] {
   return content.filter((b): b is ToolUseBlock => b.type === 'tool_use')
-}
-
-/**
- * Boundaries (`startIndex` inclusive, `endIndex` exclusive) of a single
- * atomic conversation turn within a flat message array.
- */
-interface Turn {
-  startIndex: number
-  endIndex: number
-}
-
-/**
- * Group a flat message array into atomic turns so context-management
- * strategies can split on safe boundaries.
- *
- * A turn is one of:
- *   - a single user / assistant text message, or
- *   - an assistant message containing one or more `tool_use` blocks plus the
- *     immediately following user messages that contain only the matching
- *     `tool_result` blocks (kept together so the call and its results can
- *     never be dropped apart).
- *
- * Splitting on turn boundaries — instead of slicing by raw message count —
- * prevents orphaned `tool_use_id` references that the Anthropic and OpenAI
- * APIs reject. Modelled on `groupIntoTurns` from the context-chef library.
- */
-function groupIntoTurns(messages: LLMMessage[]): Turn[] {
-  const turns: Turn[] = []
-  let i = 0
-  while (i < messages.length) {
-    const msg = messages[i]!
-    const hasToolUse =
-      msg.role === 'assistant' && msg.content.some(b => b.type === 'tool_use')
-    if (hasToolUse) {
-      const start = i
-      const toolUseIds = new Set(msg.content
-        .filter(b => b.type === 'tool_use')
-        .map(b => b.id))
-      i++
-      // Absorb the matching tool_result user message, when present.
-      if (
-        i < messages.length
-        && messages[i]!.role === 'user'
-        && messages[i]!.content.some(b => b.type === 'tool_result')
-      ) {
-        i++
-        // Caller-owned histories may deliver results for one assistant turn
-        // in separate user messages. Keep the remaining matching results
-        // atomic with that turn, but stop before ordinary user input.
-        while (
-          i < messages.length
-          && messages[i]!.role === 'user'
-          && messages[i]!.content.length > 0
-          && messages[i]!.content.every(b =>
-            b.type === 'tool_result' && toolUseIds.has(b.tool_use_id))
-        ) {
-          i++
-        }
-      }
-      turns.push({ startIndex: start, endIndex: i })
-    } else {
-      turns.push({ startIndex: i, endIndex: i + 1 })
-      i++
-    }
-  }
-  return turns
-}
-
-/**
- * Replace media blocks with text placeholders so binary attachment data
- * never leaks into the summarisation prompt.
- *
- * `summarizeMessages` flattens old turns via `JSON.stringify(message)` and
- * inlines the result into a text user-message it ships to the summary model.
- * For an `ImageBlock` or `VideoBlock`, that serialisation includes the full
- * base64 payload — a 1MB attachment would balloon the "compression" call by
- * ~250k tokens, defeating its purpose and risking context-limit rejection. An
- * inline video is larger still.
- *
- * The placeholder still tells the summariser that media was present at this
- * turn, so the produced summary can reference it. Modelled on chef Janitor's
- * `stripAttachmentsForCompression`.
- */
-function stripMediaBlocksForSummary(messages: LLMMessage[]): LLMMessage[] {
-  return messages.map((msg) => {
-    if (!msg.content.some(b =>
-      b.type === 'image' || b.type === 'video' || (b.type === 'tool_result' && toolResultHasMedia(b.content)))) return msg
-    const newContent: ContentBlock[] = msg.content.map((block) => {
-      if (block.type === 'image') {
-        return { type: 'text', text: `[image: ${block.source.media_type}]` } satisfies TextBlock
-      }
-      if (block.type === 'video') {
-        return { type: 'text', text: `[video: ${block.source.media_type}]` } satisfies TextBlock
-      }
-      if (block.type === 'tool_result' && toolResultHasMedia(block.content)) {
-        return { ...block, content: stripToolResultMedia(block.content) }
-      }
-      return block
-    })
-    return { role: msg.role, content: newContent }
-  })
 }
 
 const ZERO_USAGE: TokenUsage = { input_tokens: 0, output_tokens: 0 }
@@ -1003,7 +909,6 @@ export class AgentRunner implements AgentBackend {
     turns: number,
     options: RunOptions,
     rewrite: ContextRewriteDraft | undefined,
-    hooks: HookedRun | undefined,
   ): Promise<{ messages: LLMMessage[]; usage: TokenUsage }> {
     if (contextTokens <= maxTokens || messages.length < 4) {
       return { messages, usage: ZERO_USAGE }
@@ -1074,44 +979,19 @@ export class AgentRunner implements AgentBackend {
       return { messages: [firstUser, ...mergedRecent], usage: ZERO_USAGE }
     }
 
-    const summaryPrompt = [
-      'Summarize the following conversation history for an LLM.',
-      '- Preserve user goals, constraints, and decisions.',
-      '- Keep key tool outputs and unresolved questions.',
-      '- Use concise bullets.',
-      '- Do not fabricate details.',
-    ].join('\n')
-
     const summaryInput: LLMMessage[] = [
       {
         role: 'user',
         content: [
-          { type: 'text', text: summaryPrompt },
+          { type: 'text', text: SUMMARY_PROMPT },
           { type: 'text', text: `\n\nConversation:\n${oldSignature}` },
         ],
       },
     ]
 
-    const summaryOptions: LLMChatOptions = {
-      ...baseChatOptions,
-      model: summaryModel ?? this.options.model,
-      tools: undefined,
-      // A one-off request: nothing would read this prefix back from cache.
-      promptCaching: false,
-    }
-
-    const summaryResponse = await this.callModel(
-      summaryInput, summaryOptions, options, 'summary', turns, hooks,
+    const { text: summaryText, usage, model } = await this.askForSummary(
+      summaryInput, summaryModel, baseChatOptions, turns, options, undefined,
     )
-
-    if (hitOutputLimit(summaryResponse.stop_reason)) {
-      options.onWarning?.(
-        `Agent "${this.options.agentName ?? 'unknown'}" reached `
-        + `${describeOutputLimit(summaryOptions.maxTokens)} while summarizing its history. `
-        + 'The summary may be missing or incomplete.',
-      )
-    }
-    const summaryText = extractText(summaryResponse.content).trim()
     const summaryPrefix = summaryText.length > 0
       ? `[Conversation summary]\n${summaryText}`
       : '[Conversation summary unavailable]'
@@ -1128,14 +1008,43 @@ export class AgentRunner implements AgentBackend {
         block: derived.block,
         sources: oldPortion.flatMap((message) => message.content),
       })
-      rewrite.detail = {
-        summaryModel: summaryOptions.model,
-        usage: { ...summaryResponse.usage },
-      }
+      rewrite.detail = { summaryModel: model, usage: { ...usage } }
+    }
+    return { messages: [firstUser, ...mergedRecent], usage }
+  }
+
+  /** Send one request for a summary, whatever it is of. */
+  private async askForSummary(
+    input: LLMMessage[],
+    summaryModel: string | undefined,
+    baseChatOptions: LLMChatOptions,
+    turns: number,
+    options: RunOptions,
+    hooks: HookedRun | undefined,
+  ): Promise<{ readonly text: string; readonly usage: TokenUsage; readonly model: string }> {
+    const summaryOptions: LLMChatOptions = {
+      ...baseChatOptions,
+      model: summaryModel ?? this.options.model,
+      tools: undefined,
+      // A one-off request: nothing would read this prefix back from cache.
+      promptCaching: false,
+    }
+
+    const summaryResponse = await this.callModel(
+      input, summaryOptions, options, 'summary', turns, hooks,
+    )
+
+    if (hitOutputLimit(summaryResponse.stop_reason)) {
+      options.onWarning?.(
+        `Agent "${this.options.agentName ?? 'unknown'}" reached `
+        + `${describeOutputLimit(summaryOptions.maxTokens)} while summarizing its history. `
+        + 'The summary may be missing or incomplete.',
+      )
     }
     return {
-      messages: [firstUser, ...mergedRecent],
+      text: extractText(summaryResponse.content).trim(),
       usage: summaryResponse.usage,
+      model: summaryOptions.model,
     }
   }
 
@@ -1148,8 +1057,19 @@ export class AgentRunner implements AgentBackend {
     options: RunOptions,
     rewrite: ContextRewriteDraft | undefined,
     hooks: HookedRun | undefined,
-  ): Promise<{ messages: LLMMessage[]; usage: TokenUsage }> {
+    lastRequest: InFlightTaskCheckpoint['lastRequest'],
+  ): Promise<{ messages: LLMMessage[]; usage: TokenUsage; summary?: SummarizedHistory }> {
     if (strategy.type === 'sliding-window') {
+      if (hooks !== undefined) {
+        const window = slideWindow(messages, strategy.maxTurns)
+        if (window === undefined) return { messages, usage: ZERO_USAGE }
+        if (rewrite) {
+          rewrite.droppedBlocks.push(...window.dropped)
+          rewrite.replacements.push({ block: window.notice, sources: window.dropped })
+          rewrite.detail = { droppedTurns: window.droppedTurns }
+        }
+        return { messages: window.messages, usage: ZERO_USAGE }
+      }
       return {
         messages: this.truncateToSlidingWindow(messages, strategy.maxTurns, rewrite),
         usage: ZERO_USAGE,
@@ -1159,6 +1079,22 @@ export class AgentRunner implements AgentBackend {
     const contextTokens = estimateTokens(messages) + shortfall
 
     if (strategy.type === 'summarize') {
+      if (hooks !== undefined) {
+        const plan = planSummary(
+          messages, strategy.maxTokens,
+          lastRequest && { messages: lastRequest.messageCount, shortfall }, baseChatOptions,
+        )
+        if (plan === undefined) return { messages, usage: ZERO_USAGE }
+        const { text, usage, model } = await this.askForSummary(
+          plan.request, strategy.summaryModel, baseChatOptions, turns, options, hooks,
+        )
+        const summary = plan.apply(text)
+        if (rewrite) {
+          rewrite.replacements.push({ block: summary.block, sources: plan.sources })
+          rewrite.detail = { summaryModel: model, usage: { ...usage } }
+        }
+        return { messages: summary.messages, usage, summary }
+      }
       return this.summarizeMessages(
         messages,
         contextTokens,
@@ -1168,7 +1104,6 @@ export class AgentRunner implements AgentBackend {
         turns,
         options,
         rewrite,
-        hooks,
       )
     }
 
@@ -1179,7 +1114,9 @@ export class AgentRunner implements AgentBackend {
       }
     }
 
-    const compressed = await strategy.compress(messages, contextTokens)
+    // It may edit the list it is given, and hooks have to see what it changed.
+    const given = hooks === undefined ? messages : [...messages]
+    const compressed = await strategy.compress(given, contextTokens)
     if (!Array.isArray(compressed) || compressed.length === 0) {
       throw new Error('contextStrategy.custom.compress must return a non-empty LLMMessage[]')
     }
@@ -1197,6 +1134,10 @@ export class AgentRunner implements AgentBackend {
           if (!inputBlocks.has(block)) rewrite.replacements.push({ block, sources })
         }
       }
+    }
+    if (hooks !== undefined && compressed.length === messages.length
+      && compressed.every((message, i) => message === messages[i])) {
+      return { messages, usage: ZERO_USAGE }
     }
     return { messages: compressed, usage: ZERO_USAGE }
   }
@@ -1275,12 +1216,12 @@ export class AgentRunner implements AgentBackend {
    *
    * `handover` is set by another runner's loop that continues here. It has asked
    * {@link LoopHooks.beforeModelCall} about the next model call, and may already
-   * have opened the turn and compacted the history for it.
+   * have opened the turn for it.
    */
   async *stream(
     initialMessages: LLMMessage[],
     options: RunOptions = {},
-    handover?: { readonly openTurn?: number; readonly compacted: boolean },
+    handover?: { readonly openTurn?: number },
   ): AsyncGenerator<StreamEvent> {
     const restored = options.resumeState
     // Working copy of the conversation — mutated as turns progress.
@@ -1334,9 +1275,8 @@ export class AgentRunner implements AgentBackend {
     const beforeModelCall = hooks?.hooks.beforeModelCall
     // True only until the first model call after a handover.
     let asked = handover !== undefined
-    let compacted = handover?.compacted === true
     /** Takes the conversation over from the next model call on. */
-    let successor: { readonly runner: AgentRunner; readonly compacted: boolean } | undefined
+    let successor: AgentRunner | undefined
 
     // Whether this model rejects thinking replayed after a changed history.
     const thinkingIsBound = bindsThinkingToHistory(this.options.model)
@@ -1499,9 +1439,9 @@ export class AgentRunner implements AgentBackend {
     /**
      * Ask the hook about the next model call and act on its answer. Returns false
      * when this loop does not make that call: it was declined or cancelled, or a
-     * `successor` makes it. `compacted` tells that one whether to compact first.
+     * `successor` makes it.
      */
-    const mayCallModel = async (historyCompacted: boolean): Promise<boolean> => {
+    const mayCallModel = async (): Promise<boolean> => {
       if (!beforeModelCall) return true
       const plan = await hooks!.guard(() => beforeModelCall({ turn: turns + 1, tokenUsage: totalUsage }))
       if (effectiveAbortSignal?.aborted) {
@@ -1541,7 +1481,7 @@ export class AgentRunner implements AgentBackend {
       if (!(backend instanceof AgentRunner)) {
         throw hooks!.fail(new Error('A conversation can only continue with an agent that calls a model.'))
       }
-      successor = { runner: backend, compacted: historyCompacted }
+      successor = backend
       return false
     }
 
@@ -1851,9 +1791,8 @@ export class AgentRunner implements AgentBackend {
 
         const nextTurn = turns + 1
         // Before the history is compacted, so that new input counts toward it.
-        if (!asked && !await mayCallModel(false)) break
+        if (!asked && !await mayCallModel()) break
         asked = false
-        const callsBefore = hooks?.calls
 
         if (journal && journalOpenTurn === undefined) {
           journalOpenTurn = nextTurn
@@ -1865,21 +1804,25 @@ export class AgentRunner implements AgentBackend {
         if (this.options.compressToolResults && nextTurn > 1) {
           const rewrite = journal || shortfall > 0 ? newContextRewriteDraft() : undefined
           const before = snapshotHistory()
-          conversationMessages = this.compressConsumedToolResults(conversationMessages, rewrite)
+          const previous = conversationMessages
+          const compressed = this.compressConsumedToolResults(previous, rewrite)
+          conversationMessages = compressed
           if (rewrite) shortfall = shortfallWithoutResults(shortfall, rewrite)
           if (journal && rewrite && hasContextRewrite(rewrite)) {
             this.recordContextRewrite(journal, journalScope, 'compress-tool-results', rewrite)
           }
           releaseStaleThinking(before, 'compress-tool-results')
+          if (hooks) await hooks.compacted(nextTurn, 'compress-tool-results', previous, compressed)
         }
 
         // Optionally compact context before each LLM call.
-        if (this.options.contextStrategy && !compacted) {
+        if (this.options.contextStrategy) {
           const strategyKind = this.options.contextStrategy.type
           const rewrite = journal ? newContextRewriteDraft() : undefined
           const before = snapshotHistory()
+          const previous = conversationMessages
           const applied = await this.applyContextStrategy(
-            conversationMessages,
+            previous,
             this.options.contextStrategy,
             shortfall,
             baseChatOptions,
@@ -1887,12 +1830,16 @@ export class AgentRunner implements AgentBackend {
             options,
             rewrite,
             hooks,
+            lastRequest,
           )
-          if (applied.messages !== conversationMessages) {
+          if (applied.messages !== previous) {
             // Measured on the history this replaced. Nothing read them between
-            // here and the next response until hooks could checkpoint there.
-            lastRequest = undefined
-            shortfall = 0
+            // here and the next response until hooks could checkpoint there. A
+            // summary for those works out what is left of the count.
+            lastRequest = lastRequest && applied.summary?.lastRequest
+            shortfall = lastRequest === undefined ? 0 : tokenEstimateShortfall(
+              applied.messages.slice(0, lastRequest.messageCount), lastRequest.inputTokens,
+            )
           }
           conversationMessages = applied.messages
           totalUsage = addUsage(totalUsage, applied.usage)
@@ -1900,17 +1847,19 @@ export class AgentRunner implements AgentBackend {
             const seq = this.recordContextRewrite(journal, journalScope, strategyKind, rewrite)
             // The memo is keyed on the old portion, so a later cache hit rebuilds
             // equal blocks; remembering the event lets them reuse it.
-            if (strategyKind === 'summarize' && this.summarizeCache !== null) {
+            if (strategyKind === 'summarize' && this.summarizeCache !== null && !hooks) {
               this.summarizeCache.journalReplace = { recorder: journal, seq }
             }
           }
           releaseStaleThinking(before, strategyKind)
+          if (hooks && await hooks.compacted(nextTurn, strategyKind, previous, applied.messages, applied.summary)) {
+            // Keep what was paid for before anything else can fail. What a custom
+            // strategy did cannot be seen from here, so it counts as paid for too.
+            if (applied.summary || strategyKind === 'custom') await persistCheckpoint()
+            // A summary was a model call of its own, and the next one may be another.
+            if (applied.summary) continue
+          }
         }
-
-        compacted = false
-
-        // A summary was a model call of its own: it took time and cost something.
-        if (hooks?.calls !== callsBefore && !await mayCallModel(true)) break
 
         // ------------------------------------------------------------------
         // Step 1: Call the LLM and collect the full response for this turn.
@@ -2138,17 +2087,17 @@ export class AgentRunner implements AgentBackend {
 
       if (successor) {
         // Inside the try, so that what the tools left running outlives the change.
-        yield* successor.runner.stream([], {
+        yield* successor.stream([], {
           ...options,
           // Belongs to the agent that started the run.
           responseFormat: undefined,
           resumeState: inFlightState(
             options.taskId ?? '', options.traceAgent ?? this.options.agentName ?? '',
           ),
-        }, { openTurn: journalOpenTurn, compacted: successor.compacted })
+        }, { openTurn: journalOpenTurn })
         return
       }
-      // Only a turn opened before a handover can still be open here.
+      // Only a turn opened before a handover or a summary can still be open here.
       emitTurnEnd('aborted')
     } catch (err) {
       streamError = err instanceof Error ? err : new Error(String(err))
