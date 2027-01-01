@@ -9,7 +9,7 @@ import { stat } from 'fs/promises'
 import { basename, relative } from 'path'
 import { z } from 'zod'
 import type { ToolResult } from '../../types.js'
-import { collectFiles, matchesGlob } from './fs-walk.js'
+import { collectFiles, interruptedSearch, matchesGlob } from './fs-walk.js'
 import { defineTool } from '../framework.js'
 import { defaultWorkspaceDir, resolvePathWithinCwd } from './path-safety.js'
 
@@ -80,6 +80,7 @@ export const globTool = defineTool({
           maxFiles: maxFiles + 1,
           globBase: safeRoot.root,
         })
+        if (collected === undefined) return interruptedSearch()
         truncated = collected.length > maxFiles
         const capped = collected.slice(0, maxFiles)
         linesOut = capped.map((f) => relative(safeRoot.root, f) || f)

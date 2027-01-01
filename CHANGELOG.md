@@ -77,6 +77,11 @@
   run still reported success. Such a run now gets a coordinator plan, and
   `routingDecision` says why with `source: 'policy'`. See
   [docs/coordinator.md](docs/coordinator.md#the-simple-goal-short-circuit).
+- `glob` and `grep` now return an error when the run is aborted while they
+  search. Before, `glob`, and `grep` without ripgrep, returned what they had
+  found so far as if it were everything, or said that nothing matched. A restored
+  run took that for a finished call; now it searches again. See
+  [docs/tool-configuration.md](docs/tool-configuration.md#custom-tools).
 
 ### Compatibility
 

@@ -6,7 +6,7 @@
  *
  * Its one tool, `step`, notes down each time it starts. When its input says
  * `die`, it kills the program if that is `deadly`; when it says `hang`, it never
- * returns.
+ * returns. Otherwise it takes `ms`, and fails when it is told to stop.
  */
 
 import { openSync, writeSync } from 'node:fs'
@@ -22,12 +22,16 @@ const [file = '', origin = '', log = '', deadly] = process.argv.slice(2)
 const say = (line: unknown, to = 1): void => void writeSync(to, `${JSON.stringify(line)}\n`)
 const record = openSync(log, 'a')
 
-const step = tool('step', async (input, { session, round, callId }) => {
+const step = tool('step', async (input, { session, round, callId, abortSignal }) => {
   say({ input, session, round, callId }, record)
   say({ event: 'step' })
   if (input['die'] && deadly) process.kill(process.pid, 'SIGKILL')
   if (input['hang']) await new Promise(() => {})
-  await sleep(Number(input['ms'] ?? 0))
+  try {
+    await sleep(Number(input['ms'] ?? 0), undefined, { signal: abortSignal })
+  } catch {
+    return { data: 'interrupted', isError: true }
+  }
   say({ event: 'step done' })
   return `did ${String(input['n'])}`
 })

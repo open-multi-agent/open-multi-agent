@@ -1,7 +1,8 @@
 /**
  * Sessions in a program that is killed again and again at random moments, with a
- * real SIGKILL: nothing that was stored is lost or counted twice, and nothing that
- * was done is done again.
+ * real SIGKILL, or closed properly in between: nothing that was stored is lost or
+ * counted twice, nothing that was done is done again, and a tool that was cut off
+ * is not taken for done.
  */
 
 import { setTimeout as sleep } from 'node:timers/promises'
@@ -13,7 +14,9 @@ import { atRest, place, start, starts } from './helpers/session-program.js'
 
 // OMA_SESSION_RUNS=400 npx vitest run tests/session-kills.test.ts
 const RUNS = Number(process.env['OMA_SESSION_RUNS'] ?? 20)
+/** In each run, closings included. */
 const KILLS = 5
+const CLOSES = 0.25
 /** Tool calls in each round, one after the other. */
 const STEPS = 3
 
@@ -32,6 +35,8 @@ function unanswered(messages: readonly WireMessage[]): { words: string[]; steps:
 /** What the kills of one run hit, and what had to be done again. */
 interface Tally {
   kills: number
+  /** How many of them were a `close()` instead, after which the program ends. */
+  closes: number
   /** While a tool was running, or about to. */
   atTools: number
   /** While the model was asked, or about to be. */
@@ -43,7 +48,7 @@ interface Tally {
 }
 
 async function oneRun(name: string): Promise<Tally> {
-  const tally: Tally = { kills: 0, atTools: 0, atModel: 0, saidAgain: 0, calls: 0, callsAgain: 0 }
+  const tally: Tally = { kills: 0, closes: 0, atTools: 0, atModel: 0, saidAgain: 0, calls: 0, callsAgain: 0 }
   // By what has happened and not by the clock, or a slow machine would be killed
   // while it still starts, every time.
   let moments = Infinity
@@ -63,7 +68,11 @@ async function oneRun(name: string): Promise<Tally> {
   const sayings = new Map<string, { times: number; stored: boolean }>(WORDS.map(({ id }) => [id, { times: 0, stored: false }]))
   for (let finished = false; !finished;) {
     const program = await start(at, { onEvent: moment })
-    strike = () => void program.kill()
+    strike = () => {
+      if (Math.random() >= CLOSES) return void program.kill()
+      tally.closes++
+      program.call('close').catch(() => {}).finally(() => program.kill())
+    }
     moments = tally.kills < KILLS ? 1 + Math.floor(Math.random() * 14) : Infinity
     try {
       // Five kills in a row can hit the same step.
@@ -82,7 +91,7 @@ async function oneRun(name: string): Promise<Tally> {
       await program.call('close')
       finished = true
     } catch (error) {
-      if (!(error as Error).message.includes('is gone')) throw error
+      if (!/is gone|has been closed/.test((error as Error).message)) throw error
       await program.gone
       tally.kills++
       const { loop, queue } = await stored(at.file, 'main').catch(() => ({ loop: undefined, queue: [] }))
@@ -112,6 +121,8 @@ async function oneRun(name: string): Promise<Tally> {
   expect(history.filter(({ kind }) => kind !== 'note').map(({ words }) => textOf(words)))
     .toEqual(shown.filter((text) => !notes.includes(text)))
 
+  // No call was done by halves.
+  for (const { words } of history.filter(({ kind }) => kind === 'tool')) expect(textOf(words)).toMatch(/^did \d+$/)
   // A call that was done is never made again. One that was not is made again as the same call.
   const made = starts(at)
   const calls = new Map(made.map(({ callId, round }) => [callId, round]))
@@ -142,10 +153,11 @@ it(`killed at any moment: has every word once with an answer, and makes no finis
   const total = (of: keyof Tally): number => tallies.reduce((sum, tally) => sum + tally[of], 0)
   // Otherwise the kills came too early or too late to prove anything.
   expect(total('kills')).toBeGreaterThan(RUNS)
+  expect(total('closes')).toBeGreaterThan(0)
   expect(total('atModel')).toBeGreaterThan(0)
   expect(total('callsAgain')).toBeGreaterThan(0)
   if (process.env['OMA_SESSION_RUNS']) {
-    console.log(`${RUNS} runs, ${total('kills')} kills (${total('atModel')} at a model call, ${total('atTools')} at a tool): `
+    console.log(`${RUNS} runs, ${total('kills')} kills, ${total('closes')} of them closings (${total('atModel')} at a model call, ${total('atTools')} at a tool): `
       + `${RUNS * WORDS.length} words, ${total('saidAgain')} of them said again; `
       + `${total('calls')} tool calls, ${total('callsAgain')} of them made again`)
   }
