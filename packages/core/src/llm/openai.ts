@@ -71,6 +71,7 @@ import { incompleteStreamError, StructuredOutputRejectedError } from '../errors.
 import type { ReasoningOutboundOptions } from './reasoning-fallback.js'
 import { extractToolCallsFromText } from '../tool/text-tool-extractor.js'
 import { createEgressFetch } from './egress.js'
+import { CALL_TRANSPORT, callTransport, clientForCall } from './call-transport.js'
 
 // ---------------------------------------------------------------------------
 // Native structured output
@@ -131,7 +132,11 @@ export class OpenAIAdapter implements LLMAdapter {
     echoesReasoning: 'never',
   }
 
+  readonly [CALL_TRANSPORT] = true
+
   readonly #client: OpenAI
+  readonly #egressPolicy: EgressPolicy | undefined
+  readonly #egressProvider: string
   /** True when requests go to {@link OPENAI_OFFICIAL_BASE_URL}. */
   readonly #officialEndpoint: boolean
 
@@ -144,6 +149,8 @@ export class OpenAIAdapter implements LLMAdapter {
     // Same resolution order as the OpenAI SDK.
     const effectiveBaseURL = baseURL ?? process.env['OPENAI_BASE_URL'] ?? OPENAI_OFFICIAL_BASE_URL
     this.#officialEndpoint = normalizeBaseURL(effectiveBaseURL) === OPENAI_OFFICIAL_BASE_URL
+    this.#egressPolicy = egressPolicy
+    this.#egressProvider = egressProvider
     this.#client = new OpenAI({
       apiKey: apiKey ?? process.env['OPENAI_API_KEY'],
       baseURL,
@@ -151,6 +158,11 @@ export class OpenAIAdapter implements LLMAdapter {
         ? { fetch: createEgressFetch(egressPolicy, egressProvider) }
         : {}),
     })
+  }
+
+  /** The client for one call, see {@link clientForCall}. */
+  #clientFor(options: LLMChatOptions): OpenAI {
+    return clientForCall(this.#client, options, this.#egressPolicy, this.#egressProvider)
   }
 
   /**
@@ -263,7 +275,7 @@ export class OpenAIAdapter implements LLMAdapter {
     const openAIMessages = buildOpenAIMessageList(messages, options.systemPrompt, this.buildMessageOptions(options))
     const responseFormat = this.#responseFormat(options)
 
-    const completion = await this.#send(responseFormat, options.model, () => this.#client.chat.completions.create(
+    const completion = await this.#send(responseFormat, options.model, () => this.#clientFor(options).chat.completions.create(
       {
         // Sampling params first so extraBody can override them. Structural
         // fields (model/messages/tools/stream) come after extraBody so users
@@ -319,7 +331,7 @@ export class OpenAIAdapter implements LLMAdapter {
     const responseFormat = this.#responseFormat(options)
 
     // We request usage in the final chunk so we can include it in the `done` event.
-    const streamResponse = await this.#send(responseFormat, options.model, () => this.#client.chat.completions.create(
+    const streamResponse = await this.#send(responseFormat, options.model, () => this.#clientFor(options).chat.completions.create(
       {
         // See chat() above for the rationale behind this field ordering.
         ...openAIMaxTokensParam(options.model, options.maxTokens),
@@ -371,6 +383,7 @@ export class OpenAIAdapter implements LLMAdapter {
         // Usage is only populated in the final chunk when stream_options.include_usage is set.
         if (chunk.usage !== null && chunk.usage !== undefined) {
           usage = fromOpenAIUsage(chunk.usage)
+          callTransport(options)?.onUsage?.(usage)
         }
 
         const choice: ChatCompletionChunk.Choice | undefined = chunk.choices?.[0]
@@ -420,6 +433,7 @@ export class OpenAIAdapter implements LLMAdapter {
             if (toolCallDelta.function?.name) buf.name = toolCallDelta.function.name
             if (toolCallDelta.function?.arguments) {
               buf.argsJson += toolCallDelta.function.arguments
+              callTransport(options)?.onToolInput?.(toolCallDelta.function.arguments)
             }
           }
         }

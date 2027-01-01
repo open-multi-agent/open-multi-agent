@@ -71,6 +71,7 @@ import { assertValidMessages } from './validate.js'
 import { incompleteStreamError } from '../errors.js'
 import { extractToolCallsFromText } from '../tool/text-tool-extractor.js'
 import { createEgressFetch } from './egress.js'
+import { CALL_TRANSPORT, callTransport, clientForCall } from './call-transport.js'
 
 // ---------------------------------------------------------------------------
 // Adapter implementation
@@ -106,7 +107,10 @@ export class AzureOpenAIAdapter implements LLMAdapter {
     echoesReasoning: 'never' as const,
   }
 
+  readonly [CALL_TRANSPORT] = true
+
   readonly #client: AzureOpenAI
+  readonly #egressPolicy: EgressPolicy | undefined
 
   /**
    * @param apiKey - Azure OpenAI API key (falls back to AZURE_OPENAI_API_KEY env var)
@@ -119,6 +123,7 @@ export class AzureOpenAIAdapter implements LLMAdapter {
     apiVersion?: string,
     egressPolicy?: EgressPolicy,
   ) {
+    this.#egressPolicy = egressPolicy
     this.#client = new AzureOpenAI({
       apiKey: apiKey ?? process.env['AZURE_OPENAI_API_KEY'],
       endpoint: endpoint ?? process.env['AZURE_OPENAI_ENDPOINT'],
@@ -132,6 +137,11 @@ export class AzureOpenAIAdapter implements LLMAdapter {
           }
         : {}),
     })
+  }
+
+  /** The client for one call, see {@link clientForCall}. */
+  #clientFor(options: LLMChatOptions): AzureOpenAI {
+    return clientForCall(this.#client, options, this.#egressPolicy, this.name)
   }
 
   // -------------------------------------------------------------------------
@@ -150,7 +160,7 @@ export class AzureOpenAIAdapter implements LLMAdapter {
     const deploymentName = resolveAzureDeploymentName(options.model)
     const openAIMessages = buildOpenAIMessageList(messages, options.systemPrompt, { preserveReasoningAsText: options.preserveReasoningAsText, compressReasoningText: options.compressReasoningText })
 
-    const completion = await this.#client.chat.completions.create(
+    const completion = await this.#clientFor(options).chat.completions.create(
       {
         // Sampling params first so extraBody can override them. Structural
         // fields (model/messages/tools/stream) come after extraBody so users
@@ -201,7 +211,7 @@ export class AzureOpenAIAdapter implements LLMAdapter {
     const openAIMessages = buildOpenAIMessageList(messages, options.systemPrompt, { preserveReasoningAsText: options.preserveReasoningAsText, compressReasoningText: options.compressReasoningText })
 
     // We request usage in the final chunk so we can include it in the `done` event.
-    const streamResponse = await this.#client.chat.completions.create(
+    const streamResponse = await this.#clientFor(options).chat.completions.create(
       {
         // See chat() above for the field-ordering rationale and the
         // `top_k` / `min_p` exclusion.
@@ -250,6 +260,7 @@ export class AzureOpenAIAdapter implements LLMAdapter {
         // Usage is only populated in the final chunk when stream_options.include_usage is set.
         if (chunk.usage !== null && chunk.usage !== undefined) {
           usage = fromOpenAIUsage(chunk.usage)
+          callTransport(options)?.onUsage?.(usage)
         }
 
         const choice: ChatCompletionChunk.Choice | undefined = chunk.choices?.[0]
@@ -291,6 +302,7 @@ export class AzureOpenAIAdapter implements LLMAdapter {
             if (toolCallDelta.function?.name) buf.name = toolCallDelta.function.name
             if (toolCallDelta.function?.arguments) {
               buf.argsJson += toolCallDelta.function.arguments
+              callTransport(options)?.onToolInput?.(toolCallDelta.function.arguments)
             }
           }
         }

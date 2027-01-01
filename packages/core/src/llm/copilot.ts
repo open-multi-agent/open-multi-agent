@@ -56,6 +56,7 @@ import {
 import { assertValidMessages } from './validate.js'
 import { incompleteStreamError } from '../errors.js'
 import { assertEgressAllowed, createEgressFetch, normalizeEgressPolicy } from './egress.js'
+import { CALL_TRANSPORT, callFetch, callTransport, clientForCall } from './call-transport.js'
 
 // ---------------------------------------------------------------------------
 // Copilot auth — OAuth2 device flow + token exchange
@@ -250,6 +251,8 @@ export class CopilotAdapter implements LLMAdapter {
     echoesReasoning: 'never' as const,
   }
 
+  readonly [CALL_TRANSPORT] = true
+
   #githubToken: string | null
   #cachedToken: string | null = null
   #tokenExpiresAt = 0
@@ -279,7 +282,7 @@ export class CopilotAdapter implements LLMAdapter {
    * If no GitHub token is available, triggers the interactive device flow.
    * Concurrent calls share a single in-flight refresh to avoid races.
    */
-  async #getSessionToken(): Promise<string> {
+  async #getSessionToken(fetchImpl: typeof globalThis.fetch): Promise<string> {
     const now = Math.floor(Date.now() / 1000)
     if (this.#cachedToken && this.#tokenExpiresAt - 60 > now) {
       return this.#cachedToken
@@ -290,7 +293,7 @@ export class CopilotAdapter implements LLMAdapter {
       return this.#refreshPromise
     }
 
-    this.#refreshPromise = this.#doRefresh()
+    this.#refreshPromise = this.#doRefresh(fetchImpl)
     try {
       return await this.#refreshPromise
     } finally {
@@ -298,25 +301,19 @@ export class CopilotAdapter implements LLMAdapter {
     }
   }
 
-  async #doRefresh(): Promise<string> {
+  async #doRefresh(fetchImpl: typeof globalThis.fetch): Promise<string> {
     if (!this.#githubToken) {
-      this.#githubToken = await deviceCodeLogin(
-        this.#onDeviceCode,
-        this.#egressFetch ?? globalThis.fetch,
-      )
+      this.#githubToken = await deviceCodeLogin(this.#onDeviceCode, fetchImpl)
     }
 
-    const resp = await fetchCopilotToken(
-      this.#githubToken,
-      this.#egressFetch ?? globalThis.fetch,
-    )
+    const resp = await fetchCopilotToken(this.#githubToken, fetchImpl)
     this.#cachedToken = resp.token
     this.#tokenExpiresAt = resp.expires_at
     return resp.token
   }
 
   /** Build a short-lived OpenAI client pointed at the Copilot endpoint. */
-  async #createClient(): Promise<OpenAI> {
+  async #createClient(options: LLMChatOptions): Promise<OpenAI> {
     if (this.#egressPolicy !== undefined) {
       // Validate every endpoint needed for this adapter before opening the
       // first one. Device-flow endpoints are needed only without a GitHub token.
@@ -327,13 +324,20 @@ export class CopilotAdapter implements LLMAdapter {
         assertEgressAllowed(this.#egressPolicy, POLL_URL, this.name)
       }
     }
-    const sessionToken = await this.#getSessionToken()
-    return new OpenAI({
+    const transport = callTransport(options)
+    const sessionToken = await this.#getSessionToken(
+      transport !== undefined
+        // Signing in is not the model request, so its success accepts nothing.
+        ? callFetch({ ...transport, onAccepted: undefined }, this.#egressPolicy, this.name)
+        : this.#egressFetch ?? globalThis.fetch,
+    )
+    const client = new OpenAI({
       apiKey: sessionToken,
       baseURL: 'https://api.githubcopilot.com',
       defaultHeaders: COPILOT_HEADERS,
       ...(this.#egressFetch !== undefined ? { fetch: this.#egressFetch } : {}),
     })
+    return clientForCall(client, options, this.#egressPolicy, this.name)
   }
 
   // -------------------------------------------------------------------------
@@ -342,7 +346,7 @@ export class CopilotAdapter implements LLMAdapter {
 
   async chat(messages: LLMMessage[], options: LLMChatOptions): Promise<LLMResponse> {
     assertValidMessages(messages)
-    const client = await this.#createClient()
+    const client = await this.#createClient(options)
     const openAIMessages = buildOpenAIMessageList(messages, options.systemPrompt, { preserveReasoningAsText: options.preserveReasoningAsText, compressReasoningText: options.compressReasoningText })
 
     const completion = await client.chat.completions.create(
@@ -376,7 +380,7 @@ export class CopilotAdapter implements LLMAdapter {
     options: LLMStreamOptions,
   ): AsyncIterable<StreamEvent> {
     assertValidMessages(messages)
-    const client = await this.#createClient()
+    const client = await this.#createClient(options)
     const openAIMessages = buildOpenAIMessageList(messages, options.systemPrompt, { preserveReasoningAsText: options.preserveReasoningAsText, compressReasoningText: options.compressReasoningText })
 
     const streamResponse = await client.chat.completions.create(
@@ -416,6 +420,7 @@ export class CopilotAdapter implements LLMAdapter {
 
         if (chunk.usage !== null && chunk.usage !== undefined) {
           usage = fromOpenAIUsage(chunk.usage)
+          callTransport(options)?.onUsage?.(usage)
         }
 
         const choice: ChatCompletionChunk.Choice | undefined = chunk.choices?.[0]
@@ -454,6 +459,7 @@ export class CopilotAdapter implements LLMAdapter {
             if (toolCallDelta.function?.name) buf.name = toolCallDelta.function.name
             if (toolCallDelta.function?.arguments) {
               buf.argsJson += toolCallDelta.function.arguments
+              callTransport(options)?.onToolInput?.(toolCallDelta.function.arguments)
             }
           }
         }

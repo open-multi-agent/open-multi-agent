@@ -67,6 +67,15 @@ import {
   hitOutputLimit,
 } from './output-truncation.js'
 import { findRewrite, releaseThinking, type ReleasedBlock } from './stale-thinking.js'
+import { prepareAgentPromptInput } from './input.js'
+import {
+  addUserMessage,
+  followingController,
+  HookedRun,
+  LOOP_RUNNER,
+  type HookedCall,
+  type LoopHooks,
+} from './loop-hooks.js'
 import { emitTrace, generateSpanId } from '../utils/trace.js'
 import { mergeAbortSignals } from '../utils/abort.js'
 import { estimateTokens, tokenEstimateShortfall } from '../utils/tokens.js'
@@ -254,6 +263,12 @@ export interface RunOptions {
   /** Internal: retain a failed attempt for task accounting without changing stream events. */
   readonly onStreamFailure?: (result: AgentRunResult) => void
   /**
+   * Internal: openings in the loop for an experimental session layer, see
+   * {@link LoopHooks}. Absent, the loop behaves as if they did not exist. Custom
+   * backends may ignore it.
+   */
+  readonly loopHooks?: LoopHooks
+  /**
    * Fired when the runner detects a potential configuration issue.
    * For example, when a model appears to ignore tool definitions.
    */
@@ -326,6 +341,14 @@ export interface RunResult {
    * rather than the agent's own `outputSchema` shape.
    */
   readonly nativeStructuredOutput?: boolean
+  /** Internal: true when {@link LoopHooks.beforeModelCall} declined the next model call. */
+  readonly stopped?: boolean
+  /**
+   * Internal: the conversation as the model last saw it, plus what followed. Set
+   * only with {@link RunOptions.loopHooks}, whose user input may have joined a
+   * message the caller supplied and is then not recoverable from `messages`.
+   */
+  readonly conversationMessages?: readonly LLMMessage[]
 }
 
 /**
@@ -791,17 +814,21 @@ export class AgentRunner implements AgentBackend {
   private async chatWithCallTimeout(
     messages: LLMMessage[],
     options: LLMChatOptions,
+    hooked?: HookedCall,
   ): Promise<LLMResponse> {
+    const send = (sendOptions: LLMChatOptions): Promise<LLMResponse> => hooked !== undefined
+      ? hooked.send(messages, sendOptions)
+      : this.adapter.chat(messages, sendOptions)
     const timeoutMs = this.options.callTimeoutMs
     if (timeoutMs === undefined || timeoutMs <= 0) {
-      return this.adapter.chat(messages, options)
+      return send(options)
     }
     const timeoutSignal = AbortSignal.timeout(timeoutMs)
     const base = options.abortSignal
     const merged = base ? mergeAbortSignals(base, timeoutSignal) : undefined
     const abortSignal = merged?.signal ?? timeoutSignal
     try {
-      return await this.adapter.chat(messages, { ...options, abortSignal })
+      return await send({ ...options, abortSignal })
     } catch (err) {
       // Only claim a per-call timeout when our deadline fired and the caller's
       // own signal did not — otherwise surface the original abort/error as-is.
@@ -823,10 +850,11 @@ export class AgentRunner implements AgentBackend {
     options: RunOptions,
     phase: 'turn' | 'summary',
     turn: number,
+    hooked?: HookedCall,
   ): Promise<LLMResponse> {
     if (!options.traceRuntime || !options.traceSpan) {
       const startMs = options.onTrace ? Date.now() : 0
-      const response = await this.chatWithCallTimeout(messages, chatOptions)
+      const response = await this.chatWithCallTimeout(messages, chatOptions, hooked)
       if (options.onTrace) {
         const endMs = Date.now()
         emitTrace(options.onTrace, {
@@ -875,7 +903,7 @@ export class AgentRunner implements AgentBackend {
       })
     }
     try {
-      const response = await this.chatWithCallTimeout(messages, chatOptions)
+      const response = await this.chatWithCallTimeout(messages, chatOptions, hooked)
       if (chatOptions.abortSignal?.aborted) {
         const reason = chatOptions.abortSignal.reason ?? new Error('Model call aborted.')
         const classified = classifyCallFailure(reason)
@@ -917,6 +945,23 @@ export class AgentRunner implements AgentBackend {
     }
   }
 
+  /** Every model call goes through here, and through the loop hooks when there are any. */
+  private callModel(
+    messages: LLMMessage[],
+    chatOptions: LLMChatOptions,
+    options: RunOptions,
+    phase: 'turn' | 'summary',
+    turn: number,
+    hooks: HookedRun | undefined,
+  ): Promise<LLMResponse> {
+    if (hooks === undefined) return this.tracedChat(messages, chatOptions, options, phase, turn)
+    return hooks.call(
+      { purpose: phase === 'summary' ? 'summary' : 'answer', turn, model: chatOptions.model },
+      chatOptions.abortSignal,
+      (hooked) => this.tracedChat(messages, chatOptions, options, phase, turn, hooked),
+    )
+  }
+
   /**
    * One model turn. With a response format, send it; when the provider refuses
    * it, stop using it for this runner and send the same call once more without
@@ -929,13 +974,14 @@ export class AgentRunner implements AgentBackend {
     responseFormat: LLMResponseFormat | undefined,
     options: RunOptions,
     turn: number,
+    hooks: HookedRun | undefined,
   ): Promise<{ readonly response: LLMResponse; readonly native: boolean }> {
     if (responseFormat === undefined || this.responseFormatRejected) {
-      return { response: await this.tracedChat(messages, chatOptions, options, 'turn', turn), native: false }
+      return { response: await this.callModel(messages, chatOptions, options, 'turn', turn, hooks), native: false }
     }
     try {
-      const response = await this.tracedChat(
-        messages, { ...chatOptions, responseFormat }, options, 'turn', turn,
+      const response = await this.callModel(
+        messages, { ...chatOptions, responseFormat }, options, 'turn', turn, hooks,
       )
       return { response, native: true }
     } catch (error) {
@@ -945,7 +991,7 @@ export class AgentRunner implements AgentBackend {
         `${error.message}. Continuing with the prompt-only structured output path.`,
       )
     }
-    return { response: await this.tracedChat(messages, chatOptions, options, 'turn', turn), native: false }
+    return { response: await this.callModel(messages, chatOptions, options, 'turn', turn, hooks), native: false }
   }
 
   private async summarizeMessages(
@@ -956,7 +1002,8 @@ export class AgentRunner implements AgentBackend {
     baseChatOptions: LLMChatOptions,
     turns: number,
     options: RunOptions,
-    rewrite?: ContextRewriteDraft,
+    rewrite: ContextRewriteDraft | undefined,
+    hooks: HookedRun | undefined,
   ): Promise<{ messages: LLMMessage[]; usage: TokenUsage }> {
     if (contextTokens <= maxTokens || messages.length < 4) {
       return { messages, usage: ZERO_USAGE }
@@ -1053,8 +1100,8 @@ export class AgentRunner implements AgentBackend {
       promptCaching: false,
     }
 
-    const summaryResponse = await this.tracedChat(
-      summaryInput, summaryOptions, options, 'summary', turns,
+    const summaryResponse = await this.callModel(
+      summaryInput, summaryOptions, options, 'summary', turns, hooks,
     )
 
     if (hitOutputLimit(summaryResponse.stop_reason)) {
@@ -1099,7 +1146,8 @@ export class AgentRunner implements AgentBackend {
     baseChatOptions: LLMChatOptions,
     turns: number,
     options: RunOptions,
-    rewrite?: ContextRewriteDraft,
+    rewrite: ContextRewriteDraft | undefined,
+    hooks: HookedRun | undefined,
   ): Promise<{ messages: LLMMessage[]; usage: TokenUsage }> {
     if (strategy.type === 'sliding-window') {
       return {
@@ -1120,6 +1168,7 @@ export class AgentRunner implements AgentBackend {
         turns,
         options,
         rewrite,
+        hooks,
       )
     }
 
@@ -1223,10 +1272,15 @@ export class AgentRunner implements AgentBackend {
    *  - `{ type: 'budget_exceeded', data: TokenBudgetExceededError }` on budget trip
    *  - `{ type: 'done', data: RunResult }` at the very end
    *  - `{ type: 'error', data: Error }` on unrecoverable failure
+   *
+   * `handover` is set by another runner's loop that continues here. It has asked
+   * {@link LoopHooks.beforeModelCall} about the next model call, and may already
+   * have opened the turn and compacted the history for it.
    */
   async *stream(
     initialMessages: LLMMessage[],
     options: RunOptions = {},
+    handover?: { readonly openTurn?: number; readonly compacted: boolean },
   ): AsyncGenerator<StreamEvent> {
     const restored = options.resumeState
     // Working copy of the conversation — mutated as turns progress.
@@ -1244,6 +1298,7 @@ export class AgentRunner implements AgentBackend {
     let truncated = restored?.truncated ?? false
     let aborted = false
     let suspended = false
+    let stopped = false
     let loopDetected = restored?.loopDetected ?? false
     let phase: InFlightTaskCheckpoint['phase'] = restored?.phase ?? 'awaiting_model'
     let pendingToolCalls: PendingToolCallCheckpoint[] = restored?.pendingToolCalls
@@ -1256,14 +1311,32 @@ export class AgentRunner implements AgentBackend {
     // counted for the last request plus the estimated change since. That is the
     // estimate of the conversation plus its shortfall on the last request, which
     // stays zero until a call has reported usage.
-    const hasTokenThreshold = this.options.contextStrategy !== undefined
-      && this.options.contextStrategy.type !== 'sliding-window'
-    let lastRequest = hasTokenThreshold ? restored?.lastRequest : undefined
+    // Loop hooks need it too, to estimate a call the provider did not report.
+    const needsShortfall = (this.options.contextStrategy !== undefined
+      && this.options.contextStrategy.type !== 'sliding-window')
+      || options.loopHooks !== undefined
+    let lastRequest = needsShortfall ? restored?.lastRequest : undefined
     let shortfall = lastRequest !== undefined
       ? tokenEstimateShortfall(
           conversationMessages.slice(0, lastRequest.messageCount), lastRequest.inputTokens,
         )
       : 0
+
+    const hooks = options.loopHooks !== undefined
+      ? new HookedRun(
+          options.loopHooks, this.adapter, options.traceAgent ?? this.options.agentName,
+          {
+            spend: (usage) => { totalUsage = addUsage(totalUsage, usage) },
+            shortfall: () => shortfall,
+          },
+        )
+      : undefined
+    const beforeModelCall = hooks?.hooks.beforeModelCall
+    // True only until the first model call after a handover.
+    let asked = handover !== undefined
+    let compacted = handover?.compacted === true
+    /** Takes the conversation over from the next model call on. */
+    let successor: { readonly runner: AgentRunner; readonly compacted: boolean } | undefined
 
     // Whether this model rejects thinking replayed after a changed history.
     const thinkingIsBound = bindsThinkingToHistory(this.options.model)
@@ -1299,7 +1372,7 @@ export class AgentRunner implements AgentBackend {
     const journal = options.journal
     const journalScope = journal ? this.journalScope(options) : undefined
     /** Turn awaiting a `turn/end`, so every exit path closes exactly one. */
-    let journalOpenTurn: number | undefined
+    let journalOpenTurn = handover?.openTurn
     let journalAssistantSeq: number | undefined
     const journalToolResultSeqs = new Map<string, number>()
     const emitTurnEnd = (outcome: TurnOutcome): void => {
@@ -1322,6 +1395,13 @@ export class AgentRunner implements AgentBackend {
             })
         journal.registerMessage(message, [seq])
       }
+    }
+
+    // Thinking is bound to the system prompt and tools it was produced under too,
+    // and those may differ here, so release all of it.
+    if (handover !== undefined && thinkingIsBound) {
+      releaseStaleThinking([], 'custom')
+      newMessages.splice(0, newMessages.length, ...releaseThinking(newMessages))
     }
 
     // Build the stable LLM options once; model / tokens / temp don't change.
@@ -1350,12 +1430,9 @@ export class AgentRunner implements AgentBackend {
     const responseFormat = toolDefs.length === 0 ? options.responseFormat : undefined
     let outputNative = false
 
-    const persistCheckpoint = async (strict = false): Promise<void> => {
-      if (!options.onCheckpoint || !options.taskId) return
-      const assignee = options.traceAgent ?? this.options.agentName
-      if (!assignee) return
+    const inFlightState = (taskId: string, assignee: string): InFlightTaskCheckpoint => {
       const state: InFlightTaskCheckpoint = {
-        taskId: options.taskId,
+        taskId,
         assignee,
         phase,
         conversationMessages: [...conversationMessages],
@@ -1391,12 +1468,81 @@ export class AgentRunner implements AgentBackend {
         ...(truncated ? { truncated: true } : {}),
         ...(lastRequest !== undefined ? { lastRequest } : {}),
       }
+      return state
+    }
+
+    // With strict checkpoints a failed save stops the run, tools included: calls
+    // still at their gate do not start, and running ones are told to stop.
+    const toolStop = hooks?.hooks.strictCheckpoints
+      ? followingController(effectiveAbortSignal)
+      : undefined
+
+    const persistCheckpoint = async (strict = false): Promise<void> => {
+      if (hooks && options.onCheckpoint && !options.taskId) {
+        throw hooks.fail(new Error('A checkpoint is kept under a taskId, and this run has none.'))
+      }
+      if (!options.onCheckpoint || !options.taskId) return
+      const assignee = options.traceAgent ?? this.options.agentName
+      if (!assignee) return
       try {
-        await options.onCheckpoint(state)
+        await options.onCheckpoint(inFlightState(options.taskId, assignee))
       } catch (error) {
+        if (toolStop) {
+          toolStop.controller.abort(error)
+          throw hooks!.fail(error)
+        }
         if (strict) throw error
         // Checkpoint delivery is best-effort and must never fail the agent run.
       }
+    }
+
+    /**
+     * Ask the hook about the next model call and act on its answer. Returns false
+     * when this loop does not make that call: it was declined or cancelled, or a
+     * `successor` makes it. `compacted` tells that one whether to compact first.
+     */
+    const mayCallModel = async (historyCompacted: boolean): Promise<boolean> => {
+      if (!beforeModelCall) return true
+      const plan = await hooks!.guard(() => beforeModelCall({ turn: turns + 1, tokenUsage: totalUsage }))
+      if (effectiveAbortSignal?.aborted) {
+        aborted = true
+        emitTurnEnd('aborted')
+        return false
+      }
+      if (!plan) return true
+      if (plan.stop) {
+        stopped = true
+        emitTurnEnd('aborted')
+        await persistCheckpoint()
+        return false
+      }
+      if (plan.say !== undefined) {
+        const { message } = prepareAgentPromptInput(plan.say)
+        if (message.content.length > 0) {
+          if (journal) {
+            journal.registerMessage(message, [journal.emit({
+              type: 'user/message', ...journalScope, message, origin: 'input',
+            })])
+          }
+          // Joining a message the caller supplied changes what new thinking is bound
+          // to, while the caller's history keeps the two apart.
+          if (conversationMessages.at(-1)?.role === 'user' && newMessages.at(-1)?.role !== 'user') {
+            historyRewritten = true
+          }
+          addUserMessage(conversationMessages, message)
+          addUserMessage(newMessages, message)
+          options.onMessage?.(message)
+          await persistCheckpoint()
+        }
+      }
+      if (plan.agent === undefined) return true
+      const backend = await plan.agent[LOOP_RUNNER]()
+      if (backend === this) return true
+      if (!(backend instanceof AgentRunner)) {
+        throw hooks!.fail(new Error('A conversation can only continue with an agent that calls a model.'))
+      }
+      successor = { runner: backend, compacted: historyCompacted }
+      return false
     }
 
     const baseChatOptions: LLMChatOptions = {
@@ -1457,6 +1603,18 @@ export class AgentRunner implements AgentBackend {
       ? undefined
       : new RunScopedShellExecutor(this.options.shellExecutor)
     let streamError: Error | undefined
+    /** Tell the hooks what the run had reached. A successor reports for itself. */
+    const reportFailure = (): void => {
+      if (successor) return
+      hooks?.hooks.onFailure?.({
+        messages: newMessages,
+        output: finalOutput,
+        toolCalls: allToolCalls,
+        tokenUsage: totalUsage,
+        turns,
+        conversationMessages,
+      }, hooks.failure ? 'callback' : undefined)
+    }
 
     try {
       // -----------------------------------------------------------------
@@ -1466,10 +1624,10 @@ export class AgentRunner implements AgentBackend {
         if (phase === 'completed') break
 
         if (phase === 'executing_tools') {
-          const toolContext: ToolUseContext = this.buildToolContext(
-            options,
-            runShellExecutor,
-          )
+          const toolContext: ToolUseContext = {
+            ...this.buildToolContext(options, runShellExecutor),
+            ...(toolStop ? { abortSignal: toolStop.controller.signal } : {}),
+          }
           if (journal) {
             for (const pending of pendingToolCalls) {
               // Restored commits already happened, and a re-entered round
@@ -1487,7 +1645,7 @@ export class AgentRunner implements AgentBackend {
               journal.recordToolCallSeq(pending.call.id, callSeq)
             }
           }
-          const executions = await Promise.all(pendingToolCalls.map(async (pending, index) => {
+          const running = pendingToolCalls.map(async (pending, index) => {
             if (pending.commit) {
               return { commit: pending.commit, shouldCommit: true } satisfies ToolExecution
             }
@@ -1567,7 +1725,21 @@ export class AgentRunner implements AgentBackend {
               options.onToolResult?.(pending.call.name, execution.result)
             }
             return execution
-          }))
+          })
+          if (toolStop) {
+            // Do not report a failed save while the other calls still run.
+            await Promise.allSettled(running)
+            if (hooks!.failure) {
+              // The round is not assembled any more, but these calls did run.
+              for (const { commit } of pendingToolCalls) {
+                if (!commit) continue
+                allToolCalls.push(commit.record)
+                if (commit.delegationUsage) totalUsage = addUsage(totalUsage, commit.delegationUsage)
+              }
+              throw hooks!.failure.error
+            }
+          }
+          const executions = await Promise.all(running)
 
           const suspendedExecutions = executions.filter(
             (execution): execution is ToolExecution & { readonly approvalRequest: ApprovalRequest } =>
@@ -1678,7 +1850,12 @@ export class AgentRunner implements AgentBackend {
         }
 
         const nextTurn = turns + 1
-        if (journal) {
+        // Before the history is compacted, so that new input counts toward it.
+        if (!asked && !await mayCallModel(false)) break
+        asked = false
+        const callsBefore = hooks?.calls
+
+        if (journal && journalOpenTurn === undefined) {
           journalOpenTurn = nextTurn
           journal.emit({ type: 'turn/start', ...journalScope, turn: nextTurn })
         }
@@ -1697,11 +1874,11 @@ export class AgentRunner implements AgentBackend {
         }
 
         // Optionally compact context before each LLM call.
-        if (this.options.contextStrategy) {
+        if (this.options.contextStrategy && !compacted) {
           const strategyKind = this.options.contextStrategy.type
           const rewrite = journal ? newContextRewriteDraft() : undefined
           const before = snapshotHistory()
-          const compacted = await this.applyContextStrategy(
+          const applied = await this.applyContextStrategy(
             conversationMessages,
             this.options.contextStrategy,
             shortfall,
@@ -1709,9 +1886,16 @@ export class AgentRunner implements AgentBackend {
             nextTurn,
             options,
             rewrite,
+            hooks,
           )
-          conversationMessages = compacted.messages
-          totalUsage = addUsage(totalUsage, compacted.usage)
+          if (applied.messages !== conversationMessages) {
+            // Measured on the history this replaced. Nothing read them between
+            // here and the next response until hooks could checkpoint there.
+            lastRequest = undefined
+            shortfall = 0
+          }
+          conversationMessages = applied.messages
+          totalUsage = addUsage(totalUsage, applied.usage)
           if (journal && rewrite && hasContextRewrite(rewrite)) {
             const seq = this.recordContextRewrite(journal, journalScope, strategyKind, rewrite)
             // The memo is keyed on the old portion, so a later cache hit rebuilds
@@ -1722,6 +1906,11 @@ export class AgentRunner implements AgentBackend {
           }
           releaseStaleThinking(before, strategyKind)
         }
+
+        compacted = false
+
+        // A summary was a model call of its own: it took time and cost something.
+        if (hooks?.calls !== callsBefore && !await mayCallModel(true)) break
 
         // ------------------------------------------------------------------
         // Step 1: Call the LLM and collect the full response for this turn.
@@ -1741,13 +1930,13 @@ export class AgentRunner implements AgentBackend {
             })
           : undefined
         const { response, native } = await this.chatModelTurn(
-          conversationMessages, baseChatOptions, responseFormat, options, nextTurn,
+          conversationMessages, baseChatOptions, responseFormat, options, nextTurn, hooks,
         )
 
         totalUsage = addUsage(totalUsage, response.usage)
         turns = nextTurn
         truncated = hitOutputLimit(response.stop_reason)
-        if (hasTokenThreshold) {
+        if (needsShortfall) {
           // Replaced on every call, reported or not, so a count taken before a
           // rewrite is never applied to the history the rewrite left behind.
           const { input_tokens: inputTokens } = response.usage
@@ -1946,14 +2135,31 @@ export class AgentRunner implements AgentBackend {
         // result then advances its own commit record from this baseline.
         await persistCheckpoint()
       }
+
+      if (successor) {
+        // Inside the try, so that what the tools left running outlives the change.
+        yield* successor.runner.stream([], {
+          ...options,
+          // Belongs to the agent that started the run.
+          responseFormat: undefined,
+          resumeState: inFlightState(
+            options.taskId ?? '', options.traceAgent ?? this.options.agentName ?? '',
+          ),
+        }, { openTurn: journalOpenTurn, compacted: successor.compacted })
+        return
+      }
+      // Only a turn opened before a handover can still be open here.
+      emitTurnEnd('aborted')
     } catch (err) {
       streamError = err instanceof Error ? err : new Error(String(err))
       emitTurnEnd('error')
     } finally {
+      toolStop?.dispose()
       try {
         await runShellExecutor?.release()
       } catch (err) {
         const cleanupError = err instanceof Error ? err : new Error(String(err))
+        reportFailure()
         if (streamError !== undefined) {
           throw new AggregateError(
             [streamError, cleanupError],
@@ -1965,6 +2171,7 @@ export class AgentRunner implements AgentBackend {
     }
 
     if (streamError !== undefined) {
+      reportFailure()
       yield { type: 'error', data: streamError } satisfies StreamEvent
       return
     }
@@ -1992,6 +2199,8 @@ export class AgentRunner implements AgentBackend {
       ...(aborted ? { aborted: true } : {}),
       ...(suspended ? { suspended: true } : {}),
       ...(outputNative ? { nativeStructuredOutput: true } : {}),
+      ...(stopped ? { stopped: true } : {}),
+      ...(hooks ? { conversationMessages } : {}),
       ...(suspended
         ? {
             pendingApprovals: pendingToolCalls

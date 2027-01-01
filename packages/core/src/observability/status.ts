@@ -2,6 +2,7 @@ import {
   CostBudgetExceededError,
   EgressPolicyError,
   LLMCallTimeoutError,
+  LLMIdleTimeoutError,
   RoutingTimeoutError,
   TokenBudgetExceededError,
   isCancellationError,
@@ -54,7 +55,11 @@ export function classifyRunFailure(
   if (error instanceof TokenBudgetExceededError || error instanceof CostBudgetExceededError) {
     statusCode = 'budget_exhausted'
     kind = 'budget'
-  } else if (error instanceof LLMCallTimeoutError || error instanceof RoutingTimeoutError) {
+  } else if (
+    error instanceof LLMCallTimeoutError
+    || error instanceof LLMIdleTimeoutError
+    || error instanceof RoutingTimeoutError
+  ) {
     statusCode = 'timeout'
     kind = 'timeout'
   } else if (error instanceof EgressPolicyError) {
