@@ -619,6 +619,7 @@ interface Talk {
   readonly output: (round: number, step: number) => string
   readonly answer: (round: number) => string
   readonly config?: Partial<AgentConfig>
+  readonly hooks?: LoopHooks
   readonly work?: string
   /** True when the power goes at this step, of all that are taken. */
   readonly cut?: (step: number) => boolean
@@ -641,7 +642,7 @@ interface Kept {
  * so the same conversation has to come out whatever happens on the way.
  */
 async function converse({
-  rounds, maxTokens, words, steps, output, answer, config, work, cut, watch,
+  rounds, maxTokens, words, steps, output, answer, config, hooks, work, cut, watch,
 }: Talk) {
   let kept = JSON.stringify({ said: 0, answered: 0, history: [] } satisfies Kept)
   let round = 0
@@ -713,6 +714,7 @@ async function converse({
         step()
       },
       loopHooks: {
+        ...hooks,
         strictCheckpoints: true,
         beforeModelCall: () => {
           step()
@@ -984,6 +986,122 @@ describe('what does not fit', () => {
     expect((await run).output).toBe('fine')
     expect(model.asked.map(({ purpose }) => purpose)).toEqual(['summary', 'answer'])
     expect(longest(model.asked)).toBeLessThanOrEqual(15_000)
+  })
+})
+
+describe('a conversation that is all about its first message', () => {
+  const keeping: LoopHooks = { keepFirstMessage: true }
+  const contract = user(english(4_000, 'the whole contract'))
+  const steps = (from: number, to: number) => Array.from({ length: to - from }, (_, i) =>
+    [call(`c${from + i}`), result(`c${from + i}`, english(600, `result ${from + i}`))]).flat()
+  const shorten = async (history: LLMMessage[], config: Partial<AgentConfig>) => {
+    const model = modelWith(({ purpose }, n) => purpose === 'summary' ? `part ${n}` : 'fine')
+    const { run } = runFrom(agentWith(model.adapter, config), at(history), keeping)
+    expect((await run).output).toBe('fine')
+    return { left: model.of('answer')[0]!.messages, asked: textOf(model.of('summary').flatMap(({ messages }) => messages)) }
+  }
+
+  it.each([
+    ['a summary', summarize(2_500), '[Conversation summary]\npart 1\n\n'],
+    ['a window', { contextStrategy: { type: 'sliding-window', maxTurns: 3 } }, '[Earlier conversation history truncated — 7 turn(s) removed]\n\n'],
+  ] as const)('keeps it as it is, however long, with %s behind it', async (_name, config, text) => {
+    const once = await shorten([contract, ...steps(0, 10)], config)
+    expect(once.left[0]).toEqual({ role: 'user', content: [...contract.content, { type: 'text', text }] })
+    expect(once.left.length).toBeGreaterThan(4)
+    expect(once.left.slice(1)).toEqual(steps(0, 10).slice(1 - once.left.length))
+
+    // The next one takes its place, and what the user says later stays until that is done.
+    const more = [...once.left, assistant('signed'), user('now the other one'), ...steps(10, 20)]
+    const twice = await shorten(more, config)
+    expect(twice.left[0]!.content).toHaveLength(3)
+    expect(twice.left[0]!.content[0]).toEqual(contract.content[0])
+    expect(shape(twice.left)[0]).toMatch(/(Conversation summary\]\npart 1|truncated — \d+ turn\(s\) removed\]) \+ now the other one$/s)
+    const thrice = await shorten([...twice.left, assistant('signed too'), user('thanks'), ...steps(20, 30)], config)
+    expect(shape(thrice.left)[0]).toMatch(/^user: the whole contract .* \+ thanks$/s)
+    expect(thrice.left[0]!.content).toHaveLength(3)
+  })
+
+  it('keeps it also when it begins as a summary does', async () => {
+    const quoted = user(english(4_000, '[Conversation summary]\nof another one'))
+    const { left } = await shorten([quoted, ...steps(0, 10)], summarize(2_500))
+    expect(left[0]!.content).toEqual([...quoted.content, { type: 'text', text: '[Conversation summary]\npart 1\n\n' }])
+  })
+
+  it('has whoever writes the summary know it, but not read all of it again', async () => {
+    const { asked } = await shorten([contract, ...steps(0, 10)], summarize(2_500))
+    expect(asked).toContain('First message:')
+    expect(asked).toMatch(/the whole contract.*truncated \d+ characters.*Conversation:.*result 0/)
+    expect(asked.match(/and so on/g)!.length).toBeLessThan(textOf([contract, ...steps(0, 10)]).match(/and so on/g)!.length * 0.7)
+  })
+
+  /** One task of 300 steps, for which the message is a quarter of all there is room for. */
+  const task: Talk = {
+    ...ordinary, rounds: 1, maxTokens: 8_000, hooks: keeping, steps: () => 300, words: () => english(8_000, 'the whole letter'),
+  }
+  const has = ({ messages }: Asked, { words }: Talk): boolean => JSON.stringify(messages[0]!.content[0]).includes(JSON.stringify(words(1)).slice(1, -1))
+
+  it('never sends more than its limit, and never without it', async () => {
+    let without = 0
+    const { of, history, conversation } = await converse({ ...task, watch: (asked) => {
+      if (asked.purpose === 'answer' && !has(asked, task)) without++
+    } })
+    expect(of('answer')).toHaveLength(301)
+    expect(without).toBe(0)
+    expect(longest(of('answer'))).toBeGreaterThan(7_000)
+    expect(longest(of('answer'))).toBeLessThanOrEqual(8_000)
+    expect(longest(of('summary'))).toBeLessThanOrEqual(8_000)
+    expect(history.length).toBeGreaterThan(20)
+    expect(total(of('summary'))).toBeLessThan(total(of('answer')) / 8)
+    expect(textOf(conversation).match(/summary \d+/g)).toEqual([history.at(-1)!.summary])
+
+    let random = 1
+    const broken = await converse({ ...task, cut: () => (random = (random * 48_271) % 2_147_483_647) % 90 === 0 })
+    expect(broken.cuts).toBeGreaterThan(20)
+    expect(broken.history).toEqual(history)
+    expect(broken.conversation).toEqual(conversation)
+  }, 20_000)
+
+  it('pays for few summaries when that message alone is longer than the limit, and for good ones', async () => {
+    const letter = 10_000
+    let cut = 0
+    const { of } = await converse({ ...task, words: () => english(4 * letter, 'the whole letter'), watch: ({ purpose, messages }) => {
+      // The message is not in the request, so there is room for all that the summary replaces.
+      if (purpose === 'summary' && textOf(messages).split('Conversation:')[1]!.includes('truncated')) cut++
+    } })
+    expect(cut).toBe(0)
+    // Every request is over the limit, and still not every one has a summary before it.
+    expect(of('answer').every(({ tokens }) => tokens > 8_000)).toBe(true)
+    expect(of('summary').length).toBeLessThan(150)
+    expect(total(of('summary'))).toBeLessThan(total(of('answer')) / 10)
+    expect(longest(of('answer'))).toBeLessThan(letter + 5_000)
+  }, 20_000)
+
+  it('leaves room for the rest in the request for a summary, when the tools leave hardly any', async () => {
+    const model = modelWith(({ purpose }) => purpose === 'summary' ? 'short' : 'fine')
+    // Both from a time when there was more room.
+    const first: LLMMessage = {
+      role: 'user', content: [...user(english(40_000, 'the whole letter')).content, ...user(`[Conversation summary]\n${english(10_000, 'all so far')}\n\n`).content],
+    }
+    const { run } = runFrom(
+      agentWith(model.adapter, summarize(30_000), tool(() => 'ok', english(160_000))), at([first, ...steps(0, 50)]), keeping,
+    )
+    expect((await run).output).toBe('fine')
+    const [request] = model.of('summary')
+    expect(request!.tokens).toBeLessThan(2_200)
+    expect(textOf(request!.messages)).toMatch(/First message:.*the whole letter.*Earlier summary:.*all so far.*Conversation:.*result 0/s)
+  })
+
+  it.each([
+    ['summaries', summarize(1_500)], ['a sliding window', { contextStrategy: { type: 'sliding-window', maxTurns: 1 } }],
+  ] as const)('has a run record that verifies with %s', async (_name, config) => {
+    const journal = new InMemoryRunJournal()
+    const recorder = await JournalRecorder.open({ journal, runId: 'r', attempt: 1, enforceLineage: true })
+    const model = modelWith(({ purpose }, n) => purpose === 'summary' ? `part ${n}` : n < 20 ? call(`c${n}`).content : 'fine')
+    const done = await agentWith(model.adapter, config, tool(() => english(900))).run([contract], { journal: recorder, loopHooks: keeping })
+    await recorder.flush()
+    expect(done.output).toBe('fine')
+    expect(await verifyRun(journal)).toMatchObject({ ok: true, failures: [], inconclusive: [], stats: { requests: model.of('answer').length } })
+    expect((await journal.readFrom(0)).filter(({ type }) => type === 'context/replace').length).toBeGreaterThan(4)
   })
 })
 

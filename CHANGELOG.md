@@ -49,6 +49,8 @@
   one task, including its retries and the agents it delegates to, so a gate can
   keep state per task. See
   [docs/hooks-and-callbacks.md](docs/hooks-and-callbacks.md#ontoolcall).
+- `RunJournalMode` has a new member, `'session'`. Nothing in the public API writes
+  it yet.
 
 ### Fixed
 
@@ -82,6 +84,15 @@
   found so far as if it were everything, or said that nothing matched. A restored
   run took that for a finished call; now it searches again. See
   [docs/tool-configuration.md](docs/tool-configuration.md#custom-tools).
+- `JsonlRunJournal` can be continued after a write that was cut off by a crash
+  or a full disk. Before, the next event was appended to the half-written line,
+  after which the file could not be read any more, by `restore()` or
+  `verifyRun()`. The half line is now removed first. See
+  [docs/run-journal.md](docs/run-journal.md#jsonlrunjournal).
+- The run journal records a `tool/call` for every tool call. Before, it left out
+  calls whose provider id had been used earlier in the run, also by another
+  agent, and linked their results to the earlier call. `restore()` could then
+  not replay such a result, and made the call again.
 
 ### Compatibility
 

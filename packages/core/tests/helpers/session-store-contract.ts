@@ -8,7 +8,7 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import type { NewEntry, SessionChange, SessionStore } from '../../src/session/store.js'
+import type { NewAsk, NewEntry, SessionChange, SessionStore } from '../../src/session/store.js'
 import type { InFlightTaskCheckpoint, LLMMessage } from '../../src/types.js'
 import { applied, history } from './session-store-kit.js'
 
@@ -45,6 +45,9 @@ const text = (role: 'user' | 'assistant', words: string): LLMMessage =>
 
 const said = (words: string): NewEntry => ({ kind: 'said', words })
 
+const asking = (id: string, more: Partial<NewAsk> = {}): NewAsk =>
+  ({ id, tool: 'send', plan: { to: id }, round: 1, own: false, at: 5, ...more })
+
 export function runSessionStoreContractSuite(
   name: string,
   createStore: () => Promise<SessionStore>,
@@ -68,6 +71,7 @@ export function runSessionStoreContractSuite(
         session: await store.load(session),
         entries: await history(store, session),
       }))),
+      asks: await store.asks({ all: true }),
     })
 
     // -----------------------------------------------------------------------
@@ -80,6 +84,8 @@ export function runSessionStoreContractSuite(
       expect(await store.receipt('nobody', 'id')).toBeUndefined()
       expect(await store.sessions()).toEqual([])
       expect(await store.sessions({ parent: 'nobody' })).toEqual([])
+      expect(await store.ask('nothing')).toBeUndefined()
+      expect(await store.asks({ all: true, session: 'nobody' })).toEqual({ items: [] })
     })
 
     it('creates a session with the first change to it, and overwrites only what a change names', async () => {
@@ -162,9 +168,12 @@ export function runSessionStoreContractSuite(
           enqueue: [said('waiting')],
           context: { from: 0, items: [text('user', 'one'), text('assistant', 'two')] },
           loop: { state, messages: { from: 0, items: [text('assistant', 'two')] } },
+          newAsks: [asking('open'), asking('settled')],
+          acts: [{ id: 'act', begun: false, tries: 1, system: 's' }],
         },
-        { session: 'b', parent: 'a', entries: [said('of b')], enqueue: [said('of b')] },
+        { session: 'b', parent: 'a', entries: [said('of b')], enqueue: [said('of b')], newAsks: [asking('of b')] },
       ]))
+      await store.commit([{ session: 'a', asks: [{ id: 'settled', state: 'refused' }] }])
       const before = await everything('a', 'b')
 
       const good: SessionChange = {
@@ -177,6 +186,10 @@ export function runSessionStoreContractSuite(
         entries: [said('two'), said('three')],
         context: { from: 1, items: [] },
         loop: null,
+        newAsks: [asking('new')],
+        asks: [{ id: 'open', state: 'doing', answer: { kind: 'approved', at: 6 } }],
+        acts: [{ id: 'open', begun: true, tries: 2, system: 's' }],
+        over: ['act'],
       }
       const bad: Record<string, SessionChange> = {
         'a number that is not on the queue': { session: 'a', dequeue: [999] },
@@ -190,6 +203,12 @@ export function runSessionStoreContractSuite(
         'data that JSON cannot hold': { session: 'b', entries: [{ kind: 'note', data: new Map() }] },
         'a count that is not a number': { session: 'b', state: { crashes: Number.NaN } },
         'a time that is not a whole number': { session: 'b', entries: [{ kind: 'note', at: 1.5 }] },
+        'an ask that is there already': { session: 'b', newAsks: [asking('settled')] },
+        'the same ask twice': { session: 'b', newAsks: [asking('x'), asking('x')] },
+        'a change of an ask nobody has handed in': { session: 'b', asks: [{ id: 'x', state: 'refused' }] },
+        'a change of an ask of another session': { session: 'b', asks: [{ id: 'open', state: 'refused' }] },
+        'a change of an ask that is settled': { session: 'a', asks: [{ id: 'settled', state: 'doing' }] },
+        'the end of an act that there is not': { session: 'b', over: ['act'] },
       }
       for (const [what, change] of Object.entries(bad)) {
         for (const changes of [[good, { session: 'new' }, change], [change, good]]) {
@@ -207,6 +226,8 @@ export function runSessionStoreContractSuite(
       expect(after).toMatchObject({ record: { stopped: true, crashes: 9 }, context: [text('user', 'one')] })
       expect(after.queue.map((item) => item.words)).toEqual(['more'])
       expect(after).not.toHaveProperty('loop')
+      expect(after.asks.map(({ id, state }) => [id, state])).toEqual([['open', 'doing'], ['new', 'waiting']])
+      expect(after.acts).toEqual(good.acts)
     })
 
     it('keeps commits made at the same time whole and in order', async () => {
@@ -370,6 +391,102 @@ export function runSessionStoreContractSuite(
     })
 
     // -----------------------------------------------------------------------
+    // What waits for a person
+    // -----------------------------------------------------------------------
+
+    it('gives an ask back as it was handed in, with every answer and with what came of it', async () => {
+      const plan = { to: 'lin', body: [LONG, { ['__proto__']: null, nested: [1.5, true] }], empty: {} }
+      const full = asking('one', { plan, own: true, round: 12, reason: 'a\0b', data: { risk: [2] }, at: 1_700_000_000_000 })
+      await store.commit([{ session: 'a', newAsks: [full] }, { session: 'a', newAsks: [asking('two')] }])
+      const waiting = { session: 'a', state: 'waiting', answers: [] }
+      const loaded = async () => (await store.load('a'))!.asks
+      expect(await loaded()).toEqual([{ ...full, ...waiting }, { ...asking('two'), ...waiting }])
+      expect(await store.ask('one')).toEqual({ ...full, ...waiting })
+      expect(await store.asks()).toEqual({ items: [{ ...asking('two'), ...waiting }, { ...full, ...waiting }] })
+
+      const answers = [
+        { kind: 'approved', at: 7, by: { id: 'u-1', name: 'Lin' }, note: '' },
+        { kind: 'cancelled', at: 8 },
+        { kind: 'already done', at: 9, by: { id: 'u-2' }, note: LONG },
+      ] as const
+      await store.commit([{ session: 'a', asks: [{ id: 'one', state: 'doing', answer: answers[0] }] }])
+      await store.commit([{ session: 'a', asks: [{ id: 'one', state: 'doing', answer: answers[1] }] }])
+      const result = { at: 10, words: [{ type: 'text', text: 'half of it' }], data: { part: 1 } } as const
+      await store.commit([{ session: 'a', asks: [{ id: 'one', state: 'unsure', result }] }])
+      expect((await loaded())[0]).toEqual({ ...full, session: 'a', state: 'unsure', answers: answers.slice(0, 2), result })
+
+      // It is settled now, so nobody has to go on with it. But it can still be looked up.
+      await store.commit([{ session: 'a', asks: [{ id: 'one', state: 'done', answer: answers[2] }] }])
+      expect((await loaded()).map(({ id }) => id)).toEqual(['two'])
+      expect(await store.ask('one')).toEqual({ ...full, session: 'a', state: 'done', answers, result })
+    })
+
+    it('has those that are not settled apart from all there ever were', async () => {
+      const states = ['waiting', 'doing', 'done', 'failed', 'refused', 'cancelled', 'unsure'] as const
+      await store.commit([{ session: 'a', newAsks: states.map((state) => asking(state)) }])
+      await store.commit([{ session: 'a', asks: states.slice(1).map((state) => ({ id: state, state })) }])
+      const ids = async (page?: Parameters<SessionStore['asks']>[0]) => (await store.asks(page)).items.map(({ id }) => id)
+      expect(await ids()).toEqual(['unsure', 'doing', 'waiting'])
+      expect(await ids({ all: true })).toEqual([...states].reverse())
+      expect((await store.load('a'))!.asks.map(({ id }) => id)).toEqual(['waiting', 'doing', 'unsure'])
+    })
+
+    it('pages back through the asks of one session or of all, without missing or repeating one', async () => {
+      for (let i = 0; i < 9; i++) {
+        await store.commit([{ session: i % 3 ? 'a' : 'b', newAsks: [asking(`${i}`)] }])
+        if (i % 2) await store.commit([{ session: i % 3 ? 'a' : 'b', asks: [{ id: `${i}`, state: 'refused' }] }])
+      }
+      const pages = async (filter: Parameters<SessionStore['asks']>[0]): Promise<string[][]> => {
+        const seen: string[][] = []
+        for (let before: number | undefined; ;) {
+          const { items, earlier } = await store.asks({ ...filter, before, limit: 2 })
+          seen.push(items.map(({ id }) => id))
+          // What is handed in meanwhile does not move the pages behind it.
+          if (seen.length === 1) await store.commit([{ session: 'a', newAsks: [asking(JSON.stringify(filter))] }])
+          if (earlier === undefined) return seen
+          before = earlier
+        }
+      }
+      expect(await pages({ all: true })).toEqual([['8', '7'], ['6', '5'], ['4', '3'], ['2', '1'], ['0']])
+      expect(await pages({ session: 'b' })).toEqual([['6', '0']])
+      expect(await pages({ session: 'b', all: true })).toEqual([['6', '3'], ['0']])
+      expect((await pages({})).flat()).toEqual(['{"session":"b","all":true}', '{"session":"b"}', '{"all":true}', '8', '6', '4', '2', '0'])
+      for (const page of [{ limit: 0 }, { before: -1 }]) {
+        await expect(store.asks(page)).rejects.toMatchObject({ code: 'SESSION_STORE_INVALID' })
+      }
+      await store.commit([{ session: 'c', newAsks: Array.from({ length: 101 }, (_, i) => asking(`c${i}`)) }])
+      const { items, earlier } = await store.asks({ session: 'c' })
+      expect([items.length, (await store.asks({ session: 'c', before: earlier })).items.map(({ id }) => id)]).toEqual([100, ['c0']])
+    })
+
+    it('knows which sessions have asked something that is not settled, and that they have work left', async () => {
+      await store.commit([
+        { session: 'asks', newAsks: [asking('1')] },
+        { session: 'did', parent: 'asks', newAsks: [asking('2')], asks: [{ id: '2', state: 'refused' }] },
+        { session: 'asks too', parent: 'asks', state: { stopped: true }, newAsks: [asking('3')], asks: [{ id: '3', state: 'unsure' }] },
+        { session: 'spoken to', enqueue: [said('go')] },
+      ])
+      const names = async (filter: Parameters<SessionStore['sessions']>[0]): Promise<string[]> =>
+        (await store.sessions(filter)).map(({ name }) => name)
+      expect(await names({ asking: true })).toEqual(['asks', 'asks too'])
+      expect(await names({ unfinished: true })).toEqual(['asks', 'asks too', 'spoken to'])
+      expect(await names({ asking: true, unfinished: true, parent: 'asks' })).toEqual(['asks too'])
+    })
+
+    it('keeps an act under its id until it is over, in each session apart', async () => {
+      const act = (id: string, begun = false, tries = 1) => ({ id, begun, tries, system: 'a\0b' })
+      const acts = async (session: string) => (await store.load(session))!.acts
+      await store.commit([{ session: 'a', acts: [act('1'), act('2')] }, { session: 'b', acts: [act('1', true, 5)] }])
+      await store.commit([{ session: 'a', acts: [act('1', true, 2)] }])
+      expect(new Set(await acts('a'))).toEqual(new Set([act('1', true, 2), act('2')]))
+      await store.commit([{ session: 'a', over: ['1'] }])
+      expect([await acts('a'), await acts('b')]).toEqual([[act('2')], [act('1', true, 5)]])
+      // One that begins and is over in the same change leaves nothing.
+      await store.commit([{ session: 'b', acts: [act('3')], over: ['3', '1'] }])
+      expect(await acts('b')).toEqual([])
+    })
+
+    // -----------------------------------------------------------------------
     // Where the loop is
     // -----------------------------------------------------------------------
 
@@ -471,6 +588,9 @@ export function runSessionStoreContractSuite(
           entries: [{ kind: 'said', words: name, key: name, step: name, data: { [name]: name }, detail: { [name]: i } }],
           enqueue: [{ kind: 'said', words: name, key: name }],
           context: { from: 0, items: [text('user', name)] },
+          newAsks: [asking(name, { tool: name, plan: { [name]: name }, reason: name })],
+          asks: [{ id: name, state: 'doing', answer: { kind: 'approved', at: i, by: { id: name, name }, note: name }, result: { at: i, words: name } }],
+          acts: [{ id: name, begun: false, tries: 1, system: name }],
         }])
       }
       expect((await store.sessions()).map((record) => record.name)).toEqual(AWKWARD)
@@ -486,6 +606,13 @@ export function runSessionStoreContractSuite(
         for (const key of AWKWARD) {
           expect((await store.receipt(name, key))?.key).toBe(key === name ? name : undefined)
         }
+        const ask = {
+          id: name, session: name, tool: name, reason: name, answers: [{ by: { id: name, name }, note: name }], result: { words: name },
+        }
+        expect(await store.ask(name)).toMatchObject(ask)
+        expect((await store.asks({ session: name })).items).toMatchObject([ask])
+        expect(Object.entries(loaded.asks[0]!.plan)).toEqual([[name, name]])
+        expect(loaded.acts).toEqual([{ id: name, begun: false, tries: 1, system: name }])
       }
     })
 
@@ -510,6 +637,12 @@ export function runSessionStoreContractSuite(
         await expect(store.commit([{ session: 'a', entries: [{ kind: 'note', data }] }]), message)
           .rejects.toMatchObject({ code: 'SESSION_STORE_INVALID', message: expect.stringContaining(message) })
       }
+      for (const change of [
+        { newAsks: [asking('x', { plan: { at: new Date(0) } })] },
+        { newAsks: [asking('x')], asks: [{ id: 'x', state: 'done', result: { at: 1, words: 'x', data: 1n } }] },
+      ] as const) {
+        await expect(store.commit([{ session: 'a', ...change }])).rejects.toMatchObject({ code: 'SESSION_STORE_INVALID' })
+      }
       expect(await store.load('a')).toBeUndefined()
 
       const bare = Object.assign(Object.create(null) as object, { x: 1, left: undefined })
@@ -520,8 +653,11 @@ export function runSessionStoreContractSuite(
     it('cannot be changed through an object that went in or came out', async () => {
       const data = { files: ['a'] }
       const message = { role: 'user' as const, content: [{ type: 'text' as const, text: 'hi' }] }
-      await store.commit([{ session: 'a', entries: [{ kind: 'said', data }], context: { from: 0, items: [message] } }])
+      await store.commit([{
+        session: 'a', entries: [{ kind: 'said', data }], context: { from: 0, items: [message] }, newAsks: [asking('1', { plan: data })],
+      }])
       const before = await everything('a')
+      ;((await store.ask('1'))!.plan['files'] as string[]).push('c')
       data.files.push('b')
       message.content.push({ type: 'text', text: 'more' })
       ;((await history(store, 'a'))[0]!.data as typeof data).files.push('c')
@@ -543,6 +679,8 @@ export function runSessionStoreContractSuite(
         () => store.sessions(),
         () => store.entries('a'),
         () => store.receipt('a', 'x'),
+        () => store.asks(),
+        () => store.ask('x'),
       ]) {
         await expect(call()).rejects.toMatchObject({ code: 'SESSION_STORE_CLOSED' })
       }
@@ -561,6 +699,9 @@ export function runSessionStoreContractSuite(
             enqueue: [{ kind: 'said', words: 'x', after: true }],
             context: { from: 0, items: [text('user', LONG)] },
             loop: { state, messages: { from: 0, items: [text('assistant', 'y')] } },
+            newAsks: [asking('1'), asking('2')],
+            asks: [{ id: '1', state: 'unsure', answer: { kind: 'approved', at: 6 }, result: { at: 7, words: 'x' } }],
+            acts: [{ id: '1', begun: true, tries: 3, system: 's' }],
           },
           { session: 'b', parent: AWKWARD[2]!, claim: 'do', results: [{ key: 'do', result: [1] }] },
         ]))
@@ -572,6 +713,8 @@ export function runSessionStoreContractSuite(
         const next = applied(await store.commit([{ session: 'b', entries: [said('on')], enqueue: [said('on')] }]))
         expect(next.entries[0]).toBeGreaterThan(Math.max(...first.entries))
         expect(next.queued[0]).toBeGreaterThan(Math.max(...first.queued))
+        await store.commit([{ session: 'b', newAsks: [asking('3')] }])
+        expect((await store.asks()).items.map(({ id }) => id)).toEqual(['3', '2', '1'])
       })
     }
   })

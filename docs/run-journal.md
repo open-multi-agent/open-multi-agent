@@ -83,7 +83,7 @@ try {
 - **Batched flush with a fixed deadline.** The first pending event opens the window; later events do not reset it. A burst of turns costs one write instead of one per event, while a quiet run still lands within `flushIntervalMs` (default 50 ms).
 - **One write per batch, then `fsync`.** A reader sees whole records, never half of one.
 - **Crash window = the current unflushed batch.** Everything up to the last completed batch is on disk. `close()` flushes the rest.
-- **`readFrom` tolerates one trailing partial line**, which is what a crash mid-write leaves behind. Corruption anywhere else throws rather than silently dropping events.
+- **`readFrom` tolerates one trailing partial line**, which is what a crash mid-write leaves behind. The next write to the file removes that line, or completes it when only its newline is missing, so a journal can be continued after a crash or a full disk. A file that may only be appended to, such as a protected audit log, is written to without that repair. Corruption anywhere else throws rather than silently dropping events.
 - **One writer per file, no cross-process lock** — the same scope statement `FileStore` makes.
 
 Redaction uses the same option shape as [`RedactingStore`](shared-memory.md) and runs at write time, so `readFrom` returns what was persisted:

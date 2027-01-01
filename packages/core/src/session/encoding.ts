@@ -8,21 +8,25 @@
  */
 
 import type { LLMMessage, ToolCallRecord } from '../types.js'
+import type { Act } from './acts.js'
 import {
   SessionStoreError,
   type EntryKind,
   type Lineage,
   type LoopState,
+  type NewAsk,
   type NewQueued,
   type Receipt,
   type SessionChange,
   type SessionRecord,
   type SessionState,
   type Splice,
+  type StoredAsk,
   type StoredEntry,
   type StoredQueued,
   type StoredSession,
 } from './store.js'
+import type { Answer, AskState } from './types.js'
 
 export const DEFAULT_PAGE_SIZE = 100
 
@@ -58,6 +62,44 @@ export interface EncodedRecord extends EncodedState {
   readonly created_at: number
 }
 
+/** Asks in these states are open. In any other they are settled, and nothing happens to them any more. */
+export const OPEN_STATES: readonly AskState[] = ['waiting', 'doing', 'unsure']
+
+export interface EncodedNewAsk {
+  readonly id: string
+  readonly at: number
+  /** What is asked, which never changes. */
+  readonly about: string
+}
+
+export interface EncodedAsk extends EncodedNewAsk {
+  readonly session: string
+  readonly state: AskState
+  readonly result: string | null
+}
+
+export interface EncodedAnswer {
+  readonly at: number
+  readonly kind: Answer['kind']
+  readonly who: string | null
+  readonly note: string | null
+}
+
+export interface EncodedAskChange {
+  readonly id: string
+  readonly state: AskState
+  readonly answer: EncodedAnswer | null
+  /** `null`: as it was. */
+  readonly result: string | null
+}
+
+export interface EncodedAct {
+  readonly id: string
+  readonly begun: number
+  readonly tries: number
+  readonly system: string
+}
+
 export interface EncodedChange {
   readonly session: string
   readonly parent: string | null
@@ -71,6 +113,10 @@ export interface EncodedChange {
   readonly lists: readonly { readonly list: ListName; readonly from: number; readonly items: readonly string[] }[]
   /** Absent: as it was. `null`: gone. */
   readonly loop?: string | null
+  readonly newAsks: readonly EncodedNewAsk[]
+  readonly asks: readonly EncodedAskChange[]
+  readonly acts: readonly EncodedAct[]
+  readonly over: readonly string[]
 }
 
 export const INITIAL_STATE: EncodedState = {
@@ -147,6 +193,24 @@ export function decode<T>(text: string): T {
   }
 }
 
+/** The same value as it will be read back, and out of the reach of whoever has the original. */
+export function copy<T>(value: T, what: string): T {
+  return decode<T>(encode(value, what))
+}
+
+/**
+ * What is for a screen, as far as JSON can hold it: a tool may return anything,
+ * and a date in it is no reason to stop the session.
+ */
+export function asData(data: unknown): { readonly data?: unknown } {
+  try {
+    const text = JSON.stringify(data) as string | undefined
+    return text === undefined ? {} : { data: JSON.parse(text) as unknown }
+  } catch {
+    return {}
+  }
+}
+
 export function encodeText(value: unknown, what: string): string {
   if (typeof value !== 'string') throw invalid(`${what} must be a string.`)
   return JSON.stringify(value)
@@ -196,6 +260,24 @@ export function encodeChange(change: SessionChange, now: number): EncodedChange 
     entries: (change.entries ?? []).map((item) => encodeLine(item, now)),
     lists,
     ...(loop === undefined ? {} : { loop: loop && encode(loop.state, 'loop.state') }),
+    newAsks: (change.newAsks ?? []).map(({ id, at, ...about }) => ({
+      id: encodeText(id, 'ask.id'), at: count(at, 'ask.at'), about: encode(about, 'ask'),
+    })),
+    asks: (change.asks ?? []).map(({ id, state, answer, result }) => ({
+      id: encodeText(id, 'ask.id'),
+      state,
+      answer: answer ? {
+        at: count(answer.at, 'answer.at'),
+        kind: answer.kind,
+        who: optional(answer.by, 'answer.by'),
+        note: optional(answer.note, 'answer.note'),
+      } : null,
+      result: optional(result, 'ask.result'),
+    })),
+    acts: (change.acts ?? []).map(({ id, begun, tries, system }) => ({
+      id: encodeText(id, 'act.id'), begun: begun ? 1 : 0, tries: count(tries, 'act.tries'), system: encodeText(system, 'act.system'),
+    })),
+    over: (change.over ?? []).map((id) => encodeText(id, 'over')),
   }
 }
 
@@ -209,17 +291,19 @@ function encodeState(state: Partial<SessionState>): Partial<EncodedState> {
   }
 }
 
+function optional(value: unknown, what: string): string | null {
+  return value === undefined ? null : encode(value, what)
+}
+
 function encodeLine(line: NewQueued, now: number): EncodedLine {
-  const json = (value: unknown, what: string): string | null =>
-    value === undefined ? null : encode(value, what)
   return {
     kind: line.kind,
     at: line.at === undefined ? now : count(line.at, 'at'),
     step: line.step === undefined ? null : encodeText(line.step, 'step'),
     key: line.key === undefined ? null : encodeText(line.key, 'key'),
-    words: json(line.words, 'words'),
-    data: json(line.data, 'data'),
-    detail: json(line.detail, 'detail'),
+    words: optional(line.words, 'words'),
+    data: optional(line.data, 'data'),
+    detail: optional(line.detail, 'detail'),
   }
 }
 
@@ -265,10 +349,33 @@ export function decodeRecord(row: EncodedRecord): SessionRecord {
   }
 }
 
+export function decodeAsk(row: EncodedAsk, answers: readonly EncodedAnswer[]): StoredAsk {
+  return {
+    ...decode<Omit<NewAsk, 'id' | 'at'>>(row.about),
+    id: decode<string>(row.id),
+    session: decode<string>(row.session),
+    at: row.at,
+    state: row.state,
+    answers: answers.map(({ at, kind, who, note }) => ({
+      kind,
+      at,
+      ...(who === null ? {} : { by: decode<NonNullable<Answer['by']>>(who) }),
+      ...(note === null ? {} : { note: decode<string>(note) }),
+    })),
+    ...(row.result === null ? {} : { result: decode<NonNullable<StoredAsk['result']>>(row.result) }),
+  }
+}
+
+function decodeAct({ id, begun, tries, system }: EncodedAct): Act {
+  return { id: decode<string>(id), begun: begun === 1, tries, system: decode<string>(system) }
+}
+
 export function decodeSession(
   record: EncodedRecord,
   queue: readonly (EncodedQueued & { readonly id: number })[],
   loop: string | null,
+  asks: readonly StoredAsk[],
+  acts: readonly EncodedAct[],
   list: (name: ListName) => readonly string[],
 ): StoredSession {
   const items = <T>(name: ListName): T[] => list(name).map((text) => decode<T>(text))
@@ -286,6 +393,8 @@ export function decodeSession(
             lineage: items<Lineage>('lineage'),
           },
         }),
+    asks,
+    acts: acts.map(decodeAct),
   }
 }
 
@@ -312,6 +421,9 @@ export const refuse = {
   claimedTwice: (key: string) => invalid(`The id ${key} is claimed twice in one commit.`),
   unknownClaim: (key: string) => invalid(`The id ${key} has not been claimed.`),
   notQueued: (id: number) => invalid(`Number ${id} is not on the queue of this session.`),
+  askedTwice: (id: string) => invalid(`There is an ask with the id ${id} already.`),
+  notOpen: (id: string) => invalid(`This session has no open ask with the id ${id}.`),
+  unknownAct: (id: string) => invalid(`This session has no act with the id ${id}.`),
   gap: (list: ListName, from: number, length: number) =>
     invalid(`${list} has ${length} items, so nothing can be put at ${from}.`),
 }

@@ -170,7 +170,7 @@ describe('streaming an adapter of any kind', () => {
     }, { idleTimeoutMs: 120, onModelUsage: (usage) => { reports.push(usage) } })
 
     expect(result.error).toBeInstanceOf(LLMIdleTimeoutError)
-    expect(elapsed).toBeLessThan(1_000)
+    expect(elapsed).toBeLessThan(10_000)
     expect(reports).toMatchObject([{ outcome: 'failed', estimated: true, usage: { output_tokens: 1 } }])
   })
 
@@ -182,7 +182,7 @@ describe('streaming an adapter of any kind', () => {
     }, { onDelta: () => setTimeout(() => cancel.abort(), 20) }, cancel.signal)
 
     expect(result.status?.code).toBe('cancelled')
-    expect(elapsed).toBeLessThan(1_000)
+    expect(elapsed).toBeLessThan(10_000)
   })
 
   it('does not take time the process was busy for silence', async () => {

@@ -8,14 +8,18 @@
  */
 
 import type { LLMMessage } from '../types.js'
-import { INITIAL_STATE, decode } from './encoding.js'
+import type { Act } from './acts.js'
+import { INITIAL_STATE, OPEN_STATES, copy, decode } from './encoding.js'
 import type {
   CommitResult,
+  EntryPage,
   LoopChange,
   LoopState,
+  NewEntry,
   SessionChange,
   SessionState,
   SessionStore,
+  StoredAsk,
   StoredEntry,
   StoredQueued,
 } from './store.js'
@@ -28,8 +32,13 @@ export type Change = Omit<SessionChange, 'session' | 'parent' | 'lease' | 'loop'
 export interface ChangeOptions {
   /** See `CommitOptions.flush`. */
   readonly flush?: boolean
-  /** Called right after the change shows here and before the next one is worked out. */
-  readonly then?: (result: CommitResult | undefined) => void
+  /**
+   * Called right after the change shows here and before the next one is worked out,
+   * with what it has added to the history, and the asks that are new or have changed.
+   */
+  readonly then?: (
+    result: CommitResult | undefined, entries: readonly StoredEntry[], asks: readonly StoredAsk[],
+  ) => void
 }
 
 export class Mirror {
@@ -45,6 +54,9 @@ export class Mirror {
   context: readonly LLMMessage[] = []
   /** The round under way, or nothing. */
   loop: LoopState | undefined
+  /** The open ones by their ids, in the order they were handed in. */
+  asks: ReadonlyMap<string, StoredAsk> = new Map()
+  acts: ReadonlyMap<string, Act> = new Map()
 
   #tail: Promise<unknown> = Promise.resolve()
 
@@ -59,6 +71,8 @@ export class Mirror {
       mirror.queue = stored.queue
       mirror.context = stored.context
       mirror.loop = stored.loop?.state
+      mirror.asks = new Map(stored.asks.map((ask) => [ask.id, ask]))
+      mirror.acts = new Map(stored.acts.map((act) => [act.id, act]))
     }
     return mirror
   }
@@ -73,24 +87,59 @@ export class Mirror {
     const done = this.#tail.then(async () => {
       const change = build()
       let result: CommitResult | undefined
+      let added: readonly StoredEntry[] = []
+      let asks: readonly StoredAsk[] = []
       if (change !== undefined) {
-        result = await this.store.commit([{ ...change, session: this.name }], { flush })
-        if (result.applied) this.#apply(change, result.queued)
+        // The store would fill in a time of its own, which nobody here would know.
+        const now = Date.now()
+        const entries = (change.entries ?? []).map((entry) => ({ at: now, ...entry }))
+        // With its result in the history, a call is over.
+        const over = [...change.over ?? [], ...callsIn(entries).filter((id) => this.acts.has(id))]
+        result = await this.store.commit([{ ...change, entries, over, session: this.name }], { flush })
+        if (result.applied) {
+          const numbers = result.entries
+          this.#apply(change, result.queued)
+          this.#applyActs(change.acts, over)
+          asks = this.#applyAsks(change)
+          added = entries.map((entry, i) => ({ ...entry, id: numbers[i]! }))
+        }
       }
-      then?.(result)
+      then?.(result, added, asks)
       return result
     })
     this.#tail = done.catch(() => {})
     return done
   }
 
+  /** See {@link SessionStore.entries}. */
+  entries(page?: { readonly before?: number; readonly limit?: number }): Promise<EntryPage> {
+    return this.store.entries(this.name, page)
+  }
+
+  /** An ask of this session, whatever became of it. It is a copy, like all that comes from the store. */
+  async ask(id: string): Promise<StoredAsk | undefined> {
+    const open = this.asks.get(id)
+    return open ? copy(open, 'ask') : this.store.ask(id)
+  }
+
+  /** All of them, or the open ones, newest first. */
+  async asked(all: boolean): Promise<readonly StoredAsk[]> {
+    return (await this.store.asks({ all, session: this.name })).items
+  }
+
   /** The newest entry of the history that `matches`. */
   async newest(matches: (entry: StoredEntry) => boolean): Promise<StoredEntry | undefined> {
+    for await (const entry of this.back()) if (matches(entry)) return entry
+    return undefined
+  }
+
+  /** The history from the newest entry back, read as far as somebody wants it. */
+  async *back(): AsyncGenerator<StoredEntry, void> {
     for (let before: number | undefined; ;) {
-      const page = await this.store.entries(this.name, before === undefined ? {} : { before })
-      const found = page.items.find(matches)
-      if (found !== undefined || page.earlier === undefined) return found
-      before = page.earlier
+      const { items, earlier } = await this.entries({ before })
+      yield* items
+      if (earlier === undefined) return
+      before = earlier
     }
   }
 
@@ -109,4 +158,39 @@ export class Mirror {
     }
     if (change.loop !== undefined) this.loop = change.loop?.state
   }
+
+  #applyActs(acts: readonly Act[] = [], over: readonly string[]): void {
+    if (acts.length === 0 && over.length === 0) return
+    const next = new Map(this.acts)
+    for (const act of acts) next.set(act.id, act)
+    for (const id of over) next.delete(id)
+    this.acts = next
+  }
+
+  /** Returns those that are new or have changed. */
+  #applyAsks({ newAsks = [], asks = [] }: Change): readonly StoredAsk[] {
+    const changed = [
+      ...newAsks.map((ask): StoredAsk => ({ ...ask, session: this.name, state: 'waiting', answers: [] })),
+      ...asks.map(({ id, state, answer, result }): StoredAsk => {
+        const ask = this.asks.get(id)!
+        return {
+          ...ask, state, answers: answer ? [...ask.answers, answer] : ask.answers, ...(result ? { result } : {}),
+        }
+      }),
+    ]
+    if (changed.length > 0) {
+      const next = new Map(this.asks)
+      for (const ask of changed) {
+        if (OPEN_STATES.includes(ask.state)) next.set(ask.id, ask)
+        else next.delete(ask.id)
+      }
+      this.asks = next
+    }
+    return changed
+  }
+}
+
+/** The ids of the calls whose results are among these. */
+function callsIn(entries: readonly NewEntry[]): readonly string[] {
+  return entries.flatMap(({ kind, detail }) => kind === 'tool' ? detail?.['callId'] as string : [])
 }

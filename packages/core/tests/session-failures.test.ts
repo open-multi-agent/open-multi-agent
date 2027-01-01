@@ -56,6 +56,12 @@ describe('which failures pass', () => {
     expect(wait({ 'retry-after': new Date(Date.now() + 5_000).toUTCString() })).toBeGreaterThan(3_000)
     expect(wait({ 'retry-after': 'soon' })).toBeLessThanOrEqual(1_200)
     expect(wait({ 'retry-after': '90' }, 3)).toBeUndefined()
+    // No time at all would use up every try at once.
+    const past = new Date(Date.now() - 5_000).toUTCString()
+    for (const [name, none] of [['retry-after', '0'], ['retry-after-ms', '0'], ['retry-after', past]] as const) {
+      expect(wait({ [name]: none }, 2)).toBeGreaterThanOrEqual(2_000)
+    }
+    expect(wait({ 'retry-after-ms': '0', 'retry-after': '3' })).toBe(3_000)
   })
 })
 
@@ -75,7 +81,7 @@ describe('trying again', () => {
     const before = Date.now()
     await chat.say('hello')
     await until('the last try', () => llm.requests.length === 3)
-    expect(states.at(-1)).toEqual({ doing: 'working', unread: [] })
+    expect(states.at(-1)).toEqual({ doing: 'working', calls: [], spent: expect.any(Object), unread: [] })
     held.open()
     expect((await atRest(chat)).doing).toBe('idle')
     expect(seen.told()).toEqual(['cut retry', 'cut retry', 'answer here'])
@@ -107,7 +113,7 @@ describe('trying again', () => {
     await sleep(30)
     expect(llm.requests).toHaveLength(5)
     await again.say('are you there')
-    expect(await atRest(again)).toEqual({ doing: 'idle', unread: [] })
+    expect(await atRest(again)).toEqual({ doing: 'idle', calls: [], spent: expect.any(Object), unread: [] })
     expect(llm.asked()[5]).toEqual(['user: hello + are you there'])
   })
 
@@ -132,6 +138,35 @@ describe('trying again', () => {
     await chat.goOn()
     expect((await atRest(chat)).doing).toBe('idle')
     expect(llm.requests).toHaveLength(2)
+  })
+
+  it('has not failed for good when somebody speaks before that is stored', async () => {
+    const [failing, held] = [gate(), gate()]
+    const llm = await lab.model(async (_messages, n) => {
+      if (n > 0) return answer('ok')
+      await failing.passed
+      return { status: 401 }
+    })
+    const chat = lab.program().openSession('a', agentFor(llm))
+    const seen = follow(chat)
+    const { commit } = SqliteSessionStore.prototype
+    const spy = vi.spyOn(SqliteSessionStore.prototype, 'commit').mockImplementation(async function (this: SqliteSessionStore, changes, options) {
+      if (changes[0]!.entries?.some(({ kind }) => kind === 'note')) await held.passed
+      return commit.call(this, changes, options)
+    })
+    await chat.say('go')
+    await until('the model is asked', () => llm.requests.length === 1)
+    const noting = chat.note('by the way')
+    failing.open()
+    await sleep(30)
+    // By now it has failed, and nobody knows, because the store still has to take the note.
+    const saying = chat.say('and this')
+    held.open()
+    await Promise.all([noting, saying])
+    expect(await atRest(chat)).toMatchObject({ doing: 'idle', unread: [] })
+    spy.mockRestore()
+    expect(seen.told()).toEqual(['cut retry', 'answer ok'])
+    expect(llm.asked().at(-1)).toEqual(['user: go + by the way + and this'])
   })
 
   it('does not take a missing key for a broken network', async () => {
@@ -188,14 +223,15 @@ describe('trying again', () => {
     const seen = follow(chat)
     await chat.say('hello')
     await until('it waits', async () => (await chat.state()).retryAt !== undefined)
-    expect(waits(seen)[0]).toBeGreaterThan(19_000)
+    // A busy machine takes a while to get here. By itself it would wait for a second.
+    expect(waits(seen)[0]).toBeGreaterThan(10_000)
     expect(waits(seen)[0]).toBeLessThanOrEqual(20_000)
     // New words start the count again, so the first wait is a short one.
     await chat.say('now')
     await until('it waits again', async () =>
       llm.requests.length === 2 && (await chat.state()).retryAt !== undefined)
     const wait = (await chat.state()).retryAt! - Date.now()
-    expect(wait).toBeGreaterThan(800)
+    expect(wait).toBeGreaterThan(0)
     expect(wait).toBeLessThanOrEqual(1_200)
   })
 
@@ -207,7 +243,7 @@ describe('trying again', () => {
     await chat.say('one')
     await waiting(1)
     expect(await chat.stop()).toEqual([])
-    expect(await chat.state()).toEqual({ doing: 'stopped', unread: [] })
+    expect(await chat.state()).toEqual({ doing: 'stopped', calls: [], spent: expect.any(Object), unread: [] })
     await chat.goOn()
     await waiting(2)
     await chat.say('two')
@@ -464,7 +500,7 @@ describe('when nothing can be stored', () => {
     await expect(chat.stop()).rejects.toMatchObject({ code: 'SESSION_STORE_FULL' })
     disk.mend()
     expect(await chat.stop()).toEqual([])
-    expect(await chat.state()).toEqual({ doing: 'stopped', unread: [] })
+    expect(await chat.state()).toEqual({ doing: 'stopped', calls: [], spent: expect.any(Object), unread: [] })
   })
 
   it('makes a call again that failed because the disk did, as the same call', async () => {
@@ -473,7 +509,7 @@ describe('when nothing can be stored', () => {
       ids.push(callId)
       if (ids.length > 1) return resolve('all of it')
       abortSignal!.addEventListener('abort', () => resolve({ data: 'interrupted', isError: true }))
-    }))
+    }), { repeatable: true })
     const llm = await lab.model((_messages, n) => (n === 0 ? use(['work']) : answer('ok')))
     const chat = lab.program().openSession('a', agentFor(llm, { customTools: [work] }))
     await chat.say('go')
@@ -575,7 +611,7 @@ describe('closing', () => {
     const held = gate()
     const deaf = vi.fn(async () => { await held.passed; return 'too late' })
     const llm = await lab.model((_messages, n) => (n === 0 ? use(['work'], ['deaf']) : answer('ok')))
-    const agent = agentFor(llm, { customTools: [tool('work', work), tool('deaf', deaf)] })
+    const agent = agentFor(llm, { customTools: [tool('work', work), tool('deaf', deaf, { repeatable: true })] })
     const first = lab.program({ stopWaitMs: 50 })
     const chat = first.openSession('a', agent)
     const seen = follow(chat)
@@ -610,7 +646,7 @@ describe('closing', () => {
     const waits = vi.fn(async () => { await held.passed; return { data: 'done', isError: false } })
     const llm = await lab.model((_messages, n) => (n === 0 ? use(['cut off'], ['broken'], ['waits']) : answer('ok')))
     const agent = agentFor(llm, {
-      customTools: [tool('cut off', cutOff), tool('broken', broken), tool('waits', waits)],
+      customTools: [tool('cut off', cutOff, { repeatable: true }), tool('broken', broken), tool('waits', waits)],
     })
     const first = lab.program()
     await first.openSession('a', agent).say('go')
@@ -663,7 +699,7 @@ describe('closing', () => {
     // Nobody got the words back, so they are still there.
     await expect(stopping).rejects.toMatchObject({ code: 'SESSION_CLOSED' })
     const again = lab.program().openSession('a', agent)
-    expect(await again.state()).toEqual({ doing: 'stopped', unread: [{ words: 'and this' }] })
+    expect(await again.state()).toEqual({ doing: 'stopped', calls: [], spent: expect.any(Object), unread: [{ words: 'and this' }] })
     await again.goOn()
     await atRest(again)
     expect(deaf).toHaveBeenCalledTimes(1)

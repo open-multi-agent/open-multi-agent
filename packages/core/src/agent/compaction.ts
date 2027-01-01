@@ -6,7 +6,8 @@
  * shortens what it sends, and the history belongs to its caller. With them the
  * shortened history is the one that is kept, so nothing may stay in it for good:
  * each summary takes in the one before it, and the first user message is like any
- * other. What does stay is what the model is still working on.
+ * other. What does stay is what the model is still working on. Only a conversation
+ * that is all about its first message keeps that, see `LoopHooks.keepFirstMessage`.
  *
  * A summary is a model call of its own. There is one only for enough text to be
  * worth it, even when the conversation stays over its limit without, and the request
@@ -192,12 +193,14 @@ export interface SummarizedHistory {
  * `counted` says what the provider made of the last request: how many of the
  * messages it held, and the tokens beyond the estimate of them, see
  * `tokenEstimateShortfall`. `options` are those of the request to make room for.
+ * With `keepFirst` the first message takes up room like the system prompt does.
  */
 export function planSummary(
   messages: LLMMessage[],
   maxTokens: number,
   counted: { readonly messages: number; readonly shortfall: number } | undefined,
   options: LLMChatOptions,
+  keepFirst = false,
 ): SummaryPlan | undefined {
   // An exchange and the words after it, which is nothing to look back on yet.
   if (messages.length < 4) return undefined
@@ -208,13 +211,14 @@ export function planSummary(
     : tokensIn(JSON.stringify([options.systemPrompt, options.tools]))
   const total = before + sizeOf(messages.slice(seen.length))
   if (!(total > maxTokens)) return undefined
+  const [kept, conversation] = splitFirst(messages, keepFirst)
   // What the messages do not explain: the system prompt and the tools.
   const fixed = Math.max(total - sizeOf(messages), 0)
-  const room = maxTokens - fixed
+  const room = maxTokens - fixed - sizeOf([kept])
   // Many tools can leave hardly any room, or none. This keeps summaries rare then.
   const eighth = Math.max(room, maxTokens * 0.4, MIN_ROOM_TOKENS) / 8
 
-  const [earlier, history] = splitOff(SUMMARY_OPENING, messages)
+  const [earlier, history] = splitOff(SUMMARY_OPENING, conversation)
   const turns = turnsOf(history)
   const sizes = turns.map(sizeOf)
   // The last turn stays in any case, because the model has yet to answer it.
@@ -224,7 +228,8 @@ export function planSummary(
     if (staying > room / 2) break
   }
 
-  const requestTokens = Math.max(room, MIN_REQUEST_TOKENS)
+  // A first message that stays is not part of it, so that is no reason to read less.
+  const requestTokens = Math.max(maxTokens - fixed, MIN_REQUEST_TOKENS)
   // Only one from under a much higher limit takes more than half of that.
   const said = earlier && cut(earlier.text.slice(SUMMARY_OPENING.length).trimEnd(), requestTokens / 2)
   const prompt = [
@@ -232,10 +237,12 @@ export function planSummary(
     '- Write in the language of the conversation, and leave names and numbers as they are.',
     // The agent's output limit holds for a summary too, and would cut off its end.
     `- Stay under ${Math.floor(Math.min(eighth, options.maxTokens ?? DEFAULT_OUTPUT_TOKENS))} tokens.`,
-    ...(said !== undefined ? [
-      '- This summary replaces the earlier one. Keep what still matters of it.',
-      '', 'Earlier summary:', said,
+    ...(said !== undefined ? ['- This summary replaces the earlier one. Keep what still matters of it.'] : []),
+    ...(kept.content.length > 0 ? [
+      '- The first message stays as it is. Go by it in what you keep, and do not repeat it.',
+      '', 'First message:', transcript([kept], Math.min(eighth, requestTokens / 4)),
     ] : []),
+    ...(said !== undefined ? ['', 'Earlier summary:', said] : []),
     '', 'Conversation:', '',
   ].join('\n')
 
@@ -267,7 +274,7 @@ export function planSummary(
       // A model that says nothing must not make the conversation forget everything.
       const text = cut(answer.trim() || [said, transcript(old, eighth)].join('\n').trim(), eighth)
       const block: TextBlock = { type: 'text', text: `${SUMMARY_OPENING}${text}\n\n` }
-      const left = openWith(block, rest)
+      const left = putBack(kept, openWith(block, rest))
       const settled = left.slice(0, -1)
       return {
         messages: left,
@@ -287,16 +294,18 @@ export function planSummary(
 /**
  * Drop all but the last turns of `messages`, which together have at least
  * `maxTurns * 2` of them, and what the user has said and the model is still working
- * on. Nothing when there is nothing else.
+ * on. With `keepFirst` the first message stays too, and does not count. Nothing when
+ * there is nothing else.
  */
-export function slideWindow(messages: LLMMessage[], maxTurns: number): {
+export function slideWindow(messages: LLMMessage[], maxTurns: number, keepFirst = false): {
   readonly messages: LLMMessage[]
   readonly notice: TextBlock
   readonly dropped: readonly ContentBlock[]
   readonly droppedTurns: number
 } | undefined {
   if (!(maxTurns > 0)) return undefined
-  const [, history] = splitOff(WINDOW_OPENING, messages)
+  const [kept, conversation] = splitFirst(messages, keepFirst)
+  const [, history] = splitOff(WINDOW_OPENING, conversation)
   const turns = turnsOf(history)
   let start = turns.length
   for (let count = 0; start > 0 && count < maxTurns * 2;) count += turns[--start]!.length
@@ -312,7 +321,7 @@ export function slideWindow(messages: LLMMessage[], maxTurns: number): {
     type: 'text', text: `${WINDOW_OPENING} — ${dropped.length} turn(s) removed]\n\n`,
   }
   return {
-    messages: openWith(notice, words.length > 0 ? [{ role: 'user', content: words }, ...rest] : rest),
+    messages: putBack(kept, openWith(notice, words.length > 0 ? [{ role: 'user', content: words }, ...rest] : rest)),
     notice,
     dropped: dropped.flat(),
     droppedTurns: dropped.length,
@@ -353,6 +362,26 @@ function splitOff(opening: string, messages: LLMMessage[]): [block: TextBlock | 
   const [block, ...others] = first?.content ?? []
   if (block?.type !== 'text' || !block.text.startsWith(opening)) return [undefined, messages]
   return [block, others.length > 0 ? [{ role: first!.role, content: others }, ...rest] : rest]
+}
+
+/**
+ * The first message, if it is to stay, and the conversation after it. What
+ * {@link putBack} once put behind it in the same message belongs to that.
+ */
+function splitFirst(messages: LLMMessage[], keep: boolean): [kept: LLMMessage, conversation: LLMMessage[]] {
+  const [first, ...rest] = messages
+  if (!keep || first?.role !== 'user') return [{ role: 'user', content: [] }, messages]
+  const { content } = first
+  const end = content.findIndex((block, i) => i > 0 && block.type === 'text'
+    && (block.text.startsWith(SUMMARY_OPENING) || block.text.startsWith(WINDOW_OPENING)))
+  return end < 0 ? [first, rest]
+    : [{ role: 'user', content: content.slice(0, end) }, [{ role: 'user', content: content.slice(end) }, ...rest]]
+}
+
+/** `messages`, which {@link openWith} has made, with what stays in front. */
+function putBack(kept: LLMMessage, messages: LLMMessage[]): LLMMessage[] {
+  const [first, ...rest] = messages
+  return [{ role: 'user', content: [...kept.content, ...first!.content] }, ...rest]
 }
 
 function turnsOf(messages: LLMMessage[]): LLMMessage[][] {

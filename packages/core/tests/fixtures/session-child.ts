@@ -7,6 +7,8 @@
  * Its one tool, `step`, notes down each time it starts. When its input says
  * `die`, it kills the program if that is `deadly`; when it says `hang`, it never
  * returns. Otherwise it takes `ms`, and fails when it is told to stop.
+ *
+ * With `OMA_SUMMARIZE_AT` in the environment, longer conversations are summarized.
  */
 
 import { openSync, writeSync } from 'node:fs'
@@ -34,10 +36,14 @@ const step = tool('step', async (input, { session, round, callId, abortSignal })
   }
   say({ event: 'step done' })
   return `did ${String(input['n'])}`
-})
+}, { repeatable: true })
 
 const oma = new OpenMultiAgent({ store: file }, { retryDelaysMs: [5, 10, 20, 40] })
-const session = oma.openSession('main', agentFor({ origin }, { customTools: [step] }))
+const maxTokens = Number(process.env['OMA_SUMMARIZE_AT'])
+const session = oma.openSession('main', agentFor({ origin }, {
+  customTools: [step],
+  ...(maxTokens ? { contextStrategy: { type: 'summarize', maxTokens } } : {}),
+}))
 session.on((event) => {
   if (event.type === 'error') say({ event: 'error', message: event.error.message })
   if (event.type === 'answer') say({ event: 'answer', output: event.output })

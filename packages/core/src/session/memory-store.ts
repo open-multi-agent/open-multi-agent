@@ -6,6 +6,8 @@
 
 import {
   INITIAL_STATE,
+  OPEN_STATES,
+  decodeAsk,
   decodeEntry,
   decodeReceipt,
   decodeRecord,
@@ -14,6 +16,9 @@ import {
   encodePage,
   encodeText,
   refuse,
+  type EncodedAct,
+  type EncodedAnswer,
+  type EncodedAsk,
   type EncodedChange,
   type EncodedLine,
   type EncodedQueued,
@@ -27,6 +32,8 @@ import type {
   SessionChange,
   SessionRecord,
   SessionStore,
+  StoredAsk,
+  StoredAskPage,
   StoredSession,
 } from './store.js'
 
@@ -36,6 +43,12 @@ interface Kept {
   receipts: ReadonlyMap<string, { readonly at: number; readonly result: string | null }>
   loop: string | null
   lists: Readonly<Record<ListName, readonly string[]>>
+  acts: ReadonlyMap<string, EncodedAct>
+}
+
+interface KeptAsk extends EncodedAsk {
+  readonly number: number
+  readonly answers: readonly EncodedAnswer[]
 }
 
 export class MemorySessionStore implements SessionStore {
@@ -45,6 +58,8 @@ export class MemorySessionStore implements SessionStore {
   #sessions = new Map<string, Kept>()
   /** Apart from the rest, because it is only ever added to. */
   #entries = new Map<string, (EncodedLine & { readonly id: number })[]>()
+  /** Of all sessions, by id, in the order they were handed in. */
+  #asks: ReadonlyMap<string, KeptAsk> = new Map()
   #lastEntry = 0
   #lastQueued = 0
   #closed = false
@@ -62,6 +77,7 @@ export class MemorySessionStore implements SessionStore {
     const sessions = new Map(this.#sessions)
     const added: { session: string; row: EncodedLine & { id: number } }[] = []
     const queued: number[] = []
+    let asks = this.#asks
     for (const change of encoded) {
       const kept = open(sessions, change, now)
       kept.queue = [
@@ -83,10 +99,13 @@ export class MemorySessionStore implements SessionStore {
         if (from > length) throw refuse.gap(list, from, length)
         kept.lists = { ...kept.lists, [list]: [...kept.lists[list].slice(0, from), ...items] }
       }
+      asks = changeAsks(asks, change)
+      kept.acts = changeActs(kept.acts, change)
       sessions.set(change.session, kept)
     }
 
     this.#sessions = sessions
+    this.#asks = asks
     this.#lastQueued += queued.length
     this.#lastEntry += added.length
     for (const { session, row } of added) {
@@ -99,19 +118,26 @@ export class MemorySessionStore implements SessionStore {
 
   async load(session: string): Promise<StoredSession | undefined> {
     this.#assertOpen()
-    const kept = this.#sessions.get(encodeText(session, 'session'))
-    return kept && decodeSession(kept.record, kept.queue, kept.loop, (name) => kept.lists[name])
+    const name = encodeText(session, 'session')
+    const kept = this.#sessions.get(name)
+    const asks = [...this.#asks.values()].filter((ask) => ask.session === name && isOpen(ask))
+    return kept && decodeSession(
+      kept.record, kept.queue, kept.loop, asks.map((ask) => decodeAsk(ask, ask.answers)), [...kept.acts.values()],
+      (list) => kept.lists[list],
+    )
   }
 
   async sessions(
-    filter: { readonly parent?: string; readonly unfinished?: boolean } = {},
+    filter: { readonly parent?: string; readonly unfinished?: boolean; readonly asking?: boolean } = {},
   ): Promise<readonly SessionRecord[]> {
     this.#assertOpen()
     const parent = filter.parent === undefined ? undefined : encodeText(filter.parent, 'parent')
+    const asking = new Set([...this.#asks.values()].filter(isOpen).map(({ session }) => session))
     return [...this.#sessions.values()]
       .filter(({ record }) => parent === undefined || record.parent === parent)
-      .filter(({ loop, queue }) =>
-        !filter.unfinished || loop !== null || queue.some(({ kind }) => kind !== 'note'))
+      .filter(({ record, loop, queue }) =>
+        !filter.unfinished || loop !== null || queue.some(({ kind }) => kind !== 'note') || asking.has(record.name))
+      .filter(({ record }) => !filter.asking || asking.has(record.name))
       .map(({ record }) => decodeRecord(record))
   }
 
@@ -139,10 +165,32 @@ export class MemorySessionStore implements SessionStore {
     return row && decodeReceipt(name, id, row)
   }
 
+  async asks(
+    page: { readonly all?: boolean; readonly session?: string; readonly before?: number; readonly limit?: number } = {},
+  ): Promise<StoredAskPage> {
+    this.#assertOpen()
+    const { before, limit } = encodePage(page)
+    const session = page.session === undefined ? undefined : encodeText(page.session, 'session')
+    const asks = [...this.#asks.values()].reverse()
+      .filter((ask) => ask.number < before && (page.all || isOpen(ask)) && (session === undefined || ask.session === session))
+    const items = asks.slice(0, limit)
+    return {
+      items: items.map((ask) => decodeAsk(ask, ask.answers)),
+      ...(asks.length > limit ? { earlier: items.at(-1)!.number } : {}),
+    }
+  }
+
+  async ask(id: string): Promise<StoredAsk | undefined> {
+    this.#assertOpen()
+    const ask = this.#asks.get(encodeText(id, 'id'))
+    return ask && decodeAsk(ask, ask.answers)
+  }
+
   async close(): Promise<void> {
     this.#closed = true
     this.#sessions.clear()
     this.#entries.clear()
+    this.#asks = new Map()
   }
 
   #assertOpen(): void {
@@ -165,7 +213,39 @@ function open(sessions: ReadonlyMap<string, Kept>, change: EncodedChange, now: n
     receipts: new Map(),
     loop: null,
     lists: { context: [], messages: [], toolCalls: [], lineage: [] },
+    acts: new Map(),
   }
+}
+
+function isOpen({ state }: EncodedAsk): boolean {
+  return OPEN_STATES.includes(state)
+}
+
+function changeAsks(
+  before: ReadonlyMap<string, KeptAsk>, { session, newAsks, asks }: EncodedChange,
+): ReadonlyMap<string, KeptAsk> {
+  if (newAsks.length === 0 && asks.length === 0) return before
+  const next = new Map(before)
+  for (const ask of newAsks) {
+    if (next.has(ask.id)) throw refuse.askedTwice(ask.id)
+    next.set(ask.id, { ...ask, session, number: next.size + 1, state: 'waiting', result: null, answers: [] })
+  }
+  for (const { id, state, answer, result } of asks) {
+    const ask = next.get(id)
+    if (ask === undefined || ask.session !== session || !isOpen(ask)) throw refuse.notOpen(id)
+    next.set(id, { ...ask, state, result: result ?? ask.result, answers: answer ? [...ask.answers, answer] : ask.answers })
+  }
+  return next
+}
+
+function changeActs(before: Kept['acts'], { acts, over }: EncodedChange): Kept['acts'] {
+  if (acts.length === 0 && over.length === 0) return before
+  const next = new Map(before)
+  for (const act of acts) next.set(act.id, act)
+  for (const id of over) {
+    if (!next.delete(id)) throw refuse.unknownAct(id)
+  }
+  return next
 }
 
 function takeOff(queue: Kept['queue'], ids: readonly number[]): Kept['queue'] {

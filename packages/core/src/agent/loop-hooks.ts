@@ -99,8 +99,8 @@ export type ModelCallPlan =
  * result carries the messages and tool calls so far, and not only the usage. A
  * conversation is then expected to go on from the history the loop has shortened,
  * so a summary is in a checkpoint before the next model call, and neither
- * summaries nor sliding windows spare the first user message for good. See
- * `compaction.ts`.
+ * summaries nor sliding windows spare the first user message for good, unless
+ * that is asked for with {@link LoopHooks.keepFirstMessage}. See `compaction.ts`.
  */
 export interface LoopHooks {
   /** Receives each piece of a response as it arrives. Makes the loop stream. */
@@ -114,6 +114,12 @@ export interface LoopHooks {
   readonly idleTimeoutMs?: number
   /** A checkpoint that cannot be saved ends the run instead of being ignored. */
   readonly strictCheckpoints?: boolean
+  /**
+   * The first user message stays as it is when the history is shortened, however
+   * long it is. For a conversation that is all about what was said there. A custom
+   * strategy has to see to that by itself.
+   */
+  readonly keepFirstMessage?: boolean
   /**
    * Called right before each request to a model, and says what it is for. Whoever
    * has new input can let a summary finish, because {@link beforeModelCall} is

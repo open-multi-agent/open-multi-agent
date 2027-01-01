@@ -12,7 +12,7 @@ import { join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { afterEach, beforeEach } from 'vitest'
-import type { Said, State } from '../../src/session/types.js'
+import type { AskPage, Said, State } from '../../src/session/types.js'
 import { startModel, until, type Model } from './session-kit.js'
 
 let dir: string
@@ -35,7 +35,7 @@ afterEach(async () => {
 
 // In one process, unlike the `tsx` command: a kill has to hit the one with the file.
 const tsx = pathToFileURL(createRequire(import.meta.url).resolve('tsx')).href
-const fixture = fileURLToPath(new URL('../fixtures/session-child.ts', import.meta.url))
+const fixtureAt = (name: string): string => fileURLToPath(new URL(`../fixtures/${name}`, import.meta.url))
 
 async function kill(child: ChildProcess): Promise<void> {
   if (child.exitCode !== null || child.signalCode !== null) return
@@ -51,6 +51,8 @@ export interface Program {
   call(method: 'state'): Promise<State>
   call(method: 'stop'): Promise<Said[]>
   call(method: 'say' | 'note' | 'goOn' | 'startOver' | 'close', ...args: unknown[]): Promise<void>
+  call(method: 'asks', page?: object): Promise<AskPage>
+  call(method: 'approve' | 'alreadyDone', id: string): Promise<boolean>
   /** Settles when it is gone, whoever did it. */
   readonly gone: Promise<unknown>
   kill(): Promise<void>
@@ -68,14 +70,15 @@ export interface Place {
  */
 export async function start(
   { file, log, model }: Place,
-  { deadly = false, started, onEvent }: {
+  { deadly = false, started, onEvent, fixture = 'session-child.ts' }: {
     readonly deadly?: boolean
     readonly started?: (kill: () => Promise<void>) => void
-    readonly onEvent?: () => void
+    readonly onEvent?: (event: Program['events'][number]) => void
+    readonly fixture?: string
   } = {},
 ): Promise<Program> {
   const child = spawn(
-    process.execPath, ['--import', tsx, fixture, file, model.origin, log, ...(deadly ? ['deadly'] : [])],
+    process.execPath, ['--import', tsx, fixtureAt(fixture), file, model.origin, log, ...(deadly ? ['deadly'] : [])],
     { stdio: 'pipe' },
   )
   children.add(child)
@@ -91,7 +94,7 @@ export async function start(
     const { id, result, error, ...event } = JSON.parse(line)
     if (id === undefined) {
       events.push(event)
-      onEvent?.()
+      onEvent?.(event)
       if (event.event === 'open') opened()
     } else if (error) waiting.get(id)!.reject(Object.assign(new Error(error.message), { code: error.code }))
     else waiting.get(id)!.resolve(result as never)
