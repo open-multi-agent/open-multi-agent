@@ -62,31 +62,38 @@ npm install @open-multi-agent/core
 For Claude through `provider: 'anthropic'`, also run `npm install @anthropic-ai/sdk`.
 
 ```typescript
-import { OpenMultiAgent, type AgentConfig } from '@open-multi-agent/core'
+import { OpenMultiAgent } from '@open-multi-agent/core'
 
 const model = process.env.OMA_MODEL ?? 'gpt-5.4'
 
-const agents: AgentConfig[] = [
-  { name: 'researcher', model, systemPrompt: 'Find the relevant facts.' },
-  { name: 'analyst', model, systemPrompt: 'Compare evidence and identify tradeoffs.' },
-]
-
-const orchestrator = new OpenMultiAgent({
-  defaultProvider: 'openai',
-  defaultModel: model,
-})
+const orchestrator = new OpenMultiAgent({ defaultProvider: 'openai', defaultModel: model })
 
 const team = orchestrator.createTeam('research-team', {
   name: 'research-team',
-  agents,
-  sharedMemory: true,
+  agents: [
+    { name: 'researcher', systemPrompt: 'Find the relevant facts.' },
+    { name: 'analyst', systemPrompt: 'Compare evidence and identify tradeoffs.' },
+  ],
 })
 
-const result = await orchestrator.runTeam(team, 'Compare three approaches and recommend one.', { mode: 'team' })
-console.log(result.agentResults.get('coordinator')?.output)
+// Recommend waits for Research and receives its output.
+const result = await orchestrator.runTasks(team, [
+  { title: 'Research', assignee: 'researcher', description: 'Compare three job queues for Node.js.' },
+  { title: 'Recommend', assignee: 'analyst', description: 'Recommend one and say why.', dependsOn: ['Research'] },
+])
+
+for (const task of result.tasks ?? []) {
+  console.log(`[${task.status}] ${task.title} → ${task.assignee}`)
+}
+// [completed] Research → researcher
+// [completed] Recommend → analyst
+
+console.log(result.agentResults.get('analyst')?.output)
 ```
 
 Set `OPENAI_API_KEY` for this example. For other hosted or local models, see [Providers](#providers).
+
+If a step fails, the steps that depend on it do not run. [Task scheduling](https://github.com/open-multi-agent/open-multi-agent/blob/main/docs/task-scheduling.md) covers ordering, retries, and what each step receives.
 
 ## Execution Modes
 
@@ -106,7 +113,7 @@ For framework-owned multi-turn history, `Agent.prompt(input, runOptions?)` accep
 
 ### Execution routing
 
-`runTeam()` uses the deterministic router by default and makes no extra model call. `executionRouting: { strategy: 'hybrid' }` keeps deterministic Team decisions and sends only Single candidates to a one-call, no-tool `TaskProfiler`; results then expose `routingDecision` and `semanticRoutingAssessment`. The Profiler falls back to the Coordinator adapter and then the orchestrator's default provider, so it can make a provider call even when every worker has its own adapter. See [execution routing](https://github.com/open-multi-agent/open-multi-agent/blob/main/docs/execution-routing.md) for that provider boundary and the full policy precedence; [model routing](https://github.com/open-multi-agent/open-multi-agent/blob/main/docs/model-routing.md) selects models inside the chosen topology.
+`runTeam()` uses the deterministic router by default and makes no extra model call. It can send a short goal straight to one agent without a plan; call `runTeam(team, goal, { mode: 'team' })` to always plan. `executionRouting: { strategy: 'hybrid' }` keeps deterministic Team decisions and sends only Single candidates to a one-call, no-tool `TaskProfiler`; results then expose `routingDecision` and `semanticRoutingAssessment`. The Profiler falls back to the Coordinator adapter and then the orchestrator's default provider, so it can make a provider call even when every worker has its own adapter. See [execution routing](https://github.com/open-multi-agent/open-multi-agent/blob/main/docs/execution-routing.md) for that provider boundary and the full policy precedence; [model routing](https://github.com/open-multi-agent/open-multi-agent/blob/main/docs/model-routing.md) selects models inside the chosen topology.
 
 ### Declared governance roles
 

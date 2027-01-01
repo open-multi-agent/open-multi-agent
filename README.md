@@ -68,24 +68,28 @@ const team = oma.createTeam('research-team', {
     { name: 'researcher', systemPrompt: 'Find the relevant facts.' },
     { name: 'analyst', systemPrompt: 'Compare evidence and identify tradeoffs.' },
   ],
-  sharedMemory: true,
 })
 
-const result = await oma.runTeam(team, 'Compare three approaches and recommend one.', { mode: 'team' })
+// Recommend waits for Research and receives its output.
+const result = await oma.runTasks(team, [
+  { title: 'Research', assignee: 'researcher', description: 'Compare three job queues for Node.js.' },
+  { title: 'Recommend', assignee: 'analyst', description: 'Recommend one and say why.', dependsOn: ['Research'] },
+])
 
-// Nothing above declares a task graph. The coordinator planned one at runtime,
-// and the finished run is data you can read back.
 for (const task of result.tasks ?? []) {
-  console.log(`[${task.status}] ${task.title} → ${task.assignee ?? 'unassigned'}`, task.dependsOn)
+  console.log(`[${task.status}] ${task.title} → ${task.assignee}`)
 }
+// [completed] Research → researcher
+// [completed] Recommend → analyst
 
-console.log(result.agentResults.get('coordinator')?.output)
-console.log(result.totalTokenUsage)
+console.log(result.agentResults.get('analyst')?.output)
 ```
 
 Set `OPENAI_API_KEY` to run this example. [Providers](docs/providers.md) covers other hosted models, local servers, OpenAI-compatible endpoints, and AI SDK providers.
 
-`runAgent()` runs a single agent, `runTasks()` executes an explicit pipeline, and `runTeam()` plans from a goal. The [Core package guide](packages/core/README.md) walks through all three modes, provider and credential setup, and the production checklist. The [example index](packages/core/examples/README.md) lists every runnable example across basics, cookbook workflows, patterns, providers, and integrations.
+If a step fails, the steps that depend on it do not run. [Task scheduling](docs/task-scheduling.md) covers ordering, retries, and what each step receives.
+
+`runAgent()` runs a single agent, `runTasks()` executes the steps you list, and `runTeam()` plans from a goal. The [Core package guide](packages/core/README.md) walks through all three modes, provider and credential setup, and the production checklist. The [example index](packages/core/examples/README.md) lists every runnable example across basics, cookbook workflows, patterns, providers, and integrations.
 
 ## Durable approvals
 
@@ -144,7 +148,7 @@ Paid sponsors supporting `open-multi-agent`. Sponsorship does not affect technic
 
 ## Optional coordinator
 
-`runTeam()` decomposes a goal into a task graph across agents. One model call turns the goal into task specs with assignees and dependencies, a deterministic scheduler executes them, and a second call writes the final answer from the completed task outputs. The coordinator is never consulted mid-run, and the finished run is data you can read back. Use `runAgent()` or `runTasks()` when you already know the work.
+`runTeam()` decomposes a goal into a task graph across agents. One model call turns the goal into task specs with assignees and dependencies, a deterministic scheduler executes them, and a second call writes the final answer from the completed task outputs. The coordinator is never consulted mid-run, and the finished run is data you can read back. By default a short goal can go straight to one agent without a plan; call `runTeam(team, goal, { mode: 'team' })` to always plan. Use `runAgent()` or `runTasks()` when you already know the work.
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/open-multi-agent/open-multi-agent/main/.github/brand/demo-dashboard-hero.gif" alt="OMA Run Viewer replaying a real run: task DAG and span waterfall views with per-task status, assignee, tokens, and tool calls" width="960" height="540" loading="lazy">
