@@ -376,6 +376,30 @@ describe.each([openai, anthropic])('streamed by the loop, $name', (format) => {
     expect(result.tokenUsage).toEqual(sum(reports))
   })
 
+  it('counts a tool call that is cut off while it is written', async () => {
+    const args = ['{"at":"', 'x'.repeat(393)]
+    const call: Reply = { calls: [{ id: 'c1', name: 'look', args }], stop: format.stops.tools }
+    const server = await serve((_request, response) => {
+      startEvents(response)
+      if (format === openai) {
+        for (const chunk of openAIChunks(call).slice(0, 4)) response.write(`data: ${JSON.stringify(chunk)}\n\n`)
+      } else {
+        for (const event of anthropicEvents(call).slice(0, 4)) writeAnthropicEvent(response, event)
+      }
+      setTimeout(() => response.destroy(), 20)
+    })
+    const reports: ModelCallUsage[] = []
+
+    const result = await agentFor(format, server).run('go', {
+      loopHooks: { onDelta: () => {}, onModelUsage: (usage) => { reports.push(usage) }, maxRetries: 0 },
+    })
+
+    expect(result.success).toBe(false)
+    expect(reports).toMatchObject([{ outcome: 'failed', estimated: true }])
+    expect(reports[0]!.usage.output_tokens).toBe(format === anthropic ? 101 : 100)
+    expect(result.tokenUsage).toEqual(sum(reports))
+  })
+
   it('does not count a provider that fails before its first word', async () => {
     const server = await serve((_request, response) => {
       startEvents(response)

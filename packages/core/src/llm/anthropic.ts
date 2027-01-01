@@ -673,6 +673,7 @@ export class AnthropicAdapter implements LLMAdapter {
                 const buf = toolInputBuffers.get(event.index)
                 if (buf !== undefined) {
                   buf.json += delta.partial_json
+                  callTransport(options)?.onToolInput?.(delta.partial_json)
                 }
                 break
               }

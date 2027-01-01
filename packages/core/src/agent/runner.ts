@@ -1399,7 +1399,10 @@ export class AgentRunner implements AgentBackend {
 
     // Thinking is bound to the system prompt and tools it was produced under too,
     // and those may differ here, so release all of it.
-    if (handover !== undefined && thinkingIsBound) releaseStaleThinking([], 'custom')
+    if (handover !== undefined && thinkingIsBound) {
+      releaseStaleThinking([], 'custom')
+      newMessages.splice(0, newMessages.length, ...releaseThinking(newMessages))
+    }
 
     // Build the stable LLM options once; model / tokens / temp don't change.
     // resolveTools() returns LLMToolDef[] with default-deny + filtering applied.
@@ -1520,6 +1523,11 @@ export class AgentRunner implements AgentBackend {
             journal.registerMessage(message, [journal.emit({
               type: 'user/message', ...journalScope, message, origin: 'input',
             })])
+          }
+          // Joining a message the caller supplied changes what new thinking is bound
+          // to, while the caller's history keeps the two apart.
+          if (conversationMessages.at(-1)?.role === 'user' && newMessages.at(-1)?.role !== 'user') {
+            historyRewritten = true
           }
           addUserMessage(conversationMessages, message)
           addUserMessage(newMessages, message)
@@ -1721,7 +1729,15 @@ export class AgentRunner implements AgentBackend {
           if (toolStop) {
             // Do not report a failed save while the other calls still run.
             await Promise.allSettled(running)
-            if (hooks!.failure) throw hooks!.failure.error
+            if (hooks!.failure) {
+              // The round is not assembled any more, but these calls did run.
+              for (const { commit } of pendingToolCalls) {
+                if (!commit) continue
+                allToolCalls.push(commit.record)
+                if (commit.delegationUsage) totalUsage = addUsage(totalUsage, commit.delegationUsage)
+              }
+              throw hooks!.failure.error
+            }
           }
           const executions = await Promise.all(running)
 

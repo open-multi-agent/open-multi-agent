@@ -264,6 +264,19 @@ describe('a checkpoint that cannot be saved', () => {
     expect(model.chat).toHaveBeenCalledTimes(1)
   })
 
+  it('after a tool: the result still says that it ran, and what it used', async () => {
+    const delegating: ToolDefinition = {
+      ...tool('work'),
+      execute: async () => ({ data: 'ok', metadata: { tokenUsage: { input_tokens: 7, output_tokens: 3 } } }),
+    }
+    const { result } = await runFailingAt(
+      (state) => state.pendingToolCalls?.some((pending) => pending.commit) === true, [delegating],
+    )
+
+    expect(result.toolCalls.map((entry) => entry.toolName)).toEqual(['work'])
+    expect(result.tokenUsage).toEqual({ input_tokens: 507, output_tokens: 103 })
+  })
+
   it('before the model: it is not asked', async () => {
     const { model } = await runFailingAt(
       (state) => state.phase === 'awaiting_model' && state.turns === 1, [tool('work')],
@@ -508,6 +521,20 @@ describe('before each model call', () => {
     expect(shape(second.messages)).toEqual(['user: two', 'assistant: ok'])
   })
 
+  it('returns no signed thinking when its prompt is not the one the caller has', async () => {
+    const thinking = () => reply([
+      { type: 'reasoning', text: 'hm', signature: 'sig', provenance: 'anthropic' }, { type: 'text', text: 'ok' },
+    ])
+    const run = (input: LLMMessage[]) => agentWith(scripted(thinking).adapter, { model: 'claude-opus-5-5' })
+      .run(input, { loopHooks: { beforeModelCall: planned({ 1: { say: 'two' } }) } })
+
+    const joined = await run([user('one')])
+    const apart = await run([user('one'), assistant('hi')])
+
+    expect(joined.messages.at(-1)!.content[0]).not.toHaveProperty('signature')
+    expect(apart.messages.at(-1)!.content[0]).toHaveProperty('signature', 'sig')
+  })
+
   it('keeps input that joined the prompt when a structured answer has to be corrected', async () => {
     const model = scripted((n) => say(n === 1 ? 'not json' : '{"a":1}'))
     const result = await agentWith(model.adapter, { outputSchema: z.object({ a: z.number() }) }, []).run('one', {
@@ -682,12 +709,14 @@ describe('before each model call', () => {
       const agent = agentWith(same.adapter, { model: 'claude-opus-5-5' })
 
       await agent.run('go', { loopHooks: { beforeModelCall: () => ({ agent }) } })
-      await agentWith(old.adapter, { model: 'claude-opus-5-5' }).run('go', {
+      const changed = await agentWith(old.adapter, { model: 'claude-opus-5-5' }).run('go', {
         loopHooks: { beforeModelCall: planned({ 2: { agent: agentWith(fresh.adapter, { model: 'claude-opus-5-5', systemPrompt: 'new' }) } }) },
       })
 
       expect(same.asked[1]!.messages[1]!.content[0]).toMatchObject({ signature: 'sig' })
-      expect(fresh.asked[0]!.messages[1]!.content[0]).toEqual({ type: 'reasoning', text: 'hm', provenance: 'anthropic' })
+      const released = { type: 'reasoning', text: 'hm', provenance: 'anthropic' }
+      expect(fresh.asked[0]!.messages[1]!.content[0]).toEqual(released)
+      expect(changed.messages[0]!.content[0]).toEqual(released)
     })
 
     it('refuses an agent that does not call a model', async () => {

@@ -330,7 +330,9 @@ export class HookedCall {
           return event.data as LLMResponse
         }
         if (event.type === 'tool_use') {
-          this.receive(event.data as ContentBlock)
+          // Behind the call transport its arguments were counted as they came.
+          if (honorsCallTransport(this.adapter)) this.answered = true
+          else this.receive(event.data as ContentBlock)
         } else if ((event.type === 'text' || event.type === 'reasoning') && event.data !== '') {
           const text = event.data as string
           this.receive({ type: event.type, text })
@@ -367,6 +369,9 @@ export class HookedCall {
       ...(maxRetries !== undefined ? { maxRetries } : {}),
       ...(onActivity !== undefined ? { onActivity } : {}),
       onAccepted: () => { this.accepted = true },
+      onToolInput: (piece) => {
+        if (piece !== '') this.receive({ type: 'text', text: piece })
+      },
       onUsage: (usage) => {
         this.reported = usage
         this.unreported = []

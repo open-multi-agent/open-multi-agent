@@ -24,6 +24,11 @@ export interface CallTransport {
   readonly onActivity?: () => void
   /** Called when the provider accepted the model request (a 2xx response). */
   readonly onAccepted?: () => void
+  /**
+   * Called with each piece of a tool call's arguments. They are output like text
+   * is, but an adapter's stream only shows the finished call.
+   */
+  readonly onToolInput?: (piece: string) => void
   /** Called with what the provider has reported for this call so far, in full each time. */
   readonly onUsage?: (usage: TokenUsage) => void
 }

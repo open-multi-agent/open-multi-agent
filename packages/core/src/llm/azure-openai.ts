@@ -302,6 +302,7 @@ export class AzureOpenAIAdapter implements LLMAdapter {
             if (toolCallDelta.function?.name) buf.name = toolCallDelta.function.name
             if (toolCallDelta.function?.arguments) {
               buf.argsJson += toolCallDelta.function.arguments
+              callTransport(options)?.onToolInput?.(toolCallDelta.function.arguments)
             }
           }
         }
