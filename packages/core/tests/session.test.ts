@@ -470,7 +470,7 @@ describe('stopping', () => {
     expect(seen.told().filter((line) => line.startsWith('answer'))).toHaveLength(1)
   })
 
-  it('right after a restart, before the work has been taken up again', async () => {
+  it.each(['stop', 'startOver'] as const)('right after a restart, before the work has been taken up again: %s', async (how) => {
     const held = gate()
     const work = vi.fn(async () => { await held.passed })
     const llm = await model((_messages, n) => (n === 0 ? use(['work']) : answer('ok')))
@@ -480,13 +480,21 @@ describe('stopping', () => {
     await until('the tool runs', () => work.mock.calls.length === 1)
     await first.close()
     held.open()
-    const chat = program().openSession('a', agent)
-    expect(await chat.stop()).toEqual([])
-    expect((await chat.state()).doing).toBe('stopped')
-    await chat.goOn()
-    await atRest(chat)
+    const second = program()
+    const chat = second.openSession('a', agent)
+    await chat[how]()
+    expect((await chat.state()).doing).toBe(how === 'stop' ? 'stopped' : 'idle')
+    await second.close()
+    // Whether it was done is not known any more, and it has to say so right away.
+    const call = expect.stringContaining('Part of its work may have been done')
+    expect(lines((await stored(lab.file, 'a')).history))
+      .toEqual(how === 'stop' ? ['said go', 'stopped', call] : ['said go', call, 'fresh'])
+
+    const again = program().openSession('a', agent)
+    await again.say('and now')
+    await atRest(again)
     expect(work).toHaveBeenCalledTimes(1)
-    expect(last(llm.requests[1]!.body.messages)).toContain('Part of its work may have been done')
+    expect(llm.asked()[1]).toEqual(how === 'stop' ? ['user: go', 'assistant: <work>', call] : ['user: and now'])
   })
 
   it('lasts, also when there was nothing to stop', async () => {

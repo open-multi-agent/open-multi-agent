@@ -159,7 +159,7 @@ export class LiveSession implements Session {
         this.#error = undefined
         this.#broken = false
         // Of what is going on now. Words that come in later do not hold this up.
-        atRest = this.#halt('stopped')
+        atRest = this.#comeToRest()
         this.#changed()
       })
     } catch (error) {
@@ -183,7 +183,7 @@ export class LiveSession implements Session {
     const stops = this.#stops
     try {
       let atRest: Promise<unknown> | undefined
-      await this.#ask(stopCalls, () => { atRest = this.#halt('stopped') })
+      await this.#ask(stopCalls, () => { atRest = this.#comeToRest() })
       await atRest
       await this.#ask(() => ({
         // Unless somebody has stopped it in the meantime.
@@ -456,6 +456,13 @@ export class LiveSession implements Session {
     if (this.#attempt?.cut(why) && why === 'stopped') this.#emit({ type: 'cut', why })
     this.#endWait?.()
     return this.#inHand
+  }
+
+  /** The same when somebody stops it, who wants to see right away what became of the tools. */
+  async #comeToRest(): Promise<void> {
+    await this.#halt('stopped')
+    // The attempt has done this, unless there was none, as in a session just opened.
+    if (!this.#closed) await this.#commit((kept) => kept.loop?.stopping ? this.#settleCalls(kept) : undefined)
   }
 
   /** It cannot go on by itself. */
