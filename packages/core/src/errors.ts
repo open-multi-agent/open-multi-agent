@@ -87,6 +87,31 @@ export class LLMCallTimeoutError extends Error {
 }
 
 /**
+ * Raised when one model call went silent for longer than its idle limit. What
+ * counts as a sign of life is network data where OMA can see it, and stream
+ * events for any other adapter.
+ *
+ * Distinct from {@link LLMCallTimeoutError}, which bounds the whole call however
+ * lively it is. Internal: only a caller that sets an idle limit can meet it.
+ */
+export class LLMIdleTimeoutError extends Error {
+  readonly code = 'LLM_IDLE_TIMEOUT'
+
+  constructor(
+    /** The idle limit, in milliseconds, that passed without a sign of life. */
+    readonly idleMs: number,
+    /** Name of the agent whose call went silent, when known. */
+    readonly agent?: string,
+  ) {
+    super(
+      `${agent !== undefined ? `Agent "${agent}" LLM call` : 'LLM call'} received nothing `
+      + `from the provider for ${idleMs}ms`,
+    )
+    this.name = 'LLMIdleTimeoutError'
+  }
+}
+
+/**
  * Returned as a value when an agent's final response stopped at its output
  * token limit before it held any text, for example because the model spent the
  * whole limit on thinking. The framework never throws it. A final response
@@ -471,6 +496,7 @@ export function isRetryableError(error: unknown): boolean {
   // the same request would fail the same way on every attempt.
   if (error instanceof JournalLineageError) return false
   if (error instanceof LLMCallTimeoutError) return true
+  if (error instanceof LLMIdleTimeoutError) return true
   if (error instanceof RoutingTimeoutError) return true
   if (error instanceof RoutingProfilerFailedError) return false
   if (error instanceof RoutingDeclarationRequiredError) return false

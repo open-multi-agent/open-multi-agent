@@ -66,6 +66,7 @@ import {
 import { acceptsSamplingParams, requiresBudgetThinking } from './anthropic-models.js'
 import { assertValidMessages } from './validate.js'
 import { createEgressFetch } from './egress.js'
+import { CALL_TRANSPORT, callTransport, clientForCall } from './call-transport.js'
 import { UnsupportedContentBlockError, UnsupportedToolResultContentError } from '../errors.js'
 import { toolResultContentParts } from '../tool/result.js'
 import { callUsage } from '../utils/usage.js'
@@ -542,12 +543,16 @@ export class AnthropicAdapter implements LLMAdapter {
     echoesReasoning: 'own-issued' as const,
   }
 
+  readonly [CALL_TRANSPORT] = true
+
   readonly #client: Anthropic
+  readonly #egressPolicy: EgressPolicy | undefined
   readonly #anthropicApi: boolean
 
   constructor(apiKey?: string, baseURL?: string, egressPolicy?: EgressPolicy) {
     const resolvedApiKey = apiKey ?? process.env['ANTHROPIC_API_KEY']
     this.#anthropicApi = isAnthropicApi(baseURL)
+    this.#egressPolicy = egressPolicy
     this.#client = new Anthropic({
       apiKey: resolvedApiKey,
       baseURL,
@@ -556,6 +561,11 @@ export class AnthropicAdapter implements LLMAdapter {
         ? { fetch: createEgressFetch(egressPolicy, this.name) }
         : {}),
     })
+  }
+
+  /** The client for one call, see {@link clientForCall}. */
+  #clientFor(options: LLMChatOptions): Anthropic {
+    return clientForCall(this.#client, options, this.#egressPolicy, this.name)
   }
 
   // -------------------------------------------------------------------------
@@ -573,7 +583,7 @@ export class AnthropicAdapter implements LLMAdapter {
     assertValidMessages(messages)
     const body = requestBody(messages, options)
 
-    const response = await this.#client.messages.create(
+    const response = await this.#clientFor(options).messages.create(
       // Cast covers arbitrary `extraBody` keys and the sampling params, which
       // SDK 1.x no longer declares (see apiVersionFor).
       body as unknown as MessageCreateParamsNonStreaming,
@@ -618,7 +628,7 @@ export class AnthropicAdapter implements LLMAdapter {
     const body = requestBody(messages, options)
 
     // MessageStream gives us typed events and handles SSE reconnect internally.
-    const stream = this.#client.messages.stream(
+    const stream = this.#clientFor(options).messages.stream(
       body as unknown as MessageStreamParams,
       {
         signal: options.abortSignal,
@@ -704,8 +714,15 @@ export class AnthropicAdapter implements LLMAdapter {
             break
           }
 
-          // message_start, message_delta, message_stop — we handle the final
-          // response via stream.finalMessage() below rather than piecemeal.
+          // The final response comes from stream.finalMessage() below. What is
+          // reported on the way only matters for a call that never gets there.
+          case 'message_start':
+          case 'message_delta': {
+            const reported = stream.currentMessage?.usage
+            if (reported !== undefined) callTransport(options)?.onUsage?.(fromAnthropicUsage(reported))
+            break
+          }
+
           default:
             break
         }

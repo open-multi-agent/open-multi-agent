@@ -87,6 +87,7 @@ import {
   type NativeOutputPlan,
 } from './structured-output.js'
 import { findRewrite, releaseThinking } from './stale-thinking.js'
+import { LOOP_RUNNER, type LoopHooks } from './loop-hooks.js'
 import {
   copyMessages,
   prepareAgentPromptInput,
@@ -117,7 +118,25 @@ type PromptRunOptions = Omit<
   | 'onApprovalPrepare'
   | 'onApprovalConsumed'
   | 'responseFormat'
+  | 'loopHooks'
 >
+
+/** What a failed run had reached. Known only when the run had `loopHooks`. */
+type ReachedRun = Pick<RunResult, 'messages' | 'tokenUsage' | 'toolCalls'>
+
+/** `hooks`, with `observe` told about a failed run before the caller is. */
+function observeFailure(
+  hooks: LoopHooks,
+  observe: NonNullable<LoopHooks['onFailure']>,
+): LoopHooks {
+  return {
+    ...hooks,
+    onFailure: (reached, source) => {
+      observe(reached, source)
+      hooks.onFailure?.(reached, source)
+    },
+  }
+}
 
 /**
  * High-level wrapper around {@link AgentRunner} that manages conversation
@@ -279,6 +298,11 @@ export class Agent {
     )
 
     return this.backend
+  }
+
+  /** Internal: lets another agent's loop continue with this agent, see `LoopAgent`. */
+  [LOOP_RUNNER](): Promise<AgentBackend> {
+    return this.getBackend()
   }
 
   /**
@@ -510,6 +534,8 @@ export class Agent {
     let failureKind: TraceErrorKind | undefined
     // Agent state is cumulative. A rejected result still costs this attempt's usage.
     let completedUsage: TokenUsage = ZERO_USAGE
+    let reached: ReachedRun | undefined
+    const usageBefore = this.state.tokenUsage
 
     try {
       // --- beforeRun hook ---
@@ -555,6 +581,13 @@ export class Agent {
         // Only the Agent's own plan may set it: a reply under a response format
         // is decoded with that plan before validation.
         responseFormat: this.nativeOutputPlan?.responseFormat,
+        ...(callerOptions?.loopHooks ? {
+          loopHooks: observeFailure(callerOptions.loopHooks, (run, source) => {
+            reached = run
+            failureKind = source
+            this.state.tokenUsage = addUsage(usageBefore, run.tokenUsage)
+          }),
+        } : {}),
       }
       effectiveTraceOptions = runOptions
 
@@ -586,6 +619,7 @@ export class Agent {
         if (this.config.afterRun) {
           failureKind = 'callback'
           completedUsage = budgetResult.tokenUsage
+          if (runOptions.loopHooks) reached = budgetResult
           budgetResult = await this.config.afterRun(budgetResult)
           failureKind = undefined
         }
@@ -598,7 +632,7 @@ export class Agent {
       let agentResult: AgentRunResult
       if (timeoutSignal?.aborted) {
         agentResult = this.toAbortedResult(result, identity, 'timeout')
-      } else if (callerAbort?.aborted && result.aborted) {
+      } else if ((callerAbort?.aborted && result.aborted) || result.stopped) {
         agentResult = this.toAbortedResult(result, identity, 'cancellation')
       } else if (this.config.outputSchema) {
         agentResult = await this.validateStructuredOutput(
@@ -655,6 +689,7 @@ export class Agent {
       if (this.config.afterRun) {
         failureKind = 'callback'
         completedUsage = agentResult.tokenUsage
+        if (runOptions.loopHooks) reached = agentResult
         agentResult = await this.config.afterRun(agentResult)
         failureKind = undefined
       }
@@ -684,9 +719,9 @@ export class Agent {
         status: classified.status,
         errorInfo: classified.errorInfo,
         output: error.message,
-        messages: [],
-        tokenUsage: completedUsage,
-        toolCalls: [],
+        messages: reached?.messages ?? [],
+        tokenUsage: reached?.tokenUsage ?? completedUsage,
+        toolCalls: reached?.toolCalls ?? [],
         structured: undefined,
         // Preserve the structured error (e.g. a provider APIError with `.status`)
         // so retry logic can classify it — the non-streaming path is the only
@@ -792,13 +827,13 @@ export class Agent {
     // The correction is the next turn of this conversation, not another resume.
     // With `resumeState` the runner would start over from the checkpoint and run
     // the calls it holds, approved ones included, a second time.
-    const { resumeState, onCheckpoint, ...retryOptions } = runOptions
+    const { resumeState, onCheckpoint, loopHooks, ...retryOptions } = runOptions
     const retryMessages: LLMMessage[] = [
       // A restored agent continued the conversation in its checkpoint. That one
       // has what `beforeRun` changed; the hook does not run again on restore.
-      ...(resumeState
+      ...(result.conversationMessages ?? (resumeState
         ? [...resumeState.conversationMessages, ...result.messages.slice(resumeState.messages.length)]
-        : [...originalMessages, ...result.messages]),
+        : [...originalMessages, ...result.messages])),
       errorFeedbackMessage,
     ]
 
@@ -813,6 +848,18 @@ export class Agent {
           tokenUsage: addUsage(result.tokenUsage, state.tokenUsage),
           toolCalls: [...result.toolCalls, ...state.toolCalls],
         }),
+      } : {}),
+      // The same holds for what a failed correction had reached.
+      ...(loopHooks ? {
+        loopHooks: {
+          ...loopHooks,
+          onFailure: (run, source) => loopHooks.onFailure?.({
+            ...run,
+            messages: [...result.messages, errorFeedbackMessage, ...run.messages],
+            tokenUsage: addUsage(result.tokenUsage, run.tokenUsage),
+            toolCalls: [...result.toolCalls, ...run.toolCalls],
+          }, source),
+        },
       } : {}),
     })
     this.state.tokenUsage = addUsage(this.state.tokenUsage, retryResult.tokenUsage)
@@ -830,6 +877,14 @@ export class Agent {
         tokenUsage: mergedTokenUsage,
         toolCalls: mergedToolCalls,
       }, identity)
+    }
+    if (retryResult.stopped) {
+      return this.toAbortedResult({
+        ...retryResult,
+        messages: mergedMessages,
+        tokenUsage: mergedTokenUsage,
+        toolCalls: mergedToolCalls,
+      }, identity, 'cancellation')
     }
 
     const mergedTokens = mergedTokenUsage.input_tokens + mergedTokenUsage.output_tokens
@@ -929,6 +984,8 @@ export class Agent {
     let mergedAbort: MergedAbortSignal | undefined
     let failureKind: TraceErrorKind | undefined
     let completedUsage: TokenUsage | undefined
+    let reached: ReachedRun | undefined
+    const usageBefore = this.state.tokenUsage
 
     try {
       // --- beforeRun hook ---
@@ -962,6 +1019,13 @@ export class Agent {
         ...(effectiveRunId ? { runId: effectiveRunId } : undefined),
         ...(effectiveSpanId ? { traceSpanId: effectiveSpanId } : undefined),
         ...(effectiveAbort ? { abortSignal: effectiveAbort } : undefined),
+        ...(callerOptions?.loopHooks ? {
+          loopHooks: observeFailure(callerOptions.loopHooks, (run, source) => {
+            reached = run
+            failureKind = source
+            this.state.tokenUsage = addUsage(usageBefore, run.tokenUsage)
+          }),
+        } : {}),
       }
       effectiveTraceOptions = runOptions
 
@@ -979,7 +1043,7 @@ export class Agent {
             )
           } else if (timeoutSignal?.aborted) {
             agentResult = this.toAbortedResult(result, identity, 'timeout')
-          } else if (callerAbort?.aborted && result.aborted) {
+          } else if ((callerAbort?.aborted && result.aborted) || result.stopped) {
             agentResult = this.toAbortedResult(result, identity, 'cancellation')
           } else if (!this.config.outputSchema) {
             agentResult = this.toFinishedResult(result, identity)
@@ -1030,6 +1094,7 @@ export class Agent {
             if (this.config.afterRun) {
               failureKind = 'callback'
               completedUsage = agentResult.tokenUsage
+              if (runOptions.loopHooks) reached = agentResult
               agentResult = await this.config.afterRun(agentResult)
               failureKind = undefined
             }
@@ -1049,20 +1114,25 @@ export class Agent {
           // explicit failover decision without reclassifying a raw Error.
           const classified = error instanceof DurableApprovalError
             ? classifyRunFailure(error, { kind: 'validation' })
-            : classifyRunFailure(error, { provider: this.config.provider })
+            : classifyRunFailure(error, {
+                ...(failureKind !== undefined ? { kind: failureKind } : {}),
+                provider: this.config.provider,
+              })
           this.transitionToError(error)
-          this.emitAgentTrace(runOptions, agentStartMs, {
+          const errorResult: AgentRunResult = {
             success: false,
             identity,
             status: classified.status,
             errorInfo: classified.errorInfo,
             output: error.message,
-            messages: [],
-            tokenUsage: ZERO_USAGE,
-            toolCalls: [],
+            messages: reached?.messages ?? [],
+            tokenUsage: reached?.tokenUsage ?? ZERO_USAGE,
+            toolCalls: reached?.toolCalls ?? [],
             structured: undefined,
             error,
-          })
+          }
+          this.emitAgentTrace(runOptions, agentStartMs, errorResult)
+          if (reached) callerOptions?.onStreamFailure?.(errorResult)
           agentTraceEmitted = true
           yield { ...event, errorInfo: classified.errorInfo } satisfies StreamEvent
           continue
@@ -1090,14 +1160,14 @@ export class Agent {
           status: classified.status,
           errorInfo: classified.errorInfo,
           output: error.message,
-          messages: [],
-          tokenUsage: completedUsage ?? ZERO_USAGE,
-          toolCalls: [],
+          messages: reached?.messages ?? [],
+          tokenUsage: reached?.tokenUsage ?? completedUsage ?? ZERO_USAGE,
+          toolCalls: reached?.toolCalls ?? [],
           structured: undefined,
           error,
         }
         this.emitAgentTrace(effectiveTraceOptions, agentStartMs, errorResult)
-        if (completedUsage) callerOptions?.onStreamFailure?.(errorResult)
+        if (reached || completedUsage) callerOptions?.onStreamFailure?.(errorResult)
       }
       yield { type: 'error', data: error, errorInfo: classified.errorInfo } satisfies StreamEvent
     } finally {
