@@ -1,0 +1,275 @@
+/**
+ * @fileoverview What a session keeps, and the seam it is kept behind.
+ *
+ * Internal. Nothing here is exported from the package: it is the storage layer
+ * of a session API that does not exist yet, and its format may still change.
+ *
+ * Two implementations run the same contract suite: {@link MemorySessionStore}
+ * for sessions that end with the process, and {@link SqliteSessionStore} for
+ * those that have to outlive it. Every method returns a promise, although
+ * neither of the two needs one, so that a database shared by several servers
+ * can stand behind the same interface.
+ */
+
+import type {
+  ContentBlock,
+  InFlightTaskCheckpoint,
+  LLMMessage,
+  StructuredTraceError,
+  TokenUsage,
+  ToolCallRecord,
+  ToolResultContent,
+} from '../types.js'
+
+// ---------------------------------------------------------------------------
+// Errors
+// ---------------------------------------------------------------------------
+
+export type SessionStoreErrorCode =
+  /** Something has the file open already: another program, or this one. */
+  | 'SESSION_STORE_IN_USE'
+  /** The file is not SQLite, or is SQLite but belongs to something else. */
+  | 'SESSION_STORE_NOT_A_STORE'
+  /** A newer version of this package wrote the file. */
+  | 'SESSION_STORE_TOO_NEW'
+  /** This version of Node has no `node:sqlite`. */
+  | 'SESSION_STORE_UNSUPPORTED'
+  /** No room left. */
+  | 'SESSION_STORE_FULL'
+  /** The path cannot be opened or written: permissions, or no such place. */
+  | 'SESSION_STORE_NO_ACCESS'
+  /** The file is damaged. */
+  | 'SESSION_STORE_CORRUPT'
+  /** The disk failed in some other way. */
+  | 'SESSION_STORE_IO'
+  /** What was asked for makes no sense, or cannot be stored as it is. */
+  | 'SESSION_STORE_INVALID'
+  /** The store has been closed. */
+  | 'SESSION_STORE_CLOSED'
+
+/** Every failure of a session store. A commit that throws one has written nothing. */
+export class SessionStoreError extends Error {
+  constructor(readonly code: SessionStoreErrorCode, message: string, options?: ErrorOptions) {
+    super(message, options)
+    this.name = 'SessionStoreError'
+  }
+}
+
+// ---------------------------------------------------------------------------
+// History
+// ---------------------------------------------------------------------------
+
+/** Words, or words with pictures. */
+export type Words = string | readonly ContentBlock[]
+
+export type EntryKind =
+  | 'said' | 'note' | 'answer' | 'tool' | 'ask' | 'summary' | 'fresh' | 'stopped'
+
+/** One thing that happened, before it has a number. */
+export interface NewEntry {
+  readonly kind: EntryKind
+  /** Milliseconds since the epoch. Left out, it is the moment of the commit. */
+  readonly at?: number
+  /** The step of a list of steps this belongs to. Absent when there is no list. */
+  readonly step?: string
+  /** The caller's own id for it, see {@link SessionChange.claim}. */
+  readonly key?: string
+  /** What was said. For a tool, what the model was given back. */
+  readonly words?: Words | ToolResultContent
+  /** The caller's own, returned as it came. For a tool, what is meant for a screen. */
+  readonly data?: unknown
+  /** What the engine notes down about it, such as the tool and its input. */
+  readonly detail?: Readonly<Record<string, unknown>>
+}
+
+/** An entry of the history. It is never changed or removed. */
+export interface StoredEntry extends NewEntry {
+  /** Its number for good. Later entries have higher ones, and none is used twice. */
+  readonly id: number
+  readonly at: number
+}
+
+export interface EntryPage {
+  /** Newest first. */
+  readonly items: readonly StoredEntry[]
+  /** Pass as `before` for the next page back. Absent when there is none. */
+  readonly earlier?: number
+}
+
+/** Something the model has not seen yet. */
+export interface NewQueued extends NewEntry {
+  /** Wait until the work at hand is done. */
+  readonly after?: boolean
+}
+
+export interface StoredQueued extends NewQueued {
+  /** Numbered like entries, but apart from them. */
+  readonly id: number
+  readonly at: number
+  readonly after: boolean
+}
+
+// ---------------------------------------------------------------------------
+// Where a session stands
+// ---------------------------------------------------------------------------
+
+/** The part of a session that is overwritten as it goes. */
+export interface SessionState {
+  /** Somebody stopped it, and it stays so until somebody speaks again. */
+  readonly stopped: boolean
+  /** The last program to have it open put it down properly. False from the start. */
+  readonly closedCleanly: boolean
+  /** How many times in a row the process died on the same step. */
+  readonly crashes: number
+  /** The latest error. `null` in a change clears it. */
+  readonly error?: StructuredTraceError | null
+  readonly spent: TokenUsage
+}
+
+export interface SessionRecord extends SessionState {
+  readonly name: string
+  /** The session that started this one. */
+  readonly parent?: string
+  readonly createdAt: number
+}
+
+/**
+ * Keep the first `from` items and put these after them. At the end of a list
+ * that appends; anywhere before it, the rest is replaced.
+ */
+export interface Splice<T> {
+  readonly from: number
+  readonly items: readonly T[]
+}
+
+/** One entry per message of the context, see {@link InFlightTaskCheckpoint.conversationLineage}. */
+export type Lineage = NonNullable<InFlightTaskCheckpoint['conversationLineage']>[number]
+
+/**
+ * {@link InFlightTaskCheckpoint} without the arrays that grow with the work.
+ * Those are stored item by item, so that one more step writes one more step
+ * instead of the whole conversation again.
+ */
+export type LoopState = Omit<
+  InFlightTaskCheckpoint,
+  'conversationMessages' | 'conversationLineage' | 'messages' | 'toolCalls'
+>
+
+export interface LoopChange {
+  readonly state: LoopState
+  readonly messages?: Splice<LLMMessage>
+  readonly toolCalls?: Splice<ToolCallRecord>
+  readonly lineage?: Splice<Lineage>
+}
+
+export interface StoredLoop {
+  readonly state: LoopState
+  readonly messages: readonly LLMMessage[]
+  readonly toolCalls: readonly ToolCallRecord[]
+  readonly lineage: readonly Lineage[]
+}
+
+/** All it takes to go on with a session, read at one moment. */
+export interface StoredSession {
+  readonly record: SessionRecord
+  /** In the order it was put there. */
+  readonly queue: readonly StoredQueued[]
+  /** The messages the model is shown. They outlive the loop that made them. */
+  readonly context: readonly LLMMessage[]
+  /** Absent when no work is under way. */
+  readonly loop?: StoredLoop
+}
+
+/** That an id of the caller's was accepted, and what came of it. */
+export interface Receipt {
+  readonly session: string
+  readonly key: string
+  readonly at: number
+  /** Absent until there is one. */
+  readonly result?: unknown
+}
+
+// ---------------------------------------------------------------------------
+// Writing
+// ---------------------------------------------------------------------------
+
+/** What one commit does to one session. A session nobody has written to is created. */
+export interface SessionChange {
+  readonly session: string
+  /** Only with the change that creates the session. */
+  readonly parent?: string
+  readonly state?: Partial<SessionState>
+  /**
+   * An id of the caller's, good for one use in this session. If it was claimed
+   * before, the commit does nothing at all and returns the earlier receipt.
+   */
+  readonly claim?: string
+  /** Claimed ids that may be used again, because what they came with was taken back. */
+  readonly release?: readonly string[]
+  /** What came of earlier claims. */
+  readonly results?: readonly { readonly key: string; readonly result: unknown }[]
+  /** Numbers to take off the queue. */
+  readonly dequeue?: readonly number[]
+  readonly enqueue?: readonly NewQueued[]
+  readonly entries?: readonly NewEntry[]
+  readonly context?: Splice<LLMMessage>
+  /** `null` when the work is done: the loop goes, the context stays. */
+  readonly loop?: LoopChange | null
+  /** See {@link SessionStore.acquire}. */
+  readonly lease?: SessionLease
+}
+
+export interface CommitOptions {
+  /**
+   * Return only when this commit, and every one before it, would survive a
+   * power cut. Without it a commit survives the death of the process, which
+   * costs far less.
+   */
+  readonly flush?: boolean
+}
+
+export type CommitResult =
+  | {
+      readonly applied: true
+      /** The numbers of the new entries, in the order they were given. */
+      readonly entries: readonly number[]
+      /** The numbers of what was put on the queue, in the order it was given. */
+      readonly queued: readonly number[]
+    }
+  | { readonly applied: false; readonly receipt: Receipt }
+
+/** The right to write to one session, for a store that several programs share. */
+export interface SessionLease {
+  readonly token: number
+  release(): Promise<void>
+}
+
+/** Where sessions are kept. */
+export interface SessionStore {
+  readonly kind: string
+  /**
+   * Take one session for this program. Only for stores that several programs
+   * can have open at once. Both of ours are held whole by whoever opened them,
+   * so they do not have it.
+   */
+  acquire?(session: string): Promise<SessionLease>
+  /** All of it is stored, or none of it. The changes may be to several sessions. */
+  commit(changes: readonly SessionChange[], options?: CommitOptions): Promise<CommitResult>
+  load(session: string): Promise<StoredSession | undefined>
+  /**
+   * In the order they were created. `unfinished` leaves those with a loop, or
+   * with something other than a note on the queue, stopped ones included.
+   */
+  sessions(filter?: {
+    readonly parent?: string
+    readonly unfinished?: boolean
+  }): Promise<readonly SessionRecord[]>
+  /** One page of the history. 100 entries unless `limit` says otherwise. */
+  entries(
+    session: string,
+    page?: { readonly before?: number; readonly limit?: number },
+  ): Promise<EntryPage>
+  receipt(session: string, key: string): Promise<Receipt | undefined>
+  /** Let go of it. Closing twice is fine; anything else afterwards is an error. */
+  close(): Promise<void>
+}

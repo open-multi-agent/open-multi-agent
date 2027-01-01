@@ -1,0 +1,350 @@
+/**
+ * @fileoverview {@link SessionStore} in one SQLite file, through the SQLite that
+ * comes with Node.
+ *
+ * Whoever opens the file has it to themselves until they close it or die. Do
+ * not read or copy it with `node:fs` from the same process while it is open: on
+ * POSIX systems that silently gives the lock away.
+ */
+
+import { resolve } from 'node:path'
+import { setTimeout as sleep } from 'node:timers/promises'
+import type { DatabaseSync, SQLInputValue, StatementSync } from 'node:sqlite'
+import {
+  INITIAL_STATE,
+  decodeEntry,
+  decodeReceipt,
+  decodeRecord,
+  decodeSession,
+  encodeChange,
+  encodePage,
+  encodeText,
+  refuse,
+  type EncodedChange,
+  type EncodedLine,
+  type EncodedQueued,
+  type EncodedRecord,
+} from './encoding.js'
+import { FORMATS, openDatabase, toStoreError } from './sqlite-format.js'
+import {
+  SessionStoreError,
+  type CommitOptions,
+  type CommitResult,
+  type EntryPage,
+  type Receipt,
+  type SessionChange,
+  type SessionRecord,
+  type SessionStore,
+  type StoredSession,
+} from './store.js'
+
+const OPEN_ATTEMPTS = 6
+
+const RECORD = `
+  SELECT s.id, s.name, p.name AS parent, s.created_at,
+         s.stopped, s.closed_cleanly, s.crashes, s.error, s.spent
+  FROM session s LEFT JOIN session p ON p.id = s.parent`
+const LINE = 'id, at, kind, step, key, words, data, detail'
+
+type SessionRow = EncodedRecord & { readonly id: number }
+type ReceiptRow = { readonly at: number; readonly result: string | null }
+
+export class SqliteSessionStore implements SessionStore {
+  readonly kind = 'sqlite'
+
+  readonly #db: DatabaseSync
+  readonly #file: string
+  readonly #version: number
+  readonly #statements = new Map<string, StatementSync>()
+  #closed = false
+  /** Why nothing more can be written, once the disk has failed. */
+  #failure: unknown
+
+  private constructor(db: DatabaseSync, file: string, version: number) {
+    this.#db = db
+    this.#file = file
+    this.#version = version
+  }
+
+  /** `formats` is there for tests, which need formats that do not exist. */
+  static async open(file: string, formats = FORMATS): Promise<SqliteSessionStore> {
+    const path = resolve(file)
+    for (let attempt = 1; ; attempt++) {
+      try {
+        return new SqliteSessionStore(openDatabase(path, formats), path, formats.length)
+      } catch (error) {
+        // Two programs that open it at the same moment can each keep the other
+        // out, so they step back for different times. Whoever had it open
+        // already is still there after the last attempt, a tenth of a second on.
+        const inUse = error instanceof SessionStoreError && error.code === 'SESSION_STORE_IN_USE'
+        if (!inUse || attempt === OPEN_ATTEMPTS) throw error
+        await sleep(Math.random() * 40)
+      }
+    }
+  }
+
+  async commit(
+    changes: readonly SessionChange[], options: CommitOptions = {},
+  ): Promise<CommitResult> {
+    this.#assertOpen()
+    const now = Date.now()
+    const encoded = changes.map((change) => encodeChange(change, now))
+    return this.#transaction(options.flush === true, () => {
+      for (const { session, claim } of encoded) {
+        const earlier = claim === null ? undefined : this.#receipt(session, claim)
+        if (earlier) return { applied: false, receipt: decodeReceipt(session, claim!, earlier) }
+      }
+      const entries: number[] = []
+      const queued: number[] = []
+      for (const change of encoded) this.#apply(change, now, entries, queued)
+      return { applied: true, entries, queued }
+    })
+  }
+
+  async load(session: string): Promise<StoredSession | undefined> {
+    return this.#read(() => {
+      const row = this.#session(encodeText(session, 'session'))
+      if (!row) return undefined
+      const queue = this.#all<EncodedQueued & { id: number }>(
+        `SELECT ${LINE}, after FROM queue WHERE session = ? ORDER BY id`, row.id,
+      )
+      const loop = this.#get<{ state: string }>('SELECT state FROM loop WHERE session = ?', row.id)
+      return decodeSession(row, queue, loop?.state ?? null, (list) =>
+        this.#all<{ value: string }>(
+          'SELECT value FROM list_item WHERE session = ? AND list = ? ORDER BY position', row.id, list,
+        ).map(({ value }) => value))
+    })
+  }
+
+  async sessions(
+    filter: { readonly parent?: string; readonly unfinished?: boolean } = {},
+  ): Promise<readonly SessionRecord[]> {
+    return this.#read(() => {
+      const where: string[] = []
+      const values: string[] = []
+      if (filter.parent !== undefined) {
+        where.push('p.name = ?')
+        values.push(encodeText(filter.parent, 'parent'))
+      }
+      if (filter.unfinished) {
+        where.push(`(EXISTS (SELECT 1 FROM loop WHERE session = s.id)
+          OR EXISTS (SELECT 1 FROM queue WHERE session = s.id AND kind <> 'note'))`)
+      }
+      return this.#all<SessionRow>(
+        `${RECORD} ${where.length > 0 ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY s.id`, ...values,
+      ).map(decodeRecord)
+    })
+  }
+
+  async entries(
+    session: string,
+    page: { readonly before?: number; readonly limit?: number } = {},
+  ): Promise<EntryPage> {
+    return this.#read(() => {
+      const { before, limit } = encodePage(page)
+      // One more than asked for, to know whether there is another page.
+      const rows = this.#all<EncodedLine & { id: number }>(
+        `SELECT ${LINE} FROM entry
+         WHERE session = (SELECT id FROM session WHERE name = ?) AND id < ?
+         ORDER BY id DESC LIMIT ?`,
+        encodeText(session, 'session'), before, limit + 1,
+      )
+      const items = rows.slice(0, limit).map(decodeEntry)
+      return { items, ...(rows.length > limit ? { earlier: items.at(-1)!.id } : {}) }
+    })
+  }
+
+  async receipt(session: string, key: string): Promise<Receipt | undefined> {
+    return this.#read(() => {
+      const name = encodeText(session, 'session')
+      const id = encodeText(key, 'key')
+      const row = this.#receipt(name, id)
+      return row && decodeReceipt(name, id, row)
+    })
+  }
+
+  async close(): Promise<void> {
+    if (this.#closed) return
+    this.#closed = true
+    this.#statements.clear()
+    try {
+      this.#db.close()
+    } catch (error) {
+      throw toStoreError(error, this.#file)
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // Writing
+  // -------------------------------------------------------------------------
+
+  #apply(change: EncodedChange, now: number, entries: number[], queued: number[]): void {
+    const session = this.#ensure(change, now)
+    const line = (row: EncodedLine): SQLInputValue[] =>
+      [session, row.at, row.kind, row.step, row.key, row.words, row.data, row.detail]
+
+    for (const id of change.dequeue) {
+      if (this.#run('DELETE FROM queue WHERE session = ? AND id = ?', session, id).changes === 0) {
+        throw refuse.notQueued(id)
+      }
+    }
+    for (const row of change.enqueue) {
+      queued.push(this.#run(
+        `INSERT INTO queue (session, at, kind, step, key, words, data, detail, after)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`, ...line(row), row.after,
+      ).id)
+    }
+    this.#settle(session, change, now)
+    for (const row of change.entries) {
+      entries.push(this.#run(
+        `INSERT INTO entry (session, at, kind, step, key, words, data, detail)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, ...line(row),
+      ).id)
+    }
+
+    if (change.loop === null) {
+      this.#run('DELETE FROM loop WHERE session = ?', session)
+      this.#run("DELETE FROM list_item WHERE session = ? AND list <> 'context'", session)
+    } else if (change.loop !== undefined) {
+      this.#run(
+        `INSERT INTO loop (session, state) VALUES (?, ?)
+         ON CONFLICT (session) DO UPDATE SET state = excluded.state`,
+        session, change.loop,
+      )
+    }
+    for (const { list, from, items } of change.lists) {
+      const { length } = this.#get<{ length: number }>(
+        'SELECT coalesce(max(position) + 1, 0) AS length FROM list_item WHERE session = ? AND list = ?',
+        session, list,
+      )!
+      if (from > length) throw refuse.gap(list, from, length)
+      if (from < length) {
+        this.#run('DELETE FROM list_item WHERE session = ? AND list = ? AND position >= ?', session, list, from)
+      }
+      items.forEach((value, i) => this.#run(
+        'INSERT INTO list_item (session, list, position, value) VALUES (?, ?, ?, ?)',
+        session, list, from + i, value,
+      ))
+    }
+  }
+
+  /** The row of the session, made if need be, with the change of its state written. */
+  #ensure(change: EncodedChange, now: number): number {
+    const { session: name, parent } = change
+    const row = this.#session(name)
+    if (row) {
+      if (parent !== null && parent !== row.parent) throw refuse.otherParent(name)
+      const state = { ...row, ...change.state }
+      this.#run(
+        'UPDATE session SET stopped = ?, closed_cleanly = ?, crashes = ?, error = ?, spent = ? WHERE id = ?',
+        state.stopped, state.closed_cleanly, state.crashes, state.error, state.spent, row.id,
+      )
+      return row.id
+    }
+    const above = parent === null ? null : this.#session(parent)
+    if (above === undefined) throw refuse.unknownParent(parent!)
+    const state = { ...INITIAL_STATE, ...change.state }
+    return this.#run(
+      `INSERT INTO session (name, parent, created_at, stopped, closed_cleanly, crashes, error, spent)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      name, above && above.id, now,
+      state.stopped, state.closed_cleanly, state.crashes, state.error, state.spent,
+    ).id
+  }
+
+  #settle(session: number, { claim, release, results }: EncodedChange, now: number): void {
+    for (const key of release) {
+      if (this.#run('DELETE FROM receipt WHERE session = ? AND key = ?', session, key).changes === 0) {
+        throw refuse.unknownClaim(key)
+      }
+    }
+    if (claim !== null) {
+      const { changes } = this.#run(
+        'INSERT INTO receipt (session, key, at) VALUES (?, ?, ?) ON CONFLICT DO NOTHING', session, claim, now,
+      )
+      if (changes === 0) throw refuse.claimedTwice(claim)
+    }
+    for (const { key, result } of results) {
+      const { changes } = this.#run(
+        'UPDATE receipt SET result = ? WHERE session = ? AND key = ?', result, session, key,
+      )
+      if (changes === 0) throw refuse.unknownClaim(key)
+    }
+  }
+
+  /**
+   * In WAL mode with `synchronous = NORMAL` a commit is handed to the system,
+   * which still has it when the process dies. With `FULL` the log is synced as
+   * well, and since there is one log, so is every commit before this one.
+   */
+  #transaction<T>(flush: boolean, work: () => T): T {
+    if (this.#failure !== undefined) throw this.#failure
+    try {
+      this.#db.exec(`PRAGMA synchronous = ${flush ? 'FULL' : 'NORMAL'}`)
+      this.#db.exec('BEGIN IMMEDIATE')
+      // A commit that writes nothing does not sync either, so write something.
+      if (flush) this.#db.exec(`PRAGMA user_version = ${this.#version}`)
+      const result = work()
+      this.#db.exec('COMMIT')
+      return result
+    } catch (cause) {
+      try {
+        this.#db.exec('ROLLBACK')
+      } catch {
+        // SQLite has done so itself, as it does when the disk is full.
+      }
+      const error = toStoreError(cause, this.#file)
+      // After a failed sync the system may have dropped what it could not write,
+      // and a later one would succeed all the same. Only opening it again tells.
+      if ((error as { code?: unknown }).code === 'SESSION_STORE_IO') this.#failure = error
+      throw error
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // Statements
+  // -------------------------------------------------------------------------
+
+  #session(name: string): SessionRow | undefined {
+    return this.#get<SessionRow>(`${RECORD} WHERE s.name = ?`, name)
+  }
+
+  #receipt(session: string, key: string): ReceiptRow | undefined {
+    return this.#get<ReceiptRow>(
+      'SELECT at, result FROM receipt WHERE session = (SELECT id FROM session WHERE name = ?) AND key = ?',
+      session, key,
+    )
+  }
+
+  #statement(sql: string): StatementSync {
+    let statement = this.#statements.get(sql)
+    if (!statement) this.#statements.set(sql, statement = this.#db.prepare(sql))
+    return statement
+  }
+
+  #run(sql: string, ...values: SQLInputValue[]): { changes: number; id: number } {
+    const { changes, lastInsertRowid } = this.#statement(sql).run(...values)
+    return { changes: Number(changes), id: Number(lastInsertRowid) }
+  }
+
+  #get<T>(sql: string, ...values: SQLInputValue[]): T | undefined {
+    return this.#statement(sql).get(...values) as T | undefined
+  }
+
+  #all<T>(sql: string, ...values: SQLInputValue[]): T[] {
+    return this.#statement(sql).all(...values) as T[]
+  }
+
+  #read<T>(work: () => T): T {
+    this.#assertOpen()
+    try {
+      return work()
+    } catch (error) {
+      throw toStoreError(error, this.#file)
+    }
+  }
+
+  #assertOpen(): void {
+    if (this.#closed) throw refuse.closed()
+  }
+}
