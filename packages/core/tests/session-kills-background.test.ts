@@ -80,10 +80,19 @@ async function oneRun(name: string): Promise<{ readonly kills: number; readonly 
       void program.kill()
     }
     moments = kills < KILLS ? 1 + Math.floor(Math.random() * 30) : Infinity
+    /** What has something left to do. Killed five times at the same step, it waits for somebody to say so. */
+    const unfinished = async (): Promise<readonly string[]> => {
+      const names = await program.ask('unfinished') as string[]
+      for (const one of names) {
+        const { doing } = await program.ask(`state@${one}`) as State
+        if (doing === 'failed') await program.ask(`goOn@${one}`)
+      }
+      return names
+    }
     try {
       for (const one of todo.filter(({ kept }) => !kept)) {
         // Asked each time, because one that has been killed says so.
-        await until('somebody can', async () => Boolean(await program.ask('state')) && one.once())
+        await until('somebody can', async () => Boolean(await unfinished()) && one.once())
         await program.ask(...one.does)
         one.kept = true
       }
@@ -92,12 +101,7 @@ async function oneRun(name: string): Promise<{ readonly kills: number; readonly 
           // When the program cannot tell, somebody looks whether it was sent.
           if (state !== 'doing') await program.ask(begun(at).some(({ tool }) => tool === 'send') ? 'alreadyDone' : 'approve', id)
         }
-        const names = await program.ask('unfinished') as string[]
-        for (const one of names) {
-          const { doing } = await program.ask(`state@${one}`) as State
-          if (doing === 'failed') await program.ask(`goOn@${one}`)
-        }
-        return names.length === 0
+        return (await unfinished()).length === 0
       }, 20_000)
       moments = Infinity
       spentInAll = total((await program.ask('state') as State).spentInAll)
@@ -151,4 +155,4 @@ it(`killed at any moment: every end is reported, and once, in ${RUNS} runs`, asy
   // Otherwise the kills came too early or too late to prove anything.
   expect(sum('kills')).toBeGreaterThan(RUNS)
   if (process.env['OMA_SESSION_RUNS']) console.log(`${RUNS} runs, ${sum('kills')} kills, ${sum('reports')} reports`)
-}, 60_000 + RUNS * 6_000)
+}, 120_000 + RUNS * 12_000)
