@@ -1,0 +1,341 @@
+/**
+ * What people go through with a session, from the first word to the last, in a real
+ * program that is killed on the way with a real SIGKILL. Each story ends with what
+ * is in the post and what the model was told, and not with how that came about.
+ */
+
+import { describe, expect, it } from 'vitest'
+import type { Ask, AskPage, Entry, State } from '../src/session/types.js'
+import type { Settings } from './fixtures/session-story-child.js'
+import { answer, outOfTurn, resultsIn, shape, until, use, type WireMessage } from './helpers/session-kit.js'
+import { place, start, starts, type Place, type Program } from './helpers/session-program.js'
+
+/** The methods of the program and its sessions by name, as in `say` or `say@main/a`. */
+interface Story extends Pick<Program, 'events' | 'kill' | 'gone'> {
+  ask<T = void>(method: string, ...args: unknown[]): Promise<T>
+  /** When there is nothing more to do by itself. */
+  rest(session?: string): Promise<State>
+  /** What people have been or are asked, newest first. */
+  asks(page?: object): Promise<readonly Ask[]>
+  history(session?: string): Promise<readonly Entry[]>
+  /** The answers that were heard, as `main: hello`. */
+  answers(): string[]
+}
+
+async function open(at: Place, settings: Settings = {}): Promise<Story> {
+  const program = await start(at, { fixture: 'session-story-child.ts' })
+  const ask = program.call as Story['ask']
+  await ask('begin', settings)
+  const state = (session: string): Promise<State> => ask(`state@${session}`)
+  return {
+    ...program,
+    ask,
+    async rest(session = 'main') {
+      await until(`${session} comes to rest`, async () => (await state(session)).doing !== 'working')
+      return state(session)
+    },
+    asks: async (page = {}) => (await ask<AskPage>('asks', page)).items,
+    history: async (session = 'main') => (await ask<{ items: Entry[] }>(`history@${session}`)).items,
+    answers: () => (program.events as { event: string; session?: string; output?: string }[])
+      .flatMap(({ event, session, output }) => event === 'answer' ? `${session}: ${output}` : []),
+  }
+}
+
+interface Begun { readonly tool: string; readonly input: Readonly<Record<string, unknown>>; readonly session: string; readonly callId: string }
+const begun = (at: Place): Begun[] => starts(at) as unknown as Begun[]
+const post = (at: Place): Begun[] => begun(at).filter(({ tool }) => tool === 'send')
+const read = (at: Place): unknown[] => begun(at).filter(({ tool }) => tool === 'read').map(({ input }) => input['name'])
+
+const firstOf = (messages: readonly WireMessage[]): string => shape(messages)[0]!
+const lastOf = (messages: readonly WireMessage[]): string => shape(messages).at(-1)!
+/** The last thing the model was told, which has to be a conversation that providers take. */
+function told({ model }: Place): string {
+  expect(outOfTurn(model.requests)).toEqual([])
+  return lastOf(model.requests.at(-1)!.body.messages)
+}
+
+const ann = { id: 'u-1', name: 'Ann' }
+const bo = { id: 'u-2', name: 'Bo' }
+
+/** Writes one letter, and has something to say about everything else. */
+const writes = (letter: object) => (messages: readonly WireMessage[]) =>
+  resultsIn(messages) === 0 ? use(['send', letter]) : answer('I see')
+
+// ---------------------------------------------------------------------------
+
+describe('a letter that somebody has to agree to', () => {
+  it('goes out once, as it was shown, however long it is and however often the program dies', async () => {
+    const body = Array.from({ length: 3_000 }, (_, i) => `${i}. Grüße 🌻, "第${i}页"\r\n`).join('')
+    expect(body.length).toBeGreaterThan(60_000)
+    const at = await place(writes({ to: 'lin', body }))
+
+    const first = await open(at)
+    await first.ask('say', 'write to lin')
+    expect((await first.rest()).doing).toBe('waiting')
+    const [shown, ...more] = await first.asks()
+    expect(more).toEqual([])
+    expect(shown).toMatchObject({ state: 'waiting', answers: [] })
+    expect(shown!.plan).toEqual({ to: 'lin', body, signed: 'The office' })
+    await first.kill()
+    expect(post(at)).toEqual([])
+
+    const second = await open(at)
+    expect(await second.asks()).toEqual([shown])
+    expect(await second.ask('approve', shown!.id, { by: ann })).toBe(true)
+    await until('it is out', () => post(at).length > 0)
+    expect((await second.rest()).doing).toBe('idle')
+    await second.kill()
+
+    const third = await open(at)
+    expect((await third.rest()).doing).toBe('idle')
+    expect(await third.ask('approve', shown!.id, { by: bo })).toBe(false)
+    expect(await third.asks({ all: true })).toMatchObject([{ state: 'done', plan: shown!.plan, answers: [{ kind: 'approved', by: ann }] }])
+    expect(post(at)).toEqual([{ tool: 'send', input: shown!.plan, session: 'main', callId: shown!.id }])
+    expect(told(at)).toMatch(/A person agreed, and it was done\.\nIt returned: sent$/)
+    expect(at.model.requests).toHaveLength(3)
+  })
+
+  it('does not go out when they say no, and the model is told why', async () => {
+    const at = await place(writes({ to: 'lin', body: 'Yo!' }))
+    const first = await open(at)
+    await first.ask('say', 'write to lin')
+    await first.rest()
+    const [{ id }] = await first.asks() as [Ask]
+    expect(await first.ask('reject', id, { by: ann, note: 'Not in that tone.' })).toBe(true)
+    await first.kill()
+
+    // Whether or not it still got to tell the model before that.
+    const second = await open(at)
+    expect((await second.rest()).doing).toBe('idle')
+    expect(told(at)).toMatch(/A person rejected it\. Nothing was done\.\n.*said: Not in that tone\.$/)
+    expect(await second.ask('approve', id)).toBe(false)
+    expect(post(at)).toEqual([])
+  })
+
+  it('is the same one all the time, while people go on talking and the program dies again and again', async () => {
+    const at = await place(writes({ to: 'lin', body: 'Hello' }))
+    let shown: readonly Ask[] = []
+    // More often than a program may die with the same step at hand.
+    for (let i = 0; i < 7; i++) {
+      const program = await open(at)
+      await program.ask('say', i === 0 ? 'write to lin' : `and ${i}?`)
+      expect((await program.rest()).doing).toBe('waiting')
+      expect(program.answers()).toEqual(['main: I see'])
+      const asks = await program.asks()
+      if (i === 0) shown = asks
+      expect(asks).toEqual(shown)
+      await program.kill()
+    }
+    expect(shown).toHaveLength(1)
+    expect(told(at)).toBe('user: and 6?')
+    expect(post(at)).toEqual([])
+  }, 60_000)
+
+  it('is not sent again when the program dies right after that, until somebody has looked', async () => {
+    const at = await place(writes({ to: 'lin', body: 'Hello' }))
+    const first = await open(at, { stuck: 'send' })
+    await first.ask('say', 'write to lin')
+    await first.rest()
+    const [{ id }] = await first.asks() as [Ask]
+    expect(await first.ask('approve', id, { by: ann, note: 'Good.' })).toBe(true)
+    await until('it is out', () => post(at).length > 0)
+    await first.kill()
+
+    const second = await open(at)
+    await second.rest()
+    expect(await second.asks()).toMatchObject([{ id, state: 'unsure' }])
+    expect(second.events).toContainEqual({ event: 'ask', askId: id, state: 'unsure' })
+    // Somebody else has looked.
+    expect(await second.ask('alreadyDone', id, { by: bo, note: 'Lin has it.' })).toBe(true)
+    await second.rest()
+    expect(told(at)).toMatch(/ said: Lin has it\.$/)
+    await second.kill()
+
+    const third = await open(at)
+    const [ask] = await third.asks({ all: true }) as [Ask]
+    expect(ask).toMatchObject({ id, state: 'done', answers: [{ kind: 'approved', by: ann, note: 'Good.' }, { kind: 'already done', by: bo, note: 'Lin has it.' }] })
+    expect(ask.answers[1]!.at).toBeGreaterThan(ask.answers[0]!.at)
+    expect(post(at)).toHaveLength(1)
+  })
+
+  it('is not held up by what the model wanted besides, nor is any of that done twice', async () => {
+    const at = await place((messages) => resultsIn(messages) === 0
+      ? use(['read', { name: 'a' }], ['send', { to: 'lin' }], ['read', { name: 'b' }]) : answer('I see'))
+    const first = await open(at, { stuck: 'b' })
+    await first.ask('say', 'read both, and write to lin')
+    await until('all but one is done', async () => (await first.history()).filter(({ kind }) => kind === 'tool').length === 2 && read(at).includes('b'))
+    const shown = await first.asks()
+    expect(shown).toMatchObject([{ state: 'waiting', plan: { to: 'lin' } }])
+    await first.kill()
+
+    const second = await open(at)
+    expect((await second.rest()).doing).toBe('waiting')
+    expect(read(at)).toEqual(['a', 'b', 'b'])
+    expect(await second.asks()).toEqual(shown)
+    expect(told(at)).toMatch(/^user: \[read a\] \+ \[Submitted, and not done yet: .*\] \+ \[read b\]$/)
+    expect(await second.ask('approve', shown[0]!.id)).toBe(true)
+    expect((await second.rest()).doing).toBe('idle')
+    expect(post(at)).toHaveLength(1)
+  })
+
+  it('does not go out when nobody can be asked, also not one that somebody was asked about before', async () => {
+    const at = await place((messages) => {
+      const name = /write to (\w+)$/.exec(lastOf(messages))?.[1]
+      return name ? use(['send', { to: name }]) : answer('I see')
+    })
+    const first = await open(at)
+    await first.ask('say', 'write to lin')
+    await first.rest()
+    const shown = await first.asks()
+    await first.kill()
+
+    const second = await open(at, { nobody: true })
+    await second.ask('say', 'write to wu')
+    await second.rest()
+    expect(told(at)).toBe('user: [Not done: tool "send" needs a person to agree, and nobody can be asked.]')
+    await second.kill()
+    expect(post(at)).toEqual([])
+
+    const third = await open(at)
+    expect(await third.asks({ all: true })).toEqual(shown)
+    expect(await third.ask('approve', shown[0]!.id)).toBe(true)
+    await third.rest()
+    expect(post(at).map(({ input }) => input['to'])).toEqual(['lin'])
+  })
+
+  it('is another one than the next, also when the provider gives both the same id', async () => {
+    const at = await place((messages) => resultsIn(messages) < 2
+      ? use(['send', { to: resultsIn(messages) === 0 ? 'lin' : 'wu' }, 'toolu_same']) : answer('I see'))
+    const first = await open(at)
+    await first.ask('say', 'write to both')
+    await first.rest()
+    const shown = await first.asks()
+    expect(shown.map(({ plan }) => plan['to'])).toEqual(['wu', 'lin'])
+    await first.kill()
+
+    const second = await open(at)
+    expect(await second.asks()).toEqual(shown)
+    const [wu, lin] = shown as [Ask, Ask]
+    expect(await second.ask('reject', lin.id, { by: ann })).toBe(true)
+    expect(await second.ask('approve', wu.id, { by: ann })).toBe(true)
+    expect((await second.rest()).doing).toBe('idle')
+    expect(post(at)).toMatchObject([{ callId: wu.id, input: { to: 'wu' } }])
+    expect((await second.asks({ all: true })).map(({ id, state }) => [id, state])).toEqual([[wu.id, 'done'], [lin.id, 'refused']])
+  })
+})
+
+// ---------------------------------------------------------------------------
+
+/** `main` starts what it is told to, and each of those reads three things. */
+const jobs = (hold: () => Promise<unknown> = async () => {}) => async (messages: readonly WireMessage[]) => {
+  const name = /^user: job (\w+)/.exec(firstOf(messages))?.[1]
+  if (name) {
+    await hold()
+    const n = resultsIn(messages) + 1
+    return n <= 3 ? use(['read', { name: `${name}${n}` }]) : answer(`${name} is done`)
+  }
+  const names = /^user: start (.*)$/.exec(lastOf(messages))?.[1]!.split(' ')
+  return names ? use(...names.map((of) => ['start', { name: of, words: `job ${of}` }] as const)) : answer(`heard: ${lastOf(messages).slice('user: '.length)}`)
+}
+const report = (name: string): RegExp => new RegExp(`^main: heard: .*"${name}" has finished.*${name} is done$`, 's')
+
+describe('work in the background', () => {
+  it('leaves room to talk, and says by itself when it is done', async () => {
+    let release!: () => void
+    const held = new Promise<void>((resolve) => { release = resolve })
+    const at = await place(jobs(() => held))
+    const program = await open(at)
+    await program.ask('say', 'start a')
+    await program.rest()
+    await program.ask('say', 'and you?')
+    await program.rest()
+    expect(program.answers()).toEqual([expect.stringContaining('started a'), 'main: heard: and you?'])
+    expect(await program.ask('state@main/a')).toMatchObject({ doing: 'working' })
+    release()
+    await until('it says so', () => program.answers().length === 4)
+    expect(program.answers()[2]).toBe('main/a: a is done')
+    expect(program.answers()[3]).toMatch(report('a'))
+    expect(read(at)).toEqual(['a1', 'a2', 'a3'])
+  })
+
+  it('goes on by itself when the program is there again, from the step that it was at', async () => {
+    const at = await place(jobs())
+    const first = await open(at, { stuck: 'a2' })
+    await first.ask('say', 'start a')
+    await until('it is at the second step', () => read(at).includes('a2'))
+    await first.rest()
+    await first.kill()
+
+    // Nobody says a word.
+    const second = await open(at)
+    await until('it says so', () => second.answers().length === 2)
+    expect(second.answers()).toEqual(['main/a: a is done', expect.stringMatching(report('a'))])
+    expect(read(at)).toEqual(['a1', 'a2', 'a2', 'a3'])
+    expect(begun(at).filter(({ tool }) => tool === 'start')).toHaveLength(1)
+  })
+
+  it('can be stopped, which the rest does not notice, and it stays stopped until somebody says otherwise', async () => {
+    const at = await place(jobs())
+    const first = await open(at, { stuck: 'a2' })
+    await first.ask('say', 'start a')
+    await until('it is at the second step', () => read(at).includes('a2'))
+    await first.ask('stop@main/a')
+    await first.ask('say', 'start b')
+    await until('the other one is done', () => first.answers().some((text) => report('b').test(text)))
+    await first.kill()
+
+    const second = await open(at)
+    expect((await second.rest()).doing).toBe('idle')
+    expect(await second.ask('state@main/a')).toMatchObject({ doing: 'stopped' })
+    expect(read(at)).toEqual(['a1', 'a2', 'b1', 'b2', 'b3'])
+    await second.ask('goOn@main/a')
+    await until('it says so', () => second.answers().some((text) => report('a').test(text)))
+    expect(read(at).slice(5)).toEqual(['a3'])
+  })
+})
+
+// ---------------------------------------------------------------------------
+
+it('somebody who changes their mind halfway is heard at the next step, also when the program dies right then', async () => {
+  const at = await place((messages) => {
+    const n = resultsIn(messages) + 1
+    const colour = shape(messages).join().includes('blue instead') ? 'blue' : 'red'
+    return n <= 4 ? use(['read', { name: `${colour} ${n}` }]) : answer('done')
+  })
+  const first = await open(at, { stuck: 'red 2' })
+  await first.ask('say', 'four red ones')
+  await until('it is at the second', () => read(at).includes('red 2'))
+  await first.ask('say', 'blue instead')
+  await first.kill()
+
+  const second = await open(at)
+  expect((await second.rest()).doing).toBe('idle')
+  expect(read(at)).toEqual(['red 1', 'red 2', 'red 2', 'blue 3', 'blue 4'])
+  expect(lastOf(at.model.requests[2]!.body.messages)).toBe('user: [read red 2] + blue instead')
+  expect(told(at)).toBe('user: [read blue 4]')
+})
+
+it('a budget is for the whole life of a session, however often the program is started', async () => {
+  // 600 tokens each.
+  const at = await place(() => answer('I see'))
+  const first = await open(at, { maxTokenBudget: 1_500 })
+  for (const words of ['one', 'two']) {
+    await first.ask('say', words)
+    await first.rest()
+  }
+  await first.kill()
+
+  const second = await open(at)
+  await second.ask('say', 'three')
+  expect((await second.rest()).doing).toBe('idle')
+  await second.ask('say', 'four')
+  expect(await second.rest()).toMatchObject({
+    doing: 'failed', error: { code: 'TOKEN_BUDGET_EXCEEDED' }, unread: [{ words: 'four' }], spentInAll: { input_tokens: 1_500, output_tokens: 300 },
+  })
+  await second.kill()
+  expect(at.model.requests).toHaveLength(3)
+
+  const third = await open(at, { maxTokenBudget: 10_000 })
+  expect((await third.rest()).doing).toBe('idle')
+  expect(told(at)).toBe('user: four')
+})
