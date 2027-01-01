@@ -992,10 +992,15 @@ describe('OpenMultiAgent', () => {
       expect(capturedChatOptions.map(options => options.model)).toEqual(['primary-model'])
     })
 
-    it('does not fail over after a retryable-looking afterRun hook error', async () => {
+    it.each([false, true])('prices a retryable-looking afterRun failure on the same route (streaming: %s)', async (streaming) => {
       let afterRunCalls = 0
       const hookError = Object.assign(new Error('hook rate limited'), { status: 429 })
-      const oma = new OpenMultiAgent({ defaultModel: 'default-model' })
+      const estimateCost = vi.fn(() => 1)
+      const oma = new OpenMultiAgent({
+        defaultModel: 'default-model',
+        onAgentStream: streaming ? () => {} : undefined,
+        estimateCost,
+      })
       const team = oma.createTeam('t', teamCfg([
         {
           ...agentConfig('worker-a'),
@@ -1028,6 +1033,11 @@ describe('OpenMultiAgent', () => {
       })
 
       expect(result.success).toBe(true)
+      const usage = { input_tokens: 10, output_tokens: 20 }
+      expect(estimateCost.mock.calls).toEqual([
+        [usage, expect.objectContaining({ model: 'primary-model' })],
+        [usage, expect.objectContaining({ model: 'primary-model' })],
+      ])
       expect(capturedChatOptions.map(options => options.model)).toEqual([
         'primary-model',
         'primary-model',

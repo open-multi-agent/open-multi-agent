@@ -14,7 +14,7 @@ import type {
 } from '../src/types.js'
 
 let mockAdapterResponses: string[] = []
-let mockAdapterUsage: Array<{ input_tokens: number; output_tokens: number }> = []
+let mockAdapterUsage: TokenUsage[] = []
 
 vi.mock('../src/llm/adapter.js', () => ({
   createAdapter: async () => {
@@ -86,6 +86,20 @@ describe('token budget enforcement', () => {
     expect(result.messages[0]?.role).toBe('assistant')
     expect(result.messages[0]?.content[0]).toMatchObject({ type: 'text', text: 'over budget' })
     expect(events.some(e => e.type === 'budget_exceeded')).toBe(true)
+  })
+
+  it('keeps usage when afterRun rejects an over-budget result', async () => {
+    const usage = { input_tokens: 20, output_tokens: 15 }
+    mockAdapterUsage = [usage]
+    const reject = vi.fn(() => { throw new Error('budget result rejected') })
+    const oma = new OpenMultiAgent({ defaultModel: 'mock-model' })
+
+    const result = await oma.runAgent({ ...agentConfig('solo', 30), afterRun: reject }, 'test')
+
+    expect(reject).toHaveBeenCalledWith(expect.objectContaining({ budgetExceeded: true }))
+    expect(result.success).toBe(false)
+    expect(result.output).toContain('budget result rejected')
+    expect(result.tokenUsage).toEqual(usage)
   })
 
   it('enforces orchestrator cost budget in runAgent', async () => {
@@ -367,6 +381,44 @@ describe('token budget enforcement', () => {
     expect(events.some(e => e.type === 'task_retry')).toBe(true)
     expect(events.some(e => e.type === 'task_complete')).toBe(true)
     expect(events.some(e => e.type === 'task_skipped')).toBe(true)
+  })
+
+  it.each([false, true])('counts both attempts when afterRun throws (streaming: %s)', async (streaming) => {
+    mockAdapterResponses = ['first', 'second', 'unexpected']
+    mockAdapterUsage = [
+      { input_tokens: 20, output_tokens: 15, cache_read_input_tokens: 7 },
+      { input_tokens: 16, output_tokens: 19 },
+    ]
+    const endings: string[] = []
+    const estimateCost = vi.fn(usageCost)
+    const oma = new OpenMultiAgent({
+      maxTokenBudget: 50,
+      estimateCost,
+      onAgentStream: streaming ? (_agent, event) => {
+        if (event.type === 'error' || event.type === 'done') endings.push(event.type)
+      } : undefined,
+    })
+    let attempts = 0
+    const worker: AgentConfig = {
+      ...agentConfig('worker'),
+      afterRun: result => {
+        if (++attempts === 1) throw new Error('result rejected')
+        return result
+      },
+    }
+    const team = oma.createTeam('team', { name: 'team', agents: [worker], sharedMemory: false })
+    const result = await oma.runTasks(team, [
+      { title: 'Draft', description: 'Write a draft', assignee: 'worker', maxRetries: 1, retryDelayMs: 0 },
+      { title: 'Review', description: 'Review it', assignee: 'worker', dependsOn: ['Draft'] },
+    ])
+
+    const expected = { input_tokens: 36, output_tokens: 34, cache_read_input_tokens: 7 }
+    expect(result.totalTokenUsage).toEqual(expected)
+    expect(result.metrics?.totalTokens).toEqual(expected)
+    expect(estimateCost.mock.calls.map(([usage]) => usage)).toEqual([expected])
+    expect(result.tasks?.map(t => t.status)).toEqual(['completed', 'skipped'])
+    expect(attempts).toBe(2)
+    expect(endings).toEqual(streaming ? ['error', 'done'] : [])
   })
 
   it('enforces orchestrator budget in runTeam', async () => {

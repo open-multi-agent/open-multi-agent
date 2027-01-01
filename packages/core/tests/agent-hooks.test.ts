@@ -127,6 +127,7 @@ describe('Agent hooks — beforeRun / afterRun', () => {
 
     expect(result.success).toBe(false)
     expect(result.output).toContain('budget exceeded')
+    expect(result.tokenUsage).toEqual({ input_tokens: 0, output_tokens: 0 })
     // No LLM call should have been made.
     expect(calls).toHaveLength(0)
   })
@@ -173,6 +174,7 @@ describe('Agent hooks — beforeRun / afterRun', () => {
 
     expect(result.success).toBe(false)
     expect(result.output).toContain('content violation')
+    expect(result.tokenUsage).toEqual({ input_tokens: 10, output_tokens: 20 })
   })
 
   it('async afterRun works', async () => {
