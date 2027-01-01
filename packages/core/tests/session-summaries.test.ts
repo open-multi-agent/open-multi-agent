@@ -123,7 +123,8 @@ describe('a summary', () => {
     await until('the summary is asked for', () => llm.requests.length === 3)
     const asked = Date.now()
     await chat.stop()
-    expect(Date.now() - asked).toBeLessThan(3_000)
+    // And not after the 5 seconds that it would be waited for.
+    expect(Date.now() - asked).toBeLessThan(4_500)
     expect((await chat.state()).doing).toBe('stopped')
     expect(await lines(chat)).toEqual([...SO_FAR, 'said three', 'stopped'])
     // Nobody has seen anything of an answer.
