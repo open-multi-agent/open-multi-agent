@@ -1061,7 +1061,7 @@ export class AgentRunner implements AgentBackend {
   ): Promise<{ messages: LLMMessage[]; usage: TokenUsage; summary?: SummarizedHistory }> {
     if (strategy.type === 'sliding-window') {
       if (hooks !== undefined) {
-        const window = slideWindow(messages, strategy.maxTurns)
+        const window = slideWindow(messages, strategy.maxTurns, hooks.hooks.keepFirstMessage)
         if (window === undefined) return { messages, usage: ZERO_USAGE }
         if (rewrite) {
           rewrite.droppedBlocks.push(...window.dropped)
@@ -1083,6 +1083,7 @@ export class AgentRunner implements AgentBackend {
         const plan = planSummary(
           messages, strategy.maxTokens,
           lastRequest && { messages: lastRequest.messageCount, shortfall }, baseChatOptions,
+          hooks.hooks.keepFirstMessage,
         )
         if (plan === undefined) return { messages, usage: ZERO_USAGE }
         const { text, usage, model } = await this.askForSummary(

@@ -316,6 +316,31 @@ describe('what the engine brings along', () => {
     expect(result.steps[0]).toMatchObject({ state: 'failed', error: { code: 'STEP_FAILED', cause: { status: 403 } } })
   })
 
+  it('has an agent know all it has to do, however long that is and however often its history is shortened', async () => {
+    const long = 'and so on '.repeat(300)
+    let summaries = 0
+    const asked = new Map<string, number>()
+    const llm = await lab.model((messages) => {
+      const [{ text = '' } = {}] = messages[0]!.content
+      if (text.startsWith('Summarize the following')) {
+        summaries++
+        return answer('so far, so good')
+      }
+      const n = (asked.get(text) ?? 0) + 1
+      asked.set(text, n)
+      if (n < 9) return use(['work'])
+      return about(messages).role === 'verifying' ? verdict(text.includes('a better report'), 'too short')
+        : answer(about(messages).role === 'improving' ? 'a better report' : `a report ${long}`)
+    })
+    const agent: Partial<StepAgent> = { contextStrategy: { type: 'summarize', maxTokens: 2_500 }, customTools: [tool('work', () => long)] }
+    const { result } = await run(llm, [step('a', { description: `sum up ${long}` }), step('b', { dependsOn: ['a'], verify: { by: ['p'] } })], {}, agent)
+    expect(result).toMatchObject({ ok: true, steps: [{}, { output: 'a better report' }] })
+    // Once for `a`, and for `b` to do, verify, improve, and verify it again, each time with the same words from first to last.
+    expect([...asked.values()]).toEqual([9, 9, 9, 9, 9])
+    expect([...asked.keys()].map((text) => text.includes(long))).toEqual([true, true, true, true, true])
+    expect(summaries).toBeGreaterThan(10)
+  })
+
   const plan = z.object({ desk: z.string(), yen: z.number() })
 
   it('hands down what the schema made of an answer, next to others that hand down text', async () => {
