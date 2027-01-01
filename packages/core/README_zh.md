@@ -62,31 +62,38 @@ npm install @open-multi-agent/core
 如需通过 `provider: 'anthropic'` 使用 Claude，还需执行 `npm install @anthropic-ai/sdk`。
 
 ```typescript
-import { OpenMultiAgent, type AgentConfig } from '@open-multi-agent/core'
+import { OpenMultiAgent } from '@open-multi-agent/core'
 
 const model = process.env.OMA_MODEL ?? 'gpt-5.4'
 
-const agents: AgentConfig[] = [
-  { name: 'researcher', model, systemPrompt: 'Find the relevant facts.' },
-  { name: 'analyst', model, systemPrompt: 'Compare evidence and identify tradeoffs.' },
-]
-
-const orchestrator = new OpenMultiAgent({
-  defaultProvider: 'openai',
-  defaultModel: model,
-})
+const orchestrator = new OpenMultiAgent({ defaultProvider: 'openai', defaultModel: model })
 
 const team = orchestrator.createTeam('research-team', {
   name: 'research-team',
-  agents,
-  sharedMemory: true,
+  agents: [
+    { name: 'researcher', systemPrompt: 'Find the relevant facts.' },
+    { name: 'analyst', systemPrompt: 'Compare evidence and identify tradeoffs.' },
+  ],
 })
 
-const result = await orchestrator.runTeam(team, 'Compare three approaches and recommend one.', { mode: 'team' })
-console.log(result.agentResults.get('coordinator')?.output)
+// Recommend 等 Research 做完才开始，并拿到它的输出。
+const result = await orchestrator.runTasks(team, [
+  { title: 'Research', assignee: 'researcher', description: 'Compare three job queues for Node.js.' },
+  { title: 'Recommend', assignee: 'analyst', description: 'Recommend one and say why.', dependsOn: ['Research'] },
+])
+
+for (const task of result.tasks ?? []) {
+  console.log(`[${task.status}] ${task.title} → ${task.assignee}`)
+}
+// [completed] Research → researcher
+// [completed] Recommend → analyst
+
+console.log(result.agentResults.get('analyst')?.output)
 ```
 
 该示例需要设置 `OPENAI_API_KEY`。其他云端或本地模型见 [Provider](#provider)。
+
+某一步失败时，依赖它的步骤不会执行。执行顺序、重试，以及每一步能拿到什么，见[任务调度](https://github.com/open-multi-agent/open-multi-agent/blob/main/docs/task-scheduling.md)。
 
 ## 执行模式
 
@@ -106,7 +113,7 @@ console.log(result.agentResults.get('coordinator')?.output)
 
 ### 执行路由
 
-`runTeam()` 默认使用确定性路由，不产生额外模型调用。设置 `executionRouting: { strategy: 'hybrid' }` 后，Team 决策仍由确定性 Router 保留，只有 Single 候选会交给一次无工具调用的 `TaskProfiler`，结果通过 `routingDecision` 与 `semanticRoutingAssessment` 暴露。Profiler 会依次回退到 Coordinator adapter 和 Orchestrator 默认 Provider，因此即使每个 worker 都有独立 adapter 也可能产生默认 Provider 调用。该 Provider 边界与完整的优先级规则见[执行路由](https://github.com/open-multi-agent/open-multi-agent/blob/main/docs/execution-routing.md)；[模型路由](https://github.com/open-multi-agent/open-multi-agent/blob/main/docs/model-routing.md)负责选择该拓扑内使用的模型。
+`runTeam()` 默认使用确定性路由，不产生额外模型调用。较短的目标可能不做规划，直接交给一个 Agent；要始终先规划，调用 `runTeam(team, goal, { mode: 'team' })`。设置 `executionRouting: { strategy: 'hybrid' }` 后，Team 决策仍由确定性 Router 保留，只有 Single 候选会交给一次无工具调用的 `TaskProfiler`，结果通过 `routingDecision` 与 `semanticRoutingAssessment` 暴露。Profiler 会依次回退到 Coordinator adapter 和 Orchestrator 默认 Provider，因此即使每个 worker 都有独立 adapter 也可能产生默认 Provider 调用。该 Provider 边界与完整的优先级规则见[执行路由](https://github.com/open-multi-agent/open-multi-agent/blob/main/docs/execution-routing.md)；[模型路由](https://github.com/open-multi-agent/open-multi-agent/blob/main/docs/model-routing.md)负责选择该拓扑内使用的模型。
 
 ### 声明式治理角色
 

@@ -67,24 +67,28 @@ const team = oma.createTeam('research-team', {
     { name: 'researcher', systemPrompt: 'Find the relevant facts.' },
     { name: 'analyst', systemPrompt: 'Compare evidence and identify tradeoffs.' },
   ],
-  sharedMemory: true,
 })
 
-const result = await oma.runTeam(team, 'Compare three approaches and recommend one.', { mode: 'team' })
+// Recommend 等 Research 做完才开始，并拿到它的输出。
+const result = await oma.runTasks(team, [
+  { title: 'Research', assignee: 'researcher', description: 'Compare three job queues for Node.js.' },
+  { title: 'Recommend', assignee: 'analyst', description: 'Recommend one and say why.', dependsOn: ['Research'] },
+])
 
-// 以上代码没有声明任何任务图，任务 DAG 由 Coordinator 在运行时生成，
-// 运行结束后整个过程都是可以读回的数据。
 for (const task of result.tasks ?? []) {
-  console.log(`[${task.status}] ${task.title} → ${task.assignee ?? 'unassigned'}`, task.dependsOn)
+  console.log(`[${task.status}] ${task.title} → ${task.assignee}`)
 }
+// [completed] Research → researcher
+// [completed] Recommend → analyst
 
-console.log(result.agentResults.get('coordinator')?.output)
-console.log(result.totalTokenUsage)
+console.log(result.agentResults.get('analyst')?.output)
 ```
 
 运行这段示例需要设置 `OPENAI_API_KEY`。其他云端模型、本地服务、OpenAI 兼容端点与 AI SDK provider 的配置见 [Provider 文档](docs/providers.md)。
 
-`runAgent()` 运行单个 Agent，`runTasks()` 执行显式流水线，`runTeam()` 从目标自动规划。三种模式、Provider 与凭证配置、生产检查清单见[核心包使用指南](packages/core/README_zh.md)。[示例索引](packages/core/examples/README.md)收录全部可运行示例，覆盖基础、cookbook 流程、模式、Provider 与集成。
+某一步失败时，依赖它的步骤不会执行。执行顺序、重试，以及每一步能拿到什么，见[任务调度](docs/task-scheduling.md)。
+
+`runAgent()` 运行单个 Agent，`runTasks()` 执行你列出的步骤，`runTeam()` 从目标自动规划。三种模式、Provider 与凭证配置、生产检查清单见[核心包使用指南](packages/core/README_zh.md)。[示例索引](packages/core/examples/README.md)收录全部可运行示例，覆盖基础、cookbook 流程、模式、Provider 与集成。
 
 ## 持久化审批
 
@@ -143,7 +147,7 @@ console.log(result.totalTokenUsage)
 
 ## 可选的 Coordinator
 
-`runTeam()` 把一个目标分解为跨 Agent 的任务图。一次模型调用把目标转成带负责人和依赖关系的任务规格，确定性调度器负责执行，第二次调用基于已完成任务的输出写出最终答案。Coordinator 在运行中途不会再被咨询，运行结束后整个过程都是可以读回的数据。已经知道要做什么时，用 `runAgent()` 或 `runTasks()`。
+`runTeam()` 把一个目标分解为跨 Agent 的任务图。一次模型调用把目标转成带负责人和依赖关系的任务规格，确定性调度器负责执行，第二次调用基于已完成任务的输出写出最终答案。Coordinator 在运行中途不会再被咨询，运行结束后整个过程都是可以读回的数据。默认情况下，较短的目标可能不做规划，直接交给一个 Agent；要始终先规划，调用 `runTeam(team, goal, { mode: 'team' })`。已经知道要做什么时，用 `runAgent()` 或 `runTasks()`。
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/open-multi-agent/open-multi-agent/main/.github/brand/demo-dashboard-hero.gif" alt="OMA Run Viewer 回放真实运行：任务 DAG 与 span 瀑布双视图，展示每个任务的状态、负责人、token 与工具调用" width="960" height="540" loading="lazy">
