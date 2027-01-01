@@ -76,6 +76,11 @@ tokens, costs, agents, models, and providers, for whichever of those the input
 recorded. DAG and waterfall selection are synchronized by task ID, and search
 plus kind/status/agent/task filters preserve ancestor context.
 
+A run continued with `restore()` has one span per attempt for a task that ran in
+more than one. The DAG shows that task once, with the status and timing of its
+latest attempt and the cost of all of them. When a `result` is supplied, only the
+attempts up to the one that produced it count. The waterfall keeps every attempt.
+
 When routing data is present, a summary above both views shows the selected
 mode, the source and reasons for that choice, and the actual `ExecutionReceipt`
 evidence. Result and combined modes build that receipt with

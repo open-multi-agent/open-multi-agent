@@ -1,8 +1,11 @@
 import { describe, expect, it } from 'vitest'
+import { z } from 'zod'
+import { decideApproval, defineTool, InMemoryStore, InMemoryTraceStore, OpenMultiAgent } from '../src/index.js'
 import { buildRunViewerModel, RunViewerInputError } from '../src/dashboard/run-viewer-model.js'
 import type { MaterializedSpan, StoredRun } from '../src/observability/store.js'
-import type { SpanEndRecord } from '../src/observability/records.js'
-import type { TeamRunResult } from '../src/types.js'
+import type { SpanEndRecord, TraceRecord } from '../src/observability/records.js'
+import { TRACE_RECORD_OBSERVER } from '../src/observability/runtime.js'
+import type { LLMAdapter, OrchestratorConfig, TeamRunResult } from '../src/types.js'
 
 function result(runId = 'run-1'): TeamRunResult {
   return {
@@ -151,6 +154,66 @@ function storedRun(runId = 'run-1'): StoredRun {
     ],
     records: [endRecord],
   }
+}
+
+/** Run "Draft" then "Send", stop at Send's tool call, approve it, and restore. */
+async function suspendAndRestore() {
+  const store = new InMemoryStore()
+  const records: TraceRecord[] = []
+  const adapter: LLMAdapter = {
+    name: 'scripted',
+    async chat(messages) {
+      const conversation = JSON.stringify(messages)
+      const callsTool = conversation.includes('Send the letter') && !conversation.includes('tool_result')
+      return {
+        id: 'response',
+        model: 'mock-model',
+        usage: { input_tokens: 1, output_tokens: 1 },
+        ...(callsTool
+          ? { stop_reason: 'tool_use', content: [{ type: 'tool_use', id: 'call-1', name: 'send', input: {} }] }
+          : { stop_reason: 'end_turn', content: [{ type: 'text', text: 'done' }] }),
+      }
+    },
+    async *stream() {},
+  }
+  const oma = new OpenMultiAgent({
+    onToolCall: async () => ({ action: 'suspend' }),
+    [TRACE_RECORD_OBSERVER]: (record: TraceRecord) => { records.push(record) },
+  } as OrchestratorConfig)
+  const send = defineTool({
+    name: 'send',
+    description: 'Send it.',
+    inputSchema: z.object({}),
+    execute: async () => ({ data: 'sent' }),
+  })
+  const makeTeam = (name: string) => oma.createTeam(name, {
+    name,
+    agents: [{ name: 'writer', model: 'mock-model', adapter, customTools: [send] }],
+  })
+  const suspended = await oma.runTasks(makeTeam('first'), [
+    { title: 'Draft', description: 'Draft the letter.', assignee: 'writer' },
+    { title: 'Send', description: 'Send the letter.', assignee: 'writer', dependsOn: ['Draft'] },
+  ], { checkpoint: { store } })
+  const request = suspended.pendingApprovals![0]!
+  await decideApproval(store, {
+    requestId: request.id,
+    requestHash: request.requestHash,
+    decision: 'approve',
+    reviewer: { id: 'reviewer' },
+  })
+  const restored = await oma.restore(makeTeam('second'), { checkpoint: { store } })
+
+  const traces = new InMemoryTraceStore()
+  await traces.append(records)
+  const run = (await traces.getRun(suspended.identity!.runId, { includeRecords: true }))!
+  const sendKey = ({ identity }: TeamRunResult) => {
+    const span = run.spans.find((candidate) =>
+      candidate.kind === 'task'
+      && candidate.traceId === identity!.traceId
+      && candidate.attributes['oma.task.title'] === 'Send')!
+    return `${span.traceId}:${span.spanId}`
+  }
+  return { suspended, restored, run, sendKey }
 }
 
 describe('buildRunViewerModel', () => {
@@ -372,5 +435,71 @@ describe('buildRunViewerModel', () => {
     const task = buildRunViewerModel({ result: combinedResult, run }).tasks.find((t) => t.id === 't1')!
     expect(task).toMatchObject({ model: 'deepseek-v4-pro', provider: 'deepseek' })
     expect(task.costs).toEqual([{ amount: expect.closeTo(0.03, 10), currency: 'USD' }])
+  })
+
+  it('shows a task that ran again after restore() once, as its latest attempt left it', async () => {
+    const { restored, run, sendKey } = await suspendAndRestore()
+    expect(run.attempts.map((attempt) => attempt.status)).toEqual(['suspended', 'ok'])
+
+    const model = buildRunViewerModel({ run })
+    expect(model.tasks.map((task) => `${task.title}: ${task.status}`).sort())
+      .toEqual(['Draft: completed', 'Send: completed'])
+    const draft = model.tasks.find((task) => task.title === 'Draft')!
+    const send = model.tasks.find((task) => task.title === 'Send')!
+    expect(send.spanKey).toBe(sendKey(restored))
+    // Only the first attempt links Send to Draft, which had finished by the second.
+    expect(send.dependsOn).toEqual([draft.id])
+    expect(model.spans.filter((span) => span.kind === 'task' && span.taskId === send.id)).toHaveLength(2)
+  })
+
+  it('links a result to the span of the attempt that produced it', async () => {
+    const { suspended, restored, run, sendKey } = await suspendAndRestore()
+    for (const result of [suspended, restored]) {
+      const send = buildRunViewerModel({ result, run }).tasks.find((task) => task.title === 'Send')!
+      expect(send.spanKey).toBe(sendKey(result))
+    }
+  })
+
+  it('adds up the cost of a task over its attempts', () => {
+    const first = storedRun()
+    const secondTrace = 'f'.repeat(32)
+    const taskSpan = first.spans.find((span) => span.attributes['oma.task.id'] === 'b')!
+    const llmSpan = (parent: MaterializedSpan, model: string, amount: number): MaterializedSpan => ({
+      ...parent,
+      spanId: '4'.repeat(16),
+      parentSpanId: parent.spanId,
+      kind: 'llm',
+      name: 'chat',
+      attributes: { 'oma.llm.model': model, 'oma.cost.amount': amount, 'oma.cost.currency': 'USD' },
+      links: [],
+      events: [],
+    })
+    const secondTaskSpan: MaterializedSpan = { ...taskSpan, traceId: secondTrace, status: 'ok', links: [], events: [] }
+    const run: StoredRun = {
+      ...first,
+      attempts: [...first.attempts, { ...first.attempts[0]!, attempt: 2, traceId: secondTrace, status: 'ok' }],
+      spans: [
+        ...first.spans,
+        llmSpan(taskSpan, 'model-a', 0.01),
+        secondTaskSpan,
+        llmSpan(secondTaskSpan, 'model-b', 0.02),
+      ],
+    }
+    const firstResult = result()
+    const secondResult: TeamRunResult = {
+      ...firstResult,
+      identity: { ...firstResult.identity!, attempt: 2, traceId: secondTrace },
+    }
+    for (const input of [{ run }, { run, result: secondResult }]) {
+      expect(buildRunViewerModel(input).tasks.find((task) => task.id === 'b')).toMatchObject({
+        model: 'model-a, model-b',
+        costs: [{ amount: expect.closeTo(0.03, 10), currency: 'USD' }],
+      })
+    }
+    // The second attempt is newer than this result, so its cost is not included.
+    expect(buildRunViewerModel({ run, result: firstResult }).tasks.find((task) => task.id === 'b')).toMatchObject({
+      model: 'model-a',
+      costs: [{ amount: expect.closeTo(0.01, 10), currency: 'USD' }],
+    })
   })
 })

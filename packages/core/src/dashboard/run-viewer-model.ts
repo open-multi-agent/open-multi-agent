@@ -400,10 +400,26 @@ function viewerSpans(run: StoredRun | undefined): RunViewerSpan[] {
 }
 
 /**
+ * Each task's spans, oldest attempt first. A task that `restore()` dispatches
+ * again has one span per attempt, all with the same task ID.
+ */
+function taskSpansById(spans: readonly RunViewerSpan[]): Map<string, RunViewerSpan[]> {
+  const byId = new Map<string, RunViewerSpan[]>()
+  for (const span of spans) {
+    if (span.kind !== 'task' || !span.taskId) continue
+    const bucket = byId.get(span.taskId)
+    if (bucket) bucket.push(span)
+    else byId.set(span.taskId, [span])
+  }
+  return byId
+}
+
+/**
  * Roll each task's descendant LLM spans up into task-level model, provider, and
- * cost. LLM spans carry these but no `taskId`, so they are reached by walking the
- * span tree down from the task span (task → agent → llm). Lets the viewer show a
- * task's actual model/provider/cost instead of "Not recorded".
+ * cost, over every attempt in `spans`. LLM spans carry these but no `taskId`, so
+ * they are reached by walking the span tree down from the task spans (task →
+ * agent → llm). Lets the viewer show a task's actual model/provider/cost instead
+ * of "Not recorded".
  */
 function llmRollupByTask(
   spans: readonly RunViewerSpan[],
@@ -416,13 +432,12 @@ function llmRollupByTask(
     else childrenByParent.set(span.parentKey, [span])
   }
   const rollup = new Map<string, { model?: string; provider?: string; costs?: { amount: number; currency: string }[] }>()
-  for (const taskSpan of spans) {
-    if (taskSpan.kind !== 'task' || !taskSpan.taskId) continue
+  for (const [taskId, taskSpans] of taskSpansById(spans)) {
     const models = new Set<string>()
     const providers = new Set<string>()
     const costByCurrency = new Map<string, number>()
     const seen = new Set<string>()
-    const stack = [...(childrenByParent.get(taskSpan.key) ?? [])]
+    const stack = taskSpans.flatMap((span) => childrenByParent.get(span.key) ?? [])
     while (stack.length > 0) {
       const span = stack.pop()
       if (!span || seen.has(span.key)) continue
@@ -436,7 +451,7 @@ function llmRollupByTask(
       }
       for (const child of childrenByParent.get(span.key) ?? []) stack.push(child)
     }
-    rollup.set(taskSpan.taskId, {
+    rollup.set(taskId, {
       ...(models.size > 0 ? { model: [...models].sort((a, b) => a.localeCompare(b)).join(', ') } : {}),
       ...(providers.size > 0 ? { provider: [...providers].sort((a, b) => a.localeCompare(b)).join(', ') } : {}),
       ...(costByCurrency.size > 0
@@ -448,45 +463,50 @@ function llmRollupByTask(
 }
 
 function traceTasks(spans: readonly RunViewerSpan[]): RunViewerTask[] {
-  const taskSpans = spans.filter((span) => span.kind === 'task' && span.taskId)
-  const taskIdBySpan = new Map(taskSpans.map((span) => [span.key, span.taskId!]))
+  const spansByTask = taskSpansById(spans)
+  const taskIdBySpan = new Map([...spansByTask].flatMap(([id, taskSpans]) =>
+    taskSpans.map((span) => [span.key, id] as const)))
   const rollup = llmRollupByTask(spans)
-  return taskSpans.map((span) => ({
-    id: span.taskId!,
-    title: span.taskTitle ?? span.name,
-    ...(span.agent ? { assignee: span.agent } : {}),
-    status: taskStatusFromSpan(
-      span.status === 'unknown' || span.status === 'pending' || span.status === 'in_progress'
-        || span.status === 'completed' || span.status === 'failed' || span.status === 'blocked'
-        ? undefined
-        : span.status,
-      span.incomplete,
-    ),
-    dependsOn: uniqueSorted(span.links
-      .filter((link) => link.relation === 'depends_on')
-      .map((link) => taskIdBySpan.get(link.targetKey))),
-    ...(span.startUnixMs !== undefined ? { startUnixMs: span.startUnixMs } : {}),
-    ...(span.endUnixMs !== undefined ? { endUnixMs: span.endUnixMs } : {}),
-    ...(span.durationMs !== undefined ? { durationMs: span.durationMs } : {}),
-    inputTokens: span.tokens?.input_tokens ?? 0,
-    outputTokens: span.tokens?.output_tokens ?? 0,
-    retries: span.retries ?? 0,
-    toolCallCount: 0,
-    spanKey: span.key,
-    ...(rollup.get(span.taskId!) ?? {}),
-  }))
+  return [...spansByTask].map(([id, taskSpans]) => {
+    const span = taskSpans.at(-1)!
+    return {
+      id,
+      title: span.taskTitle ?? span.name,
+      ...(span.agent ? { assignee: span.agent } : {}),
+      status: taskStatusFromSpan(
+        span.status === 'unknown' || span.status === 'pending' || span.status === 'in_progress'
+          || span.status === 'completed' || span.status === 'failed' || span.status === 'blocked'
+          ? undefined
+          : span.status,
+        span.incomplete,
+      ),
+      // From every attempt: a restored one does not link to dependencies that
+      // finished before it.
+      dependsOn: uniqueSorted(taskSpans
+        .flatMap((taskSpan) => taskSpan.links)
+        .filter((link) => link.relation === 'depends_on')
+        .map((link) => taskIdBySpan.get(link.targetKey))),
+      ...(span.startUnixMs !== undefined ? { startUnixMs: span.startUnixMs } : {}),
+      ...(span.endUnixMs !== undefined ? { endUnixMs: span.endUnixMs } : {}),
+      ...(span.durationMs !== undefined ? { durationMs: span.durationMs } : {}),
+      inputTokens: span.tokens?.input_tokens ?? 0,
+      outputTokens: span.tokens?.output_tokens ?? 0,
+      retries: span.retries ?? 0,
+      toolCallCount: 0,
+      spanKey: span.key,
+      ...(rollup.get(id) ?? {}),
+    }
+  })
 }
 
 function resultTasks(result: TeamRunResult, spans: readonly RunViewerSpan[]): RunViewerTask[] {
-  const spanByTask = new Map<string, RunViewerSpan>()
-  for (const span of spans) {
-    if (span.kind === 'task' && span.taskId && !spanByTask.has(span.taskId)) {
-      spanByTask.set(span.taskId, span)
-    }
-  }
-  const rollup = llmRollupByTask(spans)
+  // The stored run can hold attempts newer than this result.
+  const lastAttempt = result.identity?.attempt ?? Number.POSITIVE_INFINITY
+  const resultSpans = spans.filter((span) => span.attempt <= lastAttempt)
+  const spansByTask = taskSpansById(resultSpans)
+  const rollup = llmRollupByTask(resultSpans)
   return (result.tasks ?? []).map((task) => {
-    const span = spanByTask.get(task.id)
+    const span = spansByTask.get(task.id)?.at(-1)
     return {
       id: task.id,
       title: task.title,
