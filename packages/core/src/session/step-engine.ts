@@ -28,7 +28,7 @@ import { TaskQueue } from '../task/queue.js'
 import { Team } from '../team/team.js'
 import { ToolExecutor } from '../tool/executor.js'
 import { ToolRegistry } from '../tool/framework.js'
-import type { AgentRunResult, Task, TaskStatus, ToolResult } from '../types.js'
+import type { AgentRunResult, LLMMessage, Task, TaskStatus, ToolResult } from '../types.js'
 import { RETRY_DELAYS_MS } from './retry.js'
 import {
   MAX_TIMER_MS, askAgent, resultOf, type AgentRun, type RunProgress, type StepHost,
@@ -62,6 +62,12 @@ import {
  */
 export async function runSteps(options: RunStepsOptions): Promise<StepsResult> {
   return new StepRun(options).toTheEnd()
+}
+
+/** What the models of these steps have been told so far, as far as it is needed to go on. */
+export function conversationsIn(steps: readonly StoredStep[]): readonly (readonly LLMMessage[])[] {
+  return steps.flatMap(({ progress }) => ((progress ?? []) as StepProgress)
+    .flatMap((run) => run && 'loop' in run ? [run.loop.conversationMessages] : []))
 }
 
 /** One step from the moment its turn has come. */
@@ -154,6 +160,7 @@ class StepRun {
 
   async #work(): Promise<void> {
     try {
+      this.#options.recording?.planned(this.#list)
       if (!this.#why) await this.#begin()
       if (!this.#why) await this.#runEngine()
       const open = this.#steps().filter(isOpen).map(({ id }) => `"${id}"`)
@@ -216,6 +223,7 @@ class StepRun {
 
   /** Whoever shows the list must not be able to stop it, at once or later. */
   #tell(step: StoredStep): void {
+    this.#options.recording?.stepped(step)
     try {
       const told: unknown = this.#options.onStep?.(standsOf(step, this.#errors.get(step.id)))
       Promise.resolve(told).catch(() => {})
@@ -429,6 +437,7 @@ class StepRun {
       signal: turn.cut.signal,
       ending: this.#ending.signal,
       limits: this.#limits,
+      recording: this.#options.recording,
       mayAsk: (call) => this.#mayAsk(turn, call),
       spent: (usage) => this.#spent(usage),
       use: (tool, input, context) => this.#use(turn, tool, input, context),

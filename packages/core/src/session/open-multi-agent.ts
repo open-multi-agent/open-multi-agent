@@ -67,7 +67,7 @@ export class OpenMultiAgent {
   }
 
   /** Without a name: kept in memory, holds no lock, and gone when nobody holds it. */
-  openSession(agent: SessionAgent): Session
+  openSession(agent: SessionAgent, options?: SessionOptions): Session
   /**
    * With a name: stored. The same name is the same session, and goes on at once
    * with what was left. `agent` may be a function, which is asked before every
@@ -78,18 +78,19 @@ export class OpenMultiAgent {
    */
   openSession(name: string, agent: SessionAgent | (() => SessionAgent), options?: SessionOptions): Session
   openSession(
-    nameOrAgent: string | SessionAgent, agent?: AgentSource, options?: SessionOptions,
+    nameOrAgent: string | SessionAgent, agentOrOptions?: AgentSource | SessionOptions, options?: SessionOptions,
   ): Session {
     if (this.#closing) throw new SessionError('SESSION_CLOSED', 'This has been closed, and opens no more sessions.')
-    if (typeof nameOrAgent !== 'string') return this.#openNameless(nameOrAgent)
+    if (typeof nameOrAgent !== 'string') return this.#openNameless(nameOrAgent, agentOrOptions as SessionOptions | undefined)
+    const agent = agentOrOptions as AgentSource
     const open = this.#named.get(nameOrAgent)
     if (open) {
-      open.reopen(agent!, options)
+      open.reopen(agent, options)
       return open
     }
     const session = new LiveSession({
       name: nameOrAgent,
-      agent: agent!,
+      agent,
       options,
       timing: this.#timing,
       openStore: () => this.#openStore(),
@@ -191,12 +192,13 @@ export class OpenMultiAgent {
     if (failed) throw failed.reason
   }
 
-  #openNameless(agent: SessionAgent): Session {
+  #openNameless(agent: SessionAgent, options: SessionOptions | undefined): Session {
     const store = new MemorySessionStore()
     const { onAsk } = this.#options
     const session: LiveSession = new LiveSession({
       name: randomUUID(),
       agent,
+      options,
       timing: this.#timing,
       openStore: () => Promise.resolve(store),
       onAsk: onAsk && ((ask) => {

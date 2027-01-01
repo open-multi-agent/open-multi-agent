@@ -20,6 +20,7 @@ import { addUsage } from '../utils/usage.js'
 import type { CurrentAgent, LiveAgent } from './live-agent.js'
 import type { Change, Mirror } from './mirror.js'
 import { readCalls, readReply, reviewAfter, textOf, turnOf, type Reply, type TurnCall } from './on-turn.js'
+import type { Recording } from './recording.js'
 import type { CommitResult, LoopState, NewAsk, NewEntry, Review, StoredQueued } from './store.js'
 import { lostAfter, refused, type ToolCalls } from './tool-calls.js'
 import { SessionError, type SessionEvent, type SessionOptions } from './types.js'
@@ -57,6 +58,7 @@ export interface AttemptHost {
   readonly notes: Notes
   readonly agents: LiveAgent
   readonly calls: ToolCalls
+  readonly recording: Recording | undefined
   readonly idleTimeoutMs: number
   /** The one of this moment, since opening the session again can change it. */
   onTurn(): SessionOptions['onTurn']
@@ -205,7 +207,7 @@ export class Attempt {
   }
 
   async #run(): Promise<AgentRunResult> {
-    const { name, mirror, notes, agents, calls, idleTimeoutMs } = this.host
+    const { name, mirror, notes, agents, calls, idleTimeoutMs, recording } = this.host
     // The loop notices another agent when it changes from one to the other, so it
     // starts with the last one. After a restart there is none.
     let first = agents.current === undefined ? await agents.next() : undefined
@@ -224,7 +226,9 @@ export class Attempt {
     }
     this.#agent = agents.current
     agent.reset()
+    recording?.cover(context, { taskId: name, agentName: agent.name })
     return agent.run([], {
+      ...(recording ? { journal: recording.recorder } : {}),
       taskId: name,
       traceAgent: agent.name,
       abortSignal: this.#controller.signal,
@@ -518,7 +522,7 @@ export class Attempt {
   }
 
   #loopState(reached: InFlightTaskCheckpoint, before: LoopState | undefined, setup: string | undefined): LoopState {
-    const { conversationMessages, conversationLineage, messages, toolCalls, ...state } = reached
+    const { conversationMessages, conversationLineage, journalSeq, messages, toolCalls, ...state } = reached
     const { pendingToolCalls } = state
     if (pendingToolCalls === undefined) return { ...state, setup }
     return {
