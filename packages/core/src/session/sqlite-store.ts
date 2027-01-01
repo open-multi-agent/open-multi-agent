@@ -25,9 +25,8 @@ import {
   type EncodedQueued,
   type EncodedRecord,
 } from './encoding.js'
-import { FORMATS, openDatabase, toStoreError } from './sqlite-format.js'
+import { FORMATS, isInUse, openDatabase, toStoreError } from './sqlite-format.js'
 import {
-  SessionStoreError,
   type CommitOptions,
   type CommitResult,
   type EntryPage,
@@ -38,7 +37,8 @@ import {
   type StoredSession,
 } from './store.js'
 
-const OPEN_ATTEMPTS = 6
+/** How long to step back, at most, before each new attempt to open a file that is in use. */
+const STEP_BACK_MS = [20, 40, 80, 160, 320]
 
 const RECORD = `
   SELECT s.id, s.name, p.name AS parent, s.created_at,
@@ -69,16 +69,18 @@ export class SqliteSessionStore implements SessionStore {
   /** `formats` is there for tests, which need formats that do not exist. */
   static async open(file: string, formats = FORMATS): Promise<SqliteSessionStore> {
     const path = resolve(file)
-    for (let attempt = 1; ; attempt++) {
+    for (let attempt = 0; ; attempt++) {
       try {
         return new SqliteSessionStore(openDatabase(path, formats), path, formats.length)
       } catch (error) {
         // Two programs that open it at the same moment can each keep the other
-        // out, so they step back for different times. Whoever had it open
-        // already is still there after the last attempt, a tenth of a second on.
-        const inUse = error instanceof SessionStoreError && error.code === 'SESSION_STORE_IN_USE'
-        if (!inUse || attempt === OPEN_ATTEMPTS) throw error
-        await sleep(Math.random() * 40)
+        // out, so they step back for different times. And one that was killed
+        // has its lock until the system has cleared it away, which takes a while
+        // if it was big or the machine is busy. Whoever really has it open is
+        // still there after the last attempt, half a second on.
+        const most = STEP_BACK_MS[attempt]
+        if (most === undefined || !isInUse(error)) throw error
+        await sleep(most * (1 + Math.random()) / 2)
       }
     }
   }

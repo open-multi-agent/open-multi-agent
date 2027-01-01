@@ -293,6 +293,43 @@ jobs:
       - run: npm run build -w @open-multi-agent/projects
       - run: npm run smoke -w @open-multi-agent/projects
 
+  sessions:
+    # Sessions are kept in one file, through the SQLite that comes with Node. How
+    # that file is found, locked, and let go of by a program that is killed depends
+    # on the OS, so all session tests also run on Windows Server and Windows 11. The
+    # oldest versions of Node that have SQLite recognise the file in another way, so
+    # the tests of the store also run on those. Nothing is left out here.
+    name: sessions (${{ matrix.os }}, Node ${{ matrix.node-version }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-latest, node-version: 22, tests: session }
+          - { os: windows-11-arm, node-version: 24, tests: session }
+          - { os: ubuntu-latest, node-version: 22.13.0, tests: session-store }
+          - { os: ubuntu-latest, node-version: 22.14.0, tests: session-store }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node-version }}
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - name: Run the tests
+        working-directory: packages/core
+        run: npx vitest run tests/${{ matrix.tests }} --exclude "**/session-kills*" --testTimeout 20000
+        env:
+          # The default one on Windows is on a disk that takes ten times as long to sync.
+          TEMP: ${{ runner.temp }}
+      - name: Run the random kills, which keep the machine too busy for other tests
+        if: runner.os == 'Windows'
+        working-directory: packages/core
+        run: npx vitest run tests/session-kills
+        env:
+          TEMP: ${{ runner.temp }}
+
   scaffold-e2e:
     runs-on: ubuntu-latest
     timeout-minutes: 15
