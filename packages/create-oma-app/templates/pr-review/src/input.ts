@@ -142,5 +142,6 @@ export async function collectReviewInput(argv: readonly string[]): Promise<Revie
   const args = parseReviewArgs(argv)
   if (args.demo) return { label: 'Bundled vulnerable authentication patch', evidence: DEMO_DIFF, incomplete: false, metadata: { source: 'demo' } }
   if (args.pr) return githubInput(args.pr)
-  return localInput(args.repo ?? resolve(process.cwd(), '..'), args.base)
+  if (!args.repo) throw new Error('Choose what to review: --repo <path> or --pr <url>. For the bundled example, run npm run demo.')
+  return localInput(args.repo, args.base)
 }

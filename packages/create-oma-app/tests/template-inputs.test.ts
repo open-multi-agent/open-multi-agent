@@ -52,6 +52,24 @@ describe('PR review input helpers', () => {
     await expect(collectReviewInput(['--repo', repo])).rejects.toThrow('Git diff is empty')
   })
 
+  it('never picks a repository on its own', async () => {
+    const parent = mkdtempSync(join(tmpdir(), 'oma-parent-'))
+    tempDirs.push(parent)
+    execFileSync('git', ['init'], { cwd: parent })
+    execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: parent })
+    execFileSync('git', ['config', 'user.name', 'Test'], { cwd: parent })
+    writeFileSync(join(parent, 'private.ts'), 'export const value = 1\n')
+    execFileSync('git', ['add', 'private.ts'], { cwd: parent })
+    execFileSync('git', ['commit', '-m', 'initial'], { cwd: parent })
+    writeFileSync(join(parent, 'private.ts'), 'export const value = 2\n')
+    const project = join(parent, 'my-reviewer')
+    mkdirSync(project)
+    vi.spyOn(process, 'cwd').mockReturnValue(project)
+    await expect(collectReviewInput([])).rejects.toThrow('--repo <path> or --pr <url>')
+    await expect(collectReviewInput(['--base', 'main'])).rejects.toThrow('--repo <path> or --pr <url>')
+    await expect(collectSecurityInput([])).rejects.toThrow('--repo <path>')
+  })
+
   it('fetches GitHub metadata and diff read-only with optional authentication', async () => {
     process.env.GITHUB_TOKEN = 'test-token-not-logged'
     const fetchMock = vi.spyOn(globalThis, 'fetch')
