@@ -22,6 +22,7 @@ import { DoubaoAdapter } from '../src/llm/doubao.js'
 import { GrokAdapter } from '../src/llm/grok.js'
 import { NvidiaAdapter } from '../src/llm/nvidia.js'
 import { VeniceAdapter } from '../src/llm/venice.js'
+import { FluenceAdapter } from '../src/llm/fluence.js'
 import { QiniuAdapter } from '../src/llm/qiniu.js'
 import { MiniMaxAdapter } from '../src/llm/minimax.js'
 import { MiMoAdapter } from '../src/llm/mimo.js'
@@ -239,6 +240,7 @@ describe('OpenAIAdapter native structured output capability', () => {
     ['grok', () => new GrokAdapter('k')],
     ['nvidia', () => new NvidiaAdapter('k')],
     ['venice', () => new VeniceAdapter('k')],
+    ['fluence', () => new FluenceAdapter('k')],
     ['qiniu', () => new QiniuAdapter('k')],
     ['minimax', () => new MiniMaxAdapter('k')],
     ['mimo', () => new MiMoAdapter('k')],
@@ -427,6 +429,7 @@ describe('Agent outputSchemaMode', () => {
     ['doubao', 'doubao-seed-1-8-251228', undefined],
     ['grok', 'grok-4', undefined],
     ['venice', 'venice-uncensored', undefined],
+    ['fluence', 'deepseek/deepseek-v4.1-flash', undefined],
     ['azure-openai', 'gpt-5.4', 'https://example.openai.azure.com'],
     ['openai', 'gpt-4-turbo', undefined],
     ['openai', 'gpt-5.4', 'http://localhost:8000/v1'],

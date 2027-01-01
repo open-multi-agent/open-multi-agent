@@ -43,7 +43,7 @@ export const DEFAULT_COORDINATOR_SETTINGS: CliCoordinatorSettings = { kind: 'cli
 const PROVIDERS: Record<SupportedProvider, true> = {
   anthropic: true, 'azure-openai': true, bedrock: true, copilot: true, deepseek: true, doubao: true,
   gemini: true, grok: true, hunyuan: true, mimo: true, minimax: true, nvidia: true, openai: true,
-  qiniu: true, venice: true,
+  qiniu: true, venice: true, fluence: true,
 }
 const API_PROVIDERS: readonly string[] = Object.keys(PROVIDERS)
 
