@@ -17,6 +17,7 @@ import { resolvePathWithinCwd } from './path-safety.js'
 
 export const fileReadTool = defineTool({
   name: 'file_read',
+  consequential: false,
   description:
     'Read the contents of a file from disk. ' +
     'Returns the file contents with line numbers prefixed in the format "N\\t<line>". ' +

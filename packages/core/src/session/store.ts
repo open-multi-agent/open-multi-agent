@@ -20,6 +20,8 @@ import type {
   ToolCallRecord,
   ToolResultContent,
 } from '../types.js'
+import type { Act } from './acts.js'
+import type { Answer, Ask, AskResult, AskState } from './types.js'
 
 // ---------------------------------------------------------------------------
 // Errors
@@ -63,7 +65,7 @@ export class SessionStoreError extends Error {
 export type Words = string | readonly ContentBlock[]
 
 export type EntryKind =
-  | 'said' | 'note' | 'answer' | 'tool' | 'nudge' | 'halt' | 'ask' | 'summary' | 'fresh' | 'stopped'
+  | 'said' | 'note' | 'answer' | 'tool' | 'nudge' | 'halt' | 'ask' | 'report' | 'summary' | 'fresh' | 'stopped'
 
 /** One thing that happened, before it has a number. */
 export interface NewEntry {
@@ -107,6 +109,37 @@ export interface StoredQueued extends NewQueued {
   readonly id: number
   readonly at: number
   readonly after: boolean
+}
+
+// ---------------------------------------------------------------------------
+// Asks
+// ---------------------------------------------------------------------------
+
+/** An ask, with what it takes to do it. */
+export interface StoredAsk extends Ask {
+  /** The round of the call that handed it in, see `ToolContext.round`. */
+  readonly round: number
+  /** The program made the plan. Otherwise it is the input of the call. */
+  readonly own: boolean
+}
+
+/** One that is handed in, and waits for somebody. */
+export type NewAsk = Omit<StoredAsk, 'session' | 'state' | 'answers' | 'result'>
+
+/** What happens to one that is open. What is asked never changes. */
+export interface AskChange {
+  readonly id: string
+  readonly state: AskState
+  /** One more. Those before it stay. */
+  readonly answer?: Answer
+  readonly result?: AskResult
+}
+
+export interface StoredAskPage {
+  /** Newest first. */
+  readonly items: readonly StoredAsk[]
+  /** Pass as `before` for the next page back. Absent when there is none. */
+  readonly earlier?: number
 }
 
 // ---------------------------------------------------------------------------
@@ -160,6 +193,8 @@ export type LoopState = Omit<
   readonly stopping?: boolean
   /** Digest of the model, prompt, and tools behind the last answer in the context. */
   readonly setup?: string
+  /** Tools that were at work when the program died, once for each time, until they return. */
+  readonly lost?: readonly string[]
   readonly review?: Review
   /**
    * With the phase `completed`: the answer that ends the round unless the program
@@ -205,6 +240,9 @@ export interface StoredSession {
   readonly context: readonly LLMMessage[]
   /** Absent when no work is under way. */
   readonly loop?: StoredLoop
+  /** Those that are open: for somebody to answer, or agreed to and not done. In the order they were handed in. */
+  readonly asks: readonly StoredAsk[]
+  readonly acts: readonly Act[]
 }
 
 /** That an id of the caller's was accepted, and what came of it. */
@@ -242,6 +280,12 @@ export interface SessionChange {
   readonly context?: Splice<LLMMessage>
   /** `null` when the work is done: the loop goes, the context stays. */
   readonly loop?: LoopChange | null
+  readonly newAsks?: readonly NewAsk[]
+  readonly asks?: readonly AskChange[]
+  /** Each takes the place of an earlier one with the same id. */
+  readonly acts?: readonly Act[]
+  /** Ids of acts that are over, and need not be known any more. */
+  readonly over?: readonly string[]
   /** See {@link SessionStore.acquire}. */
   readonly lease?: SessionLease
 }
@@ -284,12 +328,14 @@ export interface SessionStore {
   commit(changes: readonly SessionChange[], options?: CommitOptions): Promise<CommitResult>
   load(session: string): Promise<StoredSession | undefined>
   /**
-   * In the order they were created. `unfinished` leaves those with a loop, or
-   * with something other than a note on the queue, stopped ones included.
+   * In the order they were created. `asking` leaves those with an open ask, and
+   * `unfinished` these and the ones with a loop, or with something other than a
+   * note on the queue, stopped ones included.
    */
   sessions(filter?: {
     readonly parent?: string
     readonly unfinished?: boolean
+    readonly asking?: boolean
   }): Promise<readonly SessionRecord[]>
   /** One page of the history. 100 entries unless `limit` says otherwise. */
   entries(
@@ -297,6 +343,14 @@ export interface SessionStore {
     page?: { readonly before?: number; readonly limit?: number },
   ): Promise<EntryPage>
   receipt(session: string, key: string): Promise<Receipt | undefined>
+  /** One page of what was asked, by one session or by all. Only open ones without `all`. 100 unless `limit` says otherwise. */
+  asks(page?: {
+    readonly all?: boolean
+    readonly session?: string
+    readonly before?: number
+    readonly limit?: number
+  }): Promise<StoredAskPage>
+  ask(id: string): Promise<StoredAsk | undefined>
   /** Let go of it. Closing twice is fine; anything else afterwards is an error. */
   close(): Promise<void>
 }

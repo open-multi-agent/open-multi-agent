@@ -9,10 +9,13 @@
 import { InvalidMessageError, TokenBudgetExceededError } from '../errors.js'
 import { prepareAgentPromptInput } from '../agent/input.js'
 import { classifyRunFailure } from '../observability/status.js'
-import type { StructuredTraceError } from '../types.js'
+import { modelOutputFromToolResult } from '../tool/result.js'
+import type { StructuredTraceError, ToolResult } from '../types.js'
+import { Acts } from './acts.js'
+import { Asks, type AsksChange, type Outcome } from './asks.js'
 import { Attempt, opens, wordsToTake, type AttemptHost, type CommitOptions, type CutReason, type Notes } from './attempt.js'
-import { copy } from './encoding.js'
-import { asEntry } from './entries.js'
+import { asData, copy } from './encoding.js'
+import { asAsk, asEntry } from './entries.js'
 import { LiveAgent, type AgentSource, type CurrentAgent } from './live-agent.js'
 import { Mirror, type Change } from './mirror.js'
 import { addCalls } from './on-turn.js'
@@ -24,13 +27,18 @@ import {
   type NewEntry,
   type SessionState,
   type SessionStore,
+  type StoredAsk,
   type StoredEntry,
   type StoredQueued,
 } from './store.js'
-import { ToolCalls } from './tool-calls.js'
+import { ToolCalls, lostAfter, type About } from './tool-calls.js'
 import {
   SessionError,
+  type Answer,
+  type AnswerOptions,
+  type Ask,
   type HistoryPage,
+  type Plan,
   type Said,
   type SayOptions,
   type Session,
@@ -64,17 +72,47 @@ export interface SessionSetup {
   readonly options?: SessionOptions
   readonly timing: SessionTiming
   readonly openStore: () => Promise<SessionStore>
-  /** Called when it starts to work, and when it comes to rest. */
-  readonly onWork?: (working: boolean) => void
+  readonly onAsk?: (ask: Ask) => void
+  /** Called when there is something for it to do or to wait for, and when there no longer is. */
+  readonly onBusy?: (busy: boolean) => void
 }
 
 export class LiveSession implements Session {
   readonly #name: string
   readonly #timing: SessionTiming
   readonly #openStore: () => Promise<SessionStore>
-  readonly #onWork: ((working: boolean) => void) | undefined
+  readonly #onAsk: ((ask: Ask) => void) | undefined
+  readonly #onBusy: ((busy: boolean) => void) | undefined
   readonly #listeners = new Set<(event: SessionEvent) => void>()
+  readonly #acts = new Acts((build, options) => this.#store(build, options))
+  readonly #asks = new Asks({
+    canAsk: () => this.#onAsk !== undefined,
+    asks: () => this.#mirror.asks,
+    acts: () => this.#mirror.acts,
+    commit: (build, options) => this.#store(() => withReport(build()), { ...options, then: () => this.#kick() }),
+    tool: (name) => this.#agents.tool(name),
+    carryOut: async (tool, ask, abortSignal) => outcomeOf(await this.#forAsk(ask, abortSignal, (plan, about) =>
+      this.#agents.carryOut(tool, plan, about, abortSignal))),
+    lookBack: async (tool, ask, abortSignal) => {
+      const found = await this.#forAsk(ask, abortSignal, (plan, about) => this.#agents.lookBack(tool, plan, about, abortSignal))
+      return found?.done ? { done: true, outcome: outcomeOf(found.result) } : found
+    },
+    cannotGoOn: async (thrown) => {
+      const error = asError(thrown)
+      const { errorInfo } = classifyRunFailure(error, { kind: 'callback' })
+      await this.#store((kept) => this.#atRest(kept) ? undefined : { state: { error: errorInfo } }, {
+        then: (result) => {
+          if (result !== undefined) this.#failed(error)
+          // It stays stopped, but somebody has to hear of it.
+          else if (this.#mirror.state.stopped) this.#emit({ type: 'error', error })
+        },
+      }).catch(() => {})
+    },
+  }, this.#acts)
   readonly #calls = new ToolCalls({
+    acts: this.#acts,
+    asks: this.#asks,
+    mirror: () => this.#mirror,
     about: () => ({ session: this.#name, round: this.#notes.round }),
     reported: (progress) => this.#emit({ type: 'progress', ...progress }),
   })
@@ -119,14 +157,15 @@ export class LiveSession implements Session {
   #closing = false
   #closed = false
 
-  constructor({ name, agent, options, timing, openStore, onWork }: SessionSetup) {
+  constructor({ name, agent, options, timing, openStore, onAsk, onBusy }: SessionSetup) {
     this.#name = name
     this.#agents = new LiveAgent(agent, this.#calls)
     this.#budget = budgetOf(options)
     this.#onTurn = options?.onTurn
     this.#timing = timing
     this.#openStore = openStore
-    this.#onWork = onWork
+    this.#onAsk = onAsk
+    this.#onBusy = onBusy
     this.#open().catch(() => {})
   }
 
@@ -204,6 +243,7 @@ export class LiveSession implements Session {
           },
           then: () => {
             if (loop?.answer) this.#answered(loop.answer.words as string, loop.lastRequest)
+            void this.#asks.resume()
           },
         })
       } finally {
@@ -255,6 +295,7 @@ export class LiveSession implements Session {
         },
         then: () => {
           if (waiting) this.#answered(waiting.words as string)
+          void this.#asks.resume()
         },
       })
     } finally {
@@ -273,7 +314,9 @@ export class LiveSession implements Session {
     this.#assertOpen()
     await this.#open()
     const { items, earlier } = await this.#mirror.entries(page)
-    return { items: items.map(asEntry).reverse(), ...(earlier !== undefined ? { earlier } : {}) }
+    const entries = await Promise.all(items.map(async (entry) =>
+      asEntry(entry, entry.kind === 'ask' ? await this.#mirror.ask(askIdOf(entry)) : undefined)))
+    return { items: entries.reverse(), ...(earlier !== undefined ? { earlier } : {}) }
   }
 
   on(listener: (event: SessionEvent) => void): () => void {
@@ -288,6 +331,24 @@ export class LiveSession implements Session {
   // -------------------------------------------------------------------------
   // For whoever opened it
   // -------------------------------------------------------------------------
+
+  /** Somebody answers an ask of this session, see {@link Asks.answer}. */
+  async answer(id: string, kind: Answer['kind'], options?: AnswerOptions): Promise<boolean> {
+    await this.#open()
+    return this.#asks.answer(id, kind, options)
+  }
+
+  /** One ask of this session, whatever became of it. */
+  async ask(id: string): Promise<StoredAsk | undefined> {
+    await this.#open()
+    return this.#mirror.ask(id)
+  }
+
+  /** The newest of its asks, or of those that are open. */
+  async asked(all: boolean): Promise<readonly StoredAsk[]> {
+    await this.#open()
+    return this.#mirror.asked(all)
+  }
 
   /** It was opened once more, which may bring another agent and other options. */
   reopen(agent: AgentSource, options: SessionOptions | undefined): void {
@@ -305,8 +366,10 @@ export class LiveSession implements Session {
   }
 
   /**
-   * Put it down properly. What does not come to rest in time is left as it is, as
-   * if the power had gone, except that it does not count as a crash.
+   * Put it down properly. The model is not waited for, and tools are told to stop.
+   * Only what somebody agreed to is not disturbed. What does not come to rest in
+   * time is left as it is, as if the power had gone, except that it does not count
+   * as a crash.
    */
   async close(): Promise<void> {
     if (this.#closing) return
@@ -317,10 +380,11 @@ export class LiveSession implements Session {
       this.#closed = true
       return
     }
-    await this.#inTime(this.#halt('closed'))
+    await this.#inTime(Promise.all([this.#halt('closed'), this.#asks.finish()]))
+    this.#asks.leave()
     const end = (entries: readonly StoredEntry[] = []): void => {
       this.#drop('closed')
-      this.#tell(entries)
+      this.#tell(entries, [])
       this.#changed()
       this.#closed = true
     }
@@ -384,8 +448,9 @@ export class LiveSession implements Session {
     this.#error = error ?? (mirror.state.error ? fromStored(mirror.state.error) : undefined)
     // Everybody who listens begins with the state, whatever else there is to tell.
     this.#changed()
-    this.#tell(added)
+    this.#tell(added, [])
     if (error) this.#emit({ type: 'error', error })
+    await this.#asks.resume()
     this.#kick()
   }
 
@@ -406,24 +471,30 @@ export class LiveSession implements Session {
     return this.#commit(build, { ...options, flush: true })
   }
 
+  async #commit(
+    build: (kept: Mirror) => Change | undefined, options?: CommitOptions,
+  ): Promise<CommitResult | undefined> {
+    await this.#open()
+    return this.#store(build, options)
+  }
+
   /**
    * Store a change and tell about all that it leads to, in one go: the new entries
    * first and the state last. So nobody sees a call that is over and has no entry,
    * or words that are in the history and still waiting.
    */
-  async #commit(
+  async #store(
     build: (kept: Mirror) => Change | undefined, { flush, first, then }: CommitOptions = {},
   ): Promise<CommitResult | undefined> {
-    await this.#open()
     try {
       return await this.#mirror.commit(() => {
         if (this.#closed) throw closedError()
         return build(this.#mirror)
       }, {
         flush,
-        then: (result, entries) => {
+        then: (result, entries, asks) => {
           first?.(result)
-          this.#tell(entries)
+          this.#tell(entries, asks)
           then?.(result)
           this.#changed()
         },
@@ -450,7 +521,9 @@ export class LiveSession implements Session {
 
   /** The change that makes it go on, if it is at rest. */
   #awake(kept: Mirror): Change {
-    return this.#atRest(kept) ? { state: AWAKE } : {}
+    if (!this.#atRest(kept)) return {}
+    // What took the program down may have been mended, and is tried again.
+    return { state: AWAKE, ...(kept.loop?.lost ? { loop: { state: { ...kept.loop, lost: undefined } } } : {}) }
   }
 
   /**
@@ -484,7 +557,6 @@ export class LiveSession implements Session {
   #kick(): void {
     if (!this.#working && this.#mirror && this.#mayWork()) {
       this.#working = true
-      this.#onWork?.(true)
       void this.#work()
     }
     this.#changed()
@@ -497,6 +569,8 @@ export class LiveSession implements Session {
     this.#tries = 0
     this.#pushed = true
     this.#endWait?.()
+    // Something may be left from when nothing could be stored.
+    void this.#asks.resume()
     this.#kick()
   }
 
@@ -508,7 +582,6 @@ export class LiveSession implements Session {
       if (wait !== undefined && !this.#pushed && this.#mayWork()) await this.#wait(wait)
     }
     this.#working = false
-    this.#onWork?.(false)
     this.#changed()
   }
 
@@ -519,7 +592,6 @@ export class LiveSession implements Session {
     const attempt = this.#attempt = new Attempt(this.#host())
     this.#changed()
     try {
-      await this.#commit((kept) => this.#settleCalls(kept))
       await this.#commit((kept) => kept.queue.some(opens) ? countAnew(kept) : undefined)
       const outcome = await attempt.run()
       this.#attempt = undefined
@@ -597,7 +669,8 @@ export class LiveSession implements Session {
     let pushed = false
     await this.#commit((kept) => {
       pushed = this.#pushed
-      return pushed || kept.state.stopped ? undefined : { state: { error: info } }
+      // An ask may have said so already, for the same reason.
+      return pushed || kept.state.stopped || kept.state.error ? undefined : { state: { error: info } }
     }, {
       then: (result) => {
         if (result !== undefined) this.#failed(error)
@@ -615,6 +688,7 @@ export class LiveSession implements Session {
       calls: this.#calls,
       idleTimeoutMs: this.#timing.idleTimeoutMs,
       commit: (build, options) => this.#commit(build, options),
+      settleCalls: () => this.#commit((kept) => this.#settleCalls(kept)),
       onTurn: () => this.#onTurn,
       onTurnFailed: () => { this.#pushed = false },
       refuse: (turn, agent) => this.#refuse(turn, agent),
@@ -637,6 +711,12 @@ export class LiveSession implements Session {
     this.#pushed = false
     const spent = total(this.#mirror.state)
     if (spent >= this.#budget) return new TokenBudgetExceededError(agent.name, spent, this.#budget)
+    // The model wants it again each time, and each time is paid for.
+    const deadly = this.#mirror.loop?.lost?.find((name, _i, all) => all.filter((other) => other === name).length >= MAX_CRASHES)
+    if (deadly !== undefined) {
+      return new SessionError('SESSION_KEEPS_CRASHING', `The program died ${MAX_CRASHES} times while the tool "${deadly}" `
+        + 'was at work, so the model is not asked again until somebody says so.')
+    }
     if (turn <= maxTurns) return undefined
     return new SessionError(MAX_TURNS, `Agent "${agent.name}" asked the model ${maxTurns} times `
       + 'in one round, which is its maxTurns, and there is still no answer.')
@@ -645,9 +725,9 @@ export class LiveSession implements Session {
   /**
    * Tool calls that did not end the usual way. Those that somebody stopped get a
    * result that says so, and are not made again. Others that were done after the
-   * loop had gone get their result. The rest is made again. That includes a call
-   * that failed after it had been told to stop, because such an error only says
-   * that it was interrupted.
+   * loop had gone get their result. Those that must not be made twice get what is
+   * known about them. The rest is made again. That includes a call that failed after
+   * it had been told to stop, because such an error only says that it was interrupted.
    */
   #settleCalls({ loop }: Mirror): Change | undefined {
     if (!loop?.pendingToolCalls) return undefined
@@ -660,7 +740,24 @@ export class LiveSession implements Session {
       entries.push(this.#calls.entry(i, commit, { turn: loop.review?.turn, stopped: stopping }))
       return { call: pending.call, commit }
     })
-    return entries.length === 0 ? undefined : { entries, loop: { state: { ...rest, pendingToolCalls } } }
+    return entries.length === 0 ? undefined : {
+      entries, loop: { state: { ...rest, pendingToolCalls, lost: lostAfter(rest.lost, entries) } },
+    }
+  }
+
+  /** Call the tool of an ask, with a copy of the plan. Until it returns, it can tell how far it is. */
+  async #forAsk<T>(
+    { id, tool, plan, round }: StoredAsk, abortSignal: AbortSignal, call: (plan: Plan, about: About) => Promise<T>,
+  ): Promise<T> {
+    let returned = false
+    const progress = (text: string): void => {
+      if (!returned && !abortSignal.aborted) this.#emit({ type: 'progress', callId: id, tool, text })
+    }
+    try {
+      return await call(copy(plan, 'plan'), { session: this.#name, round, callId: id, progress })
+    } finally {
+      returned = true
+    }
   }
 
   // -------------------------------------------------------------------------
@@ -672,7 +769,9 @@ export class LiveSession implements Session {
     const { state } = this.#mirror
     if (state.error || this.#broken) return 'failed'
     if (state.stopped) return 'stopped'
-    return wordsLeft(this.#mirror) ? 'working' : 'idle'
+    const asks = [...this.#mirror.asks.values()]
+    return wordsLeft(this.#mirror) || asks.some((ask) => ask.state === 'doing') ? 'working'
+      : asks.length > 0 ? 'waiting' : 'idle'
   }
 
   #state(): State {
@@ -685,7 +784,7 @@ export class LiveSession implements Session {
       doing,
       ...(text !== '' ? { text } : {}),
       calls: loop ? this.#calls.pending(loop) : [],
-      unread: queue.filter(({ kind }) => kind !== 'note').map((item) => this.#said(item)),
+      unread: queue.filter(({ kind }) => kind === 'said').map((item) => this.#said(item)),
       spent: { ...state.spent },
       ...(error ? { error } : {}),
       ...(this.#retryAt !== undefined ? { retryAt: this.#retryAt } : {}),
@@ -698,8 +797,9 @@ export class LiveSession implements Session {
    */
   #changed(): void {
     if (!this.#mirror) return
+    this.#onBusy?.(this.#working || this.#mirror.asks.size > 0)
     const state = this.#state()
-    const unread = this.#mirror.queue.filter(({ kind }) => kind !== 'note').map(({ id }) => id)
+    const unread = this.#mirror.queue.filter(({ kind }) => kind === 'said').map(({ id }) => id)
     const calls = state.calls.map(({ callId }) => callId)
     const shown = JSON.stringify([state.doing, state.retryAt, state.error?.message, unread, calls])
     if (shown === this.#shown) return
@@ -742,12 +842,17 @@ export class LiveSession implements Session {
     this.#emit({ type: 'error', error })
   }
 
-  /** Tell about new entries, each as `history()` will return it. */
-  #tell(entries: readonly StoredEntry[]): void {
+  /** Tell about new entries, each as `history()` will return it, and about asks that are new or have changed. */
+  #tell(entries: readonly StoredEntry[], asks: readonly StoredAsk[]): void {
     const { calls } = this.#notes
     if (calls) this.#notes.calls = addCalls(calls, entries)
-    if (this.#listeners.size === 0) return
-    for (const entry of entries) this.#emit({ type: 'entry', entry: asEntry(copy(entry, 'entry')) })
+    if (this.#listeners.size > 0) {
+      for (const entry of entries) {
+        const ask = entry.kind === 'ask' ? asks.find(({ id }) => id === askIdOf(entry)) : undefined
+        this.#emit({ type: 'entry', entry: asEntry(copy(entry, 'entry'), ask && copy(ask, 'ask')) })
+      }
+    }
+    if (this.#onAsk) for (const ask of asks) this.#send(this.#onAsk, asAsk(copy(ask, 'ask')))
   }
 
   #emit(event: SessionEvent): void {
@@ -756,11 +861,11 @@ export class LiveSession implements Session {
     for (const listener of [...this.#listeners]) if (this.#listeners.has(listener)) this.#send(listener, event)
   }
 
-  /** Whoever shows the session must not be able to stop it. */
-  #send(listener: (event: SessionEvent) => unknown, event: SessionEvent): void {
+  /** Whoever shows the session, or its asks, must not be able to stop it. */
+  #send<T>(listener: (told: T) => unknown, told: T): void {
     try {
       // What an async function throws comes later.
-      Promise.resolve(listener(event)).catch(() => {})
+      Promise.resolve(listener(told)).catch(() => {})
     } catch {
       // Not our error.
     }
@@ -825,14 +930,38 @@ function total({ spent }: SessionState): number {
   return spent.input_tokens + spent.output_tokens
 }
 
-/** `maxTurns` counts from here. Only while no attempt is under way, which has a count of its own. */
+/** `maxTurns` and `lost` count from here. Only while no attempt is under way, which has a count of its own. */
 function countAnew({ loop }: Mirror): Change | undefined {
-  return loop && { loop: { state: { ...loop, turns: 0 } } }
+  return loop && { loop: { state: { ...loop, turns: 0, lost: undefined } } }
 }
 
 /** From here on the calls under way are not to be made again, whatever happens before they return. */
 function stopCalls({ loop }: Mirror): Change | undefined {
   return loop?.pendingToolCalls && { loop: { state: { ...loop, stopping: true } } }
+}
+
+/** A change about an ask, with what the model is told of it put where the model finds it. */
+function withReport(change: AsksChange | undefined): Change | undefined {
+  if (!change?.report) return change
+  const { report: { ask, words, wakes }, ...rest } = change
+  const line = { at: Date.now(), words }
+  const report = { kind: 'report' as const, ...line, detail: { askId: ask } }
+  return wakes ? { ...rest, enqueue: [{ ...report, after: true }] }
+    // Like a note: in the history from now on, and for the model with the next words.
+    : { ...rest, enqueue: [{ kind: 'note', ...line }], entries: [report] }
+}
+
+function outcomeOf(result: ToolResult<unknown>): Outcome {
+  return {
+    ok: result.isError !== true,
+    words: modelOutputFromToolResult(result),
+    ...(result.modelOutput === undefined ? {} : asData(result.data)),
+  }
+}
+
+/** The ask that an entry of the kind `ask` stands for. */
+function askIdOf({ detail }: StoredEntry): string {
+  return detail!['askId'] as string
 }
 
 /** There is something the model has not answered. */

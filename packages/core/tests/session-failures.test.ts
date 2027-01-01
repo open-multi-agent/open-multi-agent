@@ -508,7 +508,7 @@ describe('when nothing can be stored', () => {
       ids.push(callId)
       if (ids.length > 1) return resolve('all of it')
       abortSignal!.addEventListener('abort', () => resolve({ data: 'interrupted', isError: true }))
-    }))
+    }), { repeatable: true })
     const llm = await lab.model((_messages, n) => (n === 0 ? use(['work']) : answer('ok')))
     const chat = lab.program().openSession('a', agentFor(llm, { customTools: [work] }))
     await chat.say('go')
@@ -610,7 +610,7 @@ describe('closing', () => {
     const held = gate()
     const deaf = vi.fn(async () => { await held.passed; return 'too late' })
     const llm = await lab.model((_messages, n) => (n === 0 ? use(['work'], ['deaf']) : answer('ok')))
-    const agent = agentFor(llm, { customTools: [tool('work', work), tool('deaf', deaf)] })
+    const agent = agentFor(llm, { customTools: [tool('work', work), tool('deaf', deaf, { repeatable: true })] })
     const first = lab.program({ stopWaitMs: 50 })
     const chat = first.openSession('a', agent)
     const seen = follow(chat)
@@ -645,7 +645,7 @@ describe('closing', () => {
     const waits = vi.fn(async () => { await held.passed; return { data: 'done', isError: false } })
     const llm = await lab.model((_messages, n) => (n === 0 ? use(['cut off'], ['broken'], ['waits']) : answer('ok')))
     const agent = agentFor(llm, {
-      customTools: [tool('cut off', cutOff), tool('broken', broken), tool('waits', waits)],
+      customTools: [tool('cut off', cutOff, { repeatable: true }), tool('broken', broken), tool('waits', waits)],
     })
     const first = lab.program()
     await first.openSession('a', agent).say('go')

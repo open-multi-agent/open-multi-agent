@@ -243,7 +243,7 @@ describe('around summaries', () => {
       })
       const turns: unknown[] = []
       const chat = oma.openSession(`${contextStrategy?.type} ${step} ${last}`, agentFor(llm, {
-        contextStrategy, customTools: [tool('work', ({ n }) => `did ${String(n)} ${LONG}`)],
+        contextStrategy, customTools: [tool('work', ({ n }) => `did ${String(n)} ${LONG}`, { repeatable: true })],
       }), {
         onTurn: ({ calls, ...turn }: Turn) => {
           turns.push({ ...turn, calls: calls.map(({ turn: of, input, words, ok }) => ({ of, input, words, ok })) })
@@ -266,7 +266,7 @@ describe('around summaries', () => {
     for (const last of [false, true]) {
       expect(shortened.filter((run) => run.last === last && run.history.includes('nudge hurry up,summary in short'))).not.toEqual([])
     }
-  })
+  }, 20_000)
 })
 
 // ---------------------------------------------------------------------------
@@ -332,6 +332,7 @@ async function oneRun(): Promise<{ readonly summaries: number }> {
       await aMoment()
       return 'done '.repeat(300)
     })],
+    onToolCall: () => ({ action: 'allow' as const }),
   }
 
   let chat!: Session

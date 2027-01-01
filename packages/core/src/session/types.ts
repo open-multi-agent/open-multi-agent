@@ -32,6 +32,19 @@ export type Decision =
       /** For a screen: kept as the `data` of the call in the history. Plain JSON data. */
       readonly data?: unknown
     }
+  /** Somebody has to agree first. The call is handed in, and the conversation goes on, see {@link Ask}. */
+  | {
+      readonly action: 'suspend'
+      /** Why somebody is asked: for them, and for the model. */
+      readonly reason?: string
+      /**
+       * What somebody is shown, and word for word what the tool's `carryOut` does
+       * once they agree. Left out, it is the input. Plain JSON data.
+       */
+      readonly plan?: Plan
+      /** For a screen: kept with the ask, and as the `data` of the call in the history. Plain JSON data. */
+      readonly data?: unknown
+    }
 
 /**
  * What a tool is told about the work it is for, which is all the same again after
@@ -48,7 +61,8 @@ export interface ToolContext extends ToolUseContext {
   readonly round: number
   /**
    * This one call, and no other. Unlike `toolCallId`, which comes from the
-   * provider, it is never given twice.
+   * provider, it is never given twice. A call that waits for somebody keeps it, so
+   * it is the id of the ask as well.
    */
   readonly callId: string
   /**
@@ -60,7 +74,31 @@ export interface ToolContext extends ToolUseContext {
 
 export interface Tool<I = Record<string, unknown>> extends Omit<ToolDefinition<I, unknown>, 'execute'> {
   execute(input: I, context: ToolContext): Promise<ToolResult<unknown>>
+  /**
+   * Making a call twice does no harm, so one that a crash cut off is made again.
+   * That goes without saying for a tool that has `consequential: false`. Any other
+   * is not made again, and the session says that it does not know how far it got.
+   */
+  readonly repeatable?: boolean
+  /**
+   * Does exactly what somebody agreed to. Without it a plan can only be the input,
+   * and that is what `execute` is given then.
+   */
+  carryOut?(plan: Plan, context: ToolContext): Promise<ToolResult<unknown>>
+  /**
+   * After a crash: finds out what became of a call, and changes nothing. It is given
+   * what `execute` or `carryOut` was given, and the same `callId`. When it fails, it
+   * could not tell.
+   */
+  lookBack?(given: Plan, context: ToolContext): Promise<LookedBack>
 }
+
+export type LookedBack =
+  | { readonly done: true; readonly result: ToolResult<unknown> }
+  /** Then it is done now. */
+  | { readonly done: false }
+  /** It cannot tell. */
+  | undefined
 
 /**
  * Fields of an agent that mean nothing in a session, or something else than they
@@ -84,8 +122,91 @@ export type SessionAgent =
     readonly customTools?: readonly Tool<any>[]
     /** Sends the requests to the provider. An address that `egressPolicy` denies never reaches it. */
     readonly fetch?: typeof globalThis.fetch
+    /**
+     * Asked before each call. Without it, somebody has to agree to each call of a
+     * tool that does not say `consequential: false`. It is asked about the same call
+     * again when the program dies before the answer is stored.
+     */
     readonly onToolCall?: (call: ToolCallContext) => Decision | Promise<Decision>
   }
+
+// ---------------------------------------------------------------------------
+// Asks
+// ---------------------------------------------------------------------------
+
+/** Plain JSON data. */
+export type Plan = Readonly<Record<string, unknown>>
+
+/** Something that is done once somebody agrees to it, at any later time. */
+export interface Ask {
+  /** The `callId` of the call that handed it in, and of the one that does it. */
+  readonly id: string
+  /** The name of the session. */
+  readonly session: string
+  readonly tool: string
+  /** What somebody agrees to, and word for word what is done then. */
+  readonly plan: Plan
+  /** Why somebody is asked. */
+  readonly reason?: string
+  /** The program's own, returned as it came. */
+  readonly data?: unknown
+  /** When it was handed in, in milliseconds since the epoch. */
+  readonly at: number
+  readonly state: AskState
+  /** One for each answer that counted, in their order. */
+  readonly answers: readonly Answer[]
+  /** What came of it, or what is known of that. */
+  readonly result?: AskResult
+}
+
+export type AskState =
+  /** For somebody to answer. */
+  | 'waiting'
+  /** Somebody agreed. */
+  | 'doing'
+  | 'done'
+  | 'failed'
+  | 'refused'
+  /** Withdrawn, or stopped while it was being done. */
+  | 'cancelled'
+  /**
+   * The program died while it was being done, and somebody has to find out how far
+   * it got. They can agree once more, or say that it was done.
+   */
+  | 'unsure'
+
+export interface AskPage {
+  /** Newest first. */
+  readonly items: readonly Ask[]
+  /** Pass as `before` for the page before this one. Absent when there is none. */
+  readonly earlier?: string
+}
+
+export interface AskResult {
+  readonly at: number
+  readonly words: ToolResultContent
+  /** What the tool had for a screen, if that was something else. */
+  readonly data?: unknown
+}
+
+export interface Answer extends AnswerOptions {
+  readonly kind: 'approved' | 'rejected' | 'cancelled' | 'already done'
+  /** When it was stored, in milliseconds since the epoch. */
+  readonly at: number
+}
+
+export interface AnswerOptions {
+  /** When it is left out, the answer does not have it either. */
+  readonly by?: Who
+  /** A few words, which the model is told. */
+  readonly note?: string
+}
+
+/** Somebody who answers. Who that is, is for the caller to know. */
+export interface Who {
+  readonly id: string
+  readonly name?: string
+}
 
 // ---------------------------------------------------------------------------
 // Sessions
@@ -180,6 +301,8 @@ export interface State {
     | 'stopped'
     /** It could not go on, see `error`. */
     | 'failed'
+    /** There is nothing to do until somebody answers an ask. */
+    | 'waiting'
     | 'idle'
   /** What has arrived of an answer that is not in the history yet. Absent when nothing has. */
   readonly text?: string
@@ -223,9 +346,13 @@ export interface ToolEntry extends EntryOf<'tool'> {
   readonly ok: boolean
   /** Somebody stopped it. `words` has what is known about how far it got. */
   readonly stopped?: true
+  /** It was not made but handed in, as the ask of this id. */
+  readonly askId?: string
+  /** The program died while it was being done, and nobody knows how far it got. */
+  readonly unsure?: true
 }
 
-/** One thing that happened in a session. It never changes. */
+/** One thing that happened in a session. It never changes, and only an ask goes on from there. */
 export type Entry =
   | EntryOf<'said'> & Spoken & {
       /** A round begins with these words, see {@link ToolContext.round}. */
@@ -245,6 +372,10 @@ export type Entry =
   | EntryOf<'nudge'> & { readonly words: string; readonly data?: unknown }
   /** Stopped by the program, and why, see `onTurn`. */
   | EntryOf<'halt'> & { readonly words: string; readonly data?: unknown }
+  /** Somebody was asked. This is how the ask stands by now. Whoever has an `onAsk` hears when that changes. */
+  | EntryOf<'ask'> & { readonly ask: Ask }
+  /** Told to the model: what came of an ask. A round can begin with it. */
+  | EntryOf<'report'> & { readonly words: string; readonly askId: string; readonly opens?: true }
   /**
    * The conversation had become too long, so from here on the model is told this
    * instead of the oldest part of it. The history still has that part. Only with
@@ -305,6 +436,10 @@ export type SessionEvent =
       readonly estimated: boolean
     }
   | { readonly type: 'state'; readonly state: State }
+  /**
+   * It could not go on, and has failed. Only a session that is stopped stays so,
+   * when this is about something that somebody agreed to.
+   */
   | { readonly type: 'error'; readonly error: Error }
 
 /**
@@ -330,6 +465,10 @@ export interface Session {
    * seconds, and a call that did not finish is never made again. What had arrived
    * of an answer stays in the history, for people and not for the model. It stays
    * stopped, also after a restart, until somebody speaks or {@link goOn} is called.
+   *
+   * Asks are not touched, not even what somebody has agreed to and is being done:
+   * `cancel()` is for that. They can be answered as before, and the model is told
+   * what came of them once the session goes on.
    */
   stop(): Promise<readonly Said[]>
   /** Go on after a stop or a failure. */
@@ -370,6 +509,12 @@ export type SessionErrorCode =
   | 'SESSION_HALTED'
   /** The agent cannot be used in a session, see the message. */
   | 'SESSION_AGENT_UNSUPPORTED'
+  /** An answer to an ask that there never was. */
+  | 'SESSION_ASK_UNKNOWN'
+  /** An answer to an ask of a session that has to be opened first, because its agent has the tool. */
+  | 'SESSION_NOT_OPEN'
+  /** A yes to something that the tool would no longer do the way it was handed in. It goes on waiting. */
+  | 'SESSION_ASK_STALE'
   /** Used after `close()`. */
   | 'SESSION_CLOSED'
 

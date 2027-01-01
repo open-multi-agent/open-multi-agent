@@ -79,8 +79,8 @@ export function textOf(message: LLMMessage | undefined): string {
 }
 
 /** Turns are counted from these entries on. */
-function countsAnew({ kind }: StoredEntry): boolean {
-  return kind === 'said' || kind === 'halt'
+function countsAnew({ kind, detail }: StoredEntry): boolean {
+  return kind === 'said' || kind === 'halt' || detail?.['opens'] === true
 }
 
 function asCall(entry: StoredEntry): TurnCall {

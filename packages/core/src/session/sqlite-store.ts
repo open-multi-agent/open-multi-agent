@@ -12,6 +12,7 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import type { DatabaseSync, SQLInputValue, StatementSync } from 'node:sqlite'
 import {
   INITIAL_STATE,
+  decodeAsk,
   decodeEntry,
   decodeReceipt,
   decodeRecord,
@@ -20,12 +21,15 @@ import {
   encodePage,
   encodeText,
   refuse,
+  type EncodedAct,
+  type EncodedAnswer,
+  type EncodedAsk,
   type EncodedChange,
   type EncodedLine,
   type EncodedQueued,
   type EncodedRecord,
 } from './encoding.js'
-import { FORMATS, isInUse, openDatabase, toStoreError } from './sqlite-format.js'
+import { FORMATS, OPEN_ASK, isInUse, openDatabase, toStoreError } from './sqlite-format.js'
 import {
   type CommitOptions,
   type CommitResult,
@@ -34,6 +38,8 @@ import {
   type SessionChange,
   type SessionRecord,
   type SessionStore,
+  type StoredAsk,
+  type StoredAskPage,
   type StoredSession,
 } from './store.js'
 
@@ -45,8 +51,12 @@ const RECORD = `
          s.stopped, s.closed_cleanly, s.crashes, s.error, s.spent
   FROM session s LEFT JOIN session p ON p.id = s.parent`
 const LINE = 'id, at, kind, step, key, words, data, detail'
+const ASK = `
+  SELECT a.number, a.id, s.name AS session, a.at, a.about, a.state, a.result
+  FROM ask a JOIN session s ON s.id = a.session`
 
 type SessionRow = EncodedRecord & { readonly id: number }
+type AskRow = EncodedAsk & { readonly number: number }
 type ReceiptRow = { readonly at: number; readonly result: string | null }
 
 export class SqliteSessionStore implements SessionStore {
@@ -111,7 +121,9 @@ export class SqliteSessionStore implements SessionStore {
         `SELECT ${LINE}, after FROM queue WHERE session = ? ORDER BY id`, row.id,
       )
       const loop = this.#get<{ state: string }>('SELECT state FROM loop WHERE session = ?', row.id)
-      return decodeSession(row, queue, loop?.state ?? null, (list) =>
+      const asks = this.#all<AskRow>(`${ASK} WHERE a.session = ? AND ${OPEN_ASK} ORDER BY a.number`, row.id)
+      const acts = this.#all<EncodedAct>('SELECT id, begun, tries, system FROM act WHERE session = ?', row.id)
+      return decodeSession(row, queue, loop?.state ?? null, asks.map((ask) => this.#ask(ask)), acts, (list) =>
         this.#all<{ value: string }>(
           'SELECT value FROM list_item WHERE session = ? AND list = ? ORDER BY position', row.id, list,
         ).map(({ value }) => value))
@@ -119,9 +131,10 @@ export class SqliteSessionStore implements SessionStore {
   }
 
   async sessions(
-    filter: { readonly parent?: string; readonly unfinished?: boolean } = {},
+    filter: { readonly parent?: string; readonly unfinished?: boolean; readonly asking?: boolean } = {},
   ): Promise<readonly SessionRecord[]> {
     return this.#read(() => {
+      const asking = `EXISTS (SELECT 1 FROM ask WHERE session = s.id AND ${OPEN_ASK})`
       const where: string[] = []
       const values: string[] = []
       if (filter.parent !== undefined) {
@@ -130,8 +143,10 @@ export class SqliteSessionStore implements SessionStore {
       }
       if (filter.unfinished) {
         where.push(`(EXISTS (SELECT 1 FROM loop WHERE session = s.id)
-          OR EXISTS (SELECT 1 FROM queue WHERE session = s.id AND kind <> 'note'))`)
+          OR EXISTS (SELECT 1 FROM queue WHERE session = s.id AND kind <> 'note')
+          OR ${asking})`)
       }
+      if (filter.asking) where.push(asking)
       return this.#all<SessionRow>(
         `${RECORD} ${where.length > 0 ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY s.id`, ...values,
       ).map(decodeRecord)
@@ -162,6 +177,36 @@ export class SqliteSessionStore implements SessionStore {
       const id = encodeText(key, 'key')
       const row = this.#receipt(name, id)
       return row && decodeReceipt(name, id, row)
+    })
+  }
+
+  async asks(
+    page: { readonly all?: boolean; readonly session?: string; readonly before?: number; readonly limit?: number } = {},
+  ): Promise<StoredAskPage> {
+    return this.#read(() => {
+      const { before, limit } = encodePage(page)
+      const where = ['a.number < ?']
+      const values: SQLInputValue[] = [before]
+      if (!page.all) where.push(OPEN_ASK)
+      if (page.session !== undefined) {
+        where.push('s.name = ?')
+        values.push(encodeText(page.session, 'session'))
+      }
+      const rows = this.#all<AskRow>(
+        `${ASK} WHERE ${where.join(' AND ')} ORDER BY a.number DESC LIMIT ?`, ...values, limit + 1,
+      )
+      const items = rows.slice(0, limit)
+      return {
+        items: items.map((row) => this.#ask(row)),
+        ...(rows.length > limit ? { earlier: items.at(-1)!.number } : {}),
+      }
+    })
+  }
+
+  async ask(id: string): Promise<StoredAsk | undefined> {
+    return this.#read(() => {
+      const row = this.#get<AskRow>(`${ASK} WHERE a.id = ?`, encodeText(id, 'id'))
+      return row && this.#ask(row)
     })
   }
 
@@ -227,6 +272,40 @@ export class SqliteSessionStore implements SessionStore {
         'INSERT INTO list_item (session, list, position, value) VALUES (?, ?, ?, ?)',
         session, list, from + i, value,
       ))
+    }
+    this.#applyAsks(session, change)
+  }
+
+  #applyAsks(session: number, { newAsks, asks, acts, over }: EncodedChange): void {
+    for (const { id, at, about } of newAsks) {
+      const { changes } = this.#run(
+        `INSERT INTO ask (id, session, at, about, state) VALUES (?, ?, ?, ?, 'waiting') ON CONFLICT DO NOTHING`,
+        id, session, at, about,
+      )
+      if (changes === 0) throw refuse.askedTwice(id)
+    }
+    for (const { id, state, answer, result } of asks) {
+      const { changes } = this.#run(
+        `UPDATE ask SET state = ?, result = coalesce(?, result) WHERE id = ? AND session = ? AND ${OPEN_ASK}`,
+        state, result, id, session,
+      )
+      if (changes === 0) throw refuse.notOpen(id)
+      if (answer) {
+        this.#run(
+          'INSERT INTO ask_answer (ask, at, kind, who, note) SELECT number, ?, ?, ?, ? FROM ask WHERE id = ?',
+          answer.at, answer.kind, answer.who, answer.note, id,
+        )
+      }
+    }
+    for (const { id, begun, tries, system } of acts) {
+      this.#run(
+        `INSERT INTO act (session, id, begun, tries, system) VALUES (?, ?, ?, ?, ?) ON CONFLICT (session, id)
+         DO UPDATE SET begun = excluded.begun, tries = excluded.tries, system = excluded.system`,
+        session, id, begun, tries, system,
+      )
+    }
+    for (const id of over) {
+      if (this.#run('DELETE FROM act WHERE session = ? AND id = ?', session, id).changes === 0) throw refuse.unknownAct(id)
     }
   }
 
@@ -309,6 +388,10 @@ export class SqliteSessionStore implements SessionStore {
 
   #session(name: string): SessionRow | undefined {
     return this.#get<SessionRow>(`${RECORD} WHERE s.name = ?`, name)
+  }
+
+  #ask(row: AskRow): StoredAsk {
+    return decodeAsk(row, this.#all<EncodedAnswer>('SELECT at, kind, who, note FROM ask_answer WHERE ask = ? ORDER BY id', row.number))
   }
 
   #receipt(session: string, key: string): ReceiptRow | undefined {

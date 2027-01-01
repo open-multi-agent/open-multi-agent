@@ -12,7 +12,7 @@ import { join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { afterEach, beforeEach } from 'vitest'
-import type { Said, State } from '../../src/session/types.js'
+import type { AskPage, Said, State } from '../../src/session/types.js'
 import { startModel, until, type Model } from './session-kit.js'
 
 let dir: string
@@ -51,6 +51,8 @@ export interface Program {
   call(method: 'state'): Promise<State>
   call(method: 'stop'): Promise<Said[]>
   call(method: 'say' | 'note' | 'goOn' | 'startOver' | 'close', ...args: unknown[]): Promise<void>
+  call(method: 'asks', page?: object): Promise<AskPage>
+  call(method: 'approve' | 'alreadyDone', id: string): Promise<boolean>
   /** Settles when it is gone, whoever did it. */
   readonly gone: Promise<unknown>
   kill(): Promise<void>

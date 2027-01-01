@@ -16,6 +16,9 @@ type Sqlite = typeof import('node:sqlite')
 /** `OMAs`, in the field SQLite reserves for telling one program's files from another's. */
 export const APPLICATION_ID = 0x4f4d4173
 
+/** For a query to use the index of open asks, it has to say so in the same words. */
+export const OPEN_ASK = "state IN ('waiting', 'doing', 'unsure')"
+
 /**
  * Step `n` turns format `n` into format `n + 1`; the first one starts from an
  * empty file. A format that has been released is never edited: what comes next
@@ -86,6 +89,45 @@ export const FORMATS: readonly ((db: DatabaseSync) => void)[] = [
       position INTEGER NOT NULL,
       value TEXT NOT NULL,
       PRIMARY KEY (session, list, position)
+    ) STRICT, WITHOUT ROWID;
+
+    CREATE TABLE ask (
+      number INTEGER PRIMARY KEY AUTOINCREMENT,
+      id TEXT NOT NULL UNIQUE,
+      session INTEGER NOT NULL REFERENCES session(id),
+      at INTEGER NOT NULL,
+      about TEXT NOT NULL,
+      state TEXT NOT NULL,
+      result TEXT
+    ) STRICT;
+    CREATE INDEX ask_session ON ask(session);
+    CREATE INDEX ask_open ON ask(session) WHERE ${OPEN_ASK};
+    CREATE TRIGGER ask_stays_what_it_is BEFORE UPDATE OF number, id, session, at, about ON ask
+      BEGIN SELECT RAISE(ABORT, 'what somebody was asked never changes'); END;
+    CREATE TRIGGER ask_is_never_removed BEFORE DELETE ON ask
+      BEGIN SELECT RAISE(ABORT, 'what somebody was asked stays on record'); END;
+
+    CREATE TABLE ask_answer (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      ask INTEGER NOT NULL REFERENCES ask(number),
+      at INTEGER NOT NULL,
+      kind TEXT NOT NULL,
+      who TEXT,
+      note TEXT
+    ) STRICT;
+    CREATE INDEX ask_answer_ask ON ask_answer(ask);
+    CREATE TRIGGER ask_answer_is_never_changed BEFORE UPDATE ON ask_answer
+      BEGIN SELECT RAISE(ABORT, 'answers are only ever added to'); END;
+    CREATE TRIGGER ask_answer_is_never_removed BEFORE DELETE ON ask_answer
+      BEGIN SELECT RAISE(ABORT, 'answers are only ever added to'); END;
+
+    CREATE TABLE act (
+      session INTEGER NOT NULL REFERENCES session(id),
+      id TEXT NOT NULL,
+      begun INTEGER NOT NULL,
+      tries INTEGER NOT NULL,
+      system TEXT NOT NULL,
+      PRIMARY KEY (session, id)
     ) STRICT, WITHOUT ROWID;
   `),
 ]

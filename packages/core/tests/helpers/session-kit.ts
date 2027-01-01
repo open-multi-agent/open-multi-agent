@@ -102,8 +102,13 @@ export function outOfTurn(requests: readonly WireRequest[]): string[][] {
 // The agent
 // ---------------------------------------------------------------------------
 
+/** Its tools need nobody to agree, unless a test says otherwise. */
 export function agentFor(model: Pick<Model, 'origin'>, more: Partial<SessionAgent> = {}): SessionAgent {
-  return { name: 'helper', provider: 'anthropic', model: 'claude-test', apiKey: 'test-key', baseURL: model.origin, ...more }
+  return {
+    name: 'helper', provider: 'anthropic', model: 'claude-test', apiKey: 'test-key', baseURL: model.origin,
+    onToolCall: () => ({ action: 'allow' }),
+    ...more,
+  }
 }
 
 /** A `fetch` that counts the responses that have begun to arrive, which is when a call starts to cost. */
@@ -123,6 +128,7 @@ export function countingFetch(): { readonly fetch: typeof globalThis.fetch; resp
 export function tool(
   name: string,
   execute: (input: Record<string, unknown>, context: ToolContext) => unknown,
+  more: Partial<Tool> = {},
 ): Tool {
   return {
     name,
@@ -132,6 +138,7 @@ export function tool(
       const result = await execute(input, context)
       return typeof result === 'object' && result !== null ? result as ToolResult<unknown> : { data: String(result ?? 'done') }
     },
+    ...more,
   }
 }
 

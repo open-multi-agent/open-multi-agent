@@ -22,7 +22,7 @@ const lab = useLab()
 afterEach(() => { vi.restoreAllMocks() })
 
 const agentWith = (adapter: LLMAdapter, more: Partial<SessionAgent> = {}): SessionAgent =>
-  ({ name: 'helper', model: 'scripted-1', adapter, ...more })
+  ({ name: 'helper', model: 'scripted-1', adapter, onToolCall: () => ({ action: 'allow' }), ...more })
 
 /** Everything it tells from now on. */
 function listen(session: Session): SessionEvent[] {

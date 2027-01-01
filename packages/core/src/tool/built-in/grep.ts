@@ -28,6 +28,7 @@ const DEFAULT_MAX_RESULTS = 100
 
 export const grepTool = defineTool({
   name: 'grep',
+  consequential: false,
   description:
     'Search for a regular-expression pattern in one or more files. ' +
     'Returns matching lines with their file paths and 1-based line numbers. ' +

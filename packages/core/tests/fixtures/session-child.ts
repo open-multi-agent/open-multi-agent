@@ -36,7 +36,7 @@ const step = tool('step', async (input, { session, round, callId, abortSignal })
   }
   say({ event: 'step done' })
   return `did ${String(input['n'])}`
-})
+}, { repeatable: true })
 
 const oma = new OpenMultiAgent({ store: file }, { retryDelaysMs: [5, 10, 20, 40] })
 const maxTokens = Number(process.env['OMA_SUMMARIZE_AT'])

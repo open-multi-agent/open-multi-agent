@@ -17,6 +17,7 @@ const DEFAULT_MAX_FILES = 500
 
 export const globTool = defineTool({
   name: 'glob',
+  consequential: false,
   description:
     'List file paths under a directory that match an optional filename glob. ' +
     'Does not read file contents — use `grep` to search inside files. ' +
