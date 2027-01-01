@@ -436,6 +436,10 @@ export type SessionEvent =
       readonly estimated: boolean
     }
   | { readonly type: 'state'; readonly state: State }
+  /**
+   * It could not go on, and has failed. Only a session that is stopped stays so,
+   * when this is about something that somebody agreed to.
+   */
   | { readonly type: 'error'; readonly error: Error }
 
 /**
