@@ -186,7 +186,8 @@ function readHeader(sqlite: Sqlite, file: string): Header {
   try {
     db = new sqlite.DatabaseSync(`${pathToFileURL(file).href}?immutable=1`, options)
   } catch {
-    // Node before 22.15 takes the URL for a file name.
+    // Node before 22.15 takes the URL for a file name. So the bytes are read
+    // after all, but only when there is no lock to lose.
     assertUnlocked(sqlite, file)
     return readBytes(file)
   }
