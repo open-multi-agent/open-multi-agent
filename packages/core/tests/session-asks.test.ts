@@ -615,7 +615,7 @@ describe('after a crash', () => {
     const world = new World()
     const program = new Program(world, { ...ways, act: () => { if (sent) world.sent.push('a'); return new Promise(() => {}) } })
     await program.handIn()
-    await program.answer('approved', { by: { id: 'lin' } })
+    await program.answer('approved', { by: { id: 'lin' }, note: 'Go ahead.' })
     while (!program.log.includes('sends a')) await Promise.resolve()
     await Promise.resolve()
     return world
@@ -651,10 +651,14 @@ describe('after a crash', () => {
 
     const not = await leftBehind(false)
     const program = await open(not)
-    await program.answer('approved', { by: { id: 'wu' } })
+    await program.answer('approved', { by: { id: 'wu' }, note: 'It was not sent.' })
     await settled(program)
     expect(not.written.asks.get('a')).toMatchObject({ state: 'done', answers: [{ by: { id: 'lin' } }, { by: { id: 'wu' } }] })
     expect(not.sent).toEqual(['a'])
+    // Each note is told once.
+    expect(not.written.reports.map(({ words }) => words.split('\n').slice(1))).toEqual([
+      ['The person who agreed said: Go ahead.'], ['The person who agreed said: It was not sent.', 'It returned: sent'],
+    ])
   })
 
   it('not knowing is stored once, however many want to go on, so it does not undo a yes right behind it', async () => {

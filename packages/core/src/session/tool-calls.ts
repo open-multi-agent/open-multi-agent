@@ -85,15 +85,17 @@ export class ToolCalls {
 
   /**
    * Get ready to make these calls, under the ids they were stored with or new
-   * ones. Calls that are known already keep their result, if they got that far.
+   * ones. Those that are known already keep what their tool gave back. What they
+   * were given instead of that, such as a no, is worked out once more.
    */
   expect(pending: readonly PendingToolCallCheckpoint[], ids?: readonly string[]): readonly string[] {
     this.#calls = pending.map(({ call: block }, i): Call => {
       const id = ids?.[i]
       if (id === undefined) return { id: randomUUID(), block, taken: false, startedAt: undefined }
       const known = this.#calls.find((earlier) => earlier.id === id)
-      const settled = known && (known.result !== undefined || known.startedAt === undefined)
-      return { id, block, taken: false, startedAt: settled ? known.startedAt : 'unknown', result: known?.result }
+      const result = typeof known?.startedAt === 'number' ? known.result : undefined
+      const settled = known && (result !== undefined || known.startedAt === undefined)
+      return { id, block, taken: false, startedAt: settled ? known.startedAt : 'unknown', result }
     })
     return this.#calls.map(({ id }) => id)
   }

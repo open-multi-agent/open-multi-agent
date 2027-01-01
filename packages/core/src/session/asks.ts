@@ -243,10 +243,7 @@ export class Asks {
   }
 
   async #saveRest(): Promise<void> {
-    for (const [id, ending] of [...this.#unsaved]) {
-      // Unless somebody else has by now.
-      if (this.#unsaved.get(id) === ending) await this.#end(id, ending)
-    }
+    for (const [id, ending] of [...this.#unsaved]) await this.#save(id, ending)
   }
 
   #keepBusy(id: string, work: (abortSignal: AbortSignal) => Promise<void>): void {
@@ -325,15 +322,17 @@ export class Asks {
     return this.#end(id, {})
   }
 
-  async #end(id: string, ending: Ending): Promise<void> {
-    if (this.#left) return
+  #end(id: string, ending: Ending): Promise<void> {
     this.#unsaved.set(id, ending)
+    return this.#save(id, ending)
+  }
+
+  /** Store how one ended, unless somebody else has by now. */
+  async #save(id: string, ending: Ending): Promise<void> {
+    if (this.#left) return
     const unsaved = (): boolean => this.#unsaved.get(id) === ending
     try {
-      await this.host.commit(() => {
-        const ask = this.host.asks().get(id)
-        return ask && unsaved() ? ended(ask, ending) : undefined
-      }, {
+      await this.host.commit(() => unsaved() ? ended(this.host.asks().get(id)!, ending) : undefined, {
         // In this very moment, because right after it somebody may agree once more.
         first: () => { if (unsaved()) this.#unsaved.delete(id) },
       })
