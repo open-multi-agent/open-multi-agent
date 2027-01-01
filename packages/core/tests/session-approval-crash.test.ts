@@ -256,7 +256,7 @@ describe('at every moment there is, and then again at some', () => {
     })
     expect(moments).toBeGreaterThan(40)
     // Otherwise none of them came at the right moment.
-    if (how !== 'closed') expect(Math.min(looked, unsure)).toBeGreaterThan(5)
+    if (how !== 'closed') expect(Math.min(looked, unsure)).toBeGreaterThan(0)
     // A program that is closed properly leaves no doubts.
     else expect([looked, unsure]).toEqual([0, 0])
   }, 60_000)

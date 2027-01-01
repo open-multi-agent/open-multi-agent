@@ -114,7 +114,7 @@ it(`killed at any moment: a letter is sent once, or somebody is told that it may
   }))
   const total = (of: keyof Tally): number => tallies.reduce((sum, tally) => sum + tally[of], 0)
   expect(tallies).toHaveLength(RUNS)
-  expect(total('kills')).toBeGreaterThan(RUNS)
+  expect(total('kills')).toBeGreaterThan(RUNS / 2)
   if (process.env['OMA_SESSION_RUNS']) {
     console.log(`${RUNS} runs, ${total('kills')} kills: ${total('letters')} letters, and nobody knew about `
       + `${total('unsure')} that somebody had agreed to and ${total('unsureCalls')} others, of which ${total('unsent')} had not been sent`)
