@@ -12,7 +12,7 @@
  * **Crash window.** Everything up to the last completed batch is on disk; the
  * batch still inside the current window is not. `close()` flushes it.
  * `readFrom` tolerates one trailing partial line, which is what a crash in the
- * middle of a write leaves behind.
+ * middle of a write leaves behind, and the next write removes it.
  *
  * **Scope.** One writer per file, no cross-process lock — the same statement
  * `FileStore` makes, and the same reason: the resume story it serves is
@@ -212,17 +212,73 @@ export class JsonlRunJournal implements RunJournal {
 
   private async writeBatch(payload: string): Promise<void> {
     const handle = await this.ensureHandle()
-    await handle.write(payload, null, 'utf8')
-    // fsync the batch so a power loss cannot leave the run resuming from
-    // events the OS never wrote.
-    await handle.sync()
+    try {
+      await handle.appendFile(payload, 'utf8')
+      // fsync the batch so a power loss cannot leave the run resuming from
+      // events the OS never wrote.
+      await handle.sync()
+    } catch (error) {
+      // Part of the batch may be in the file, for example when the disk is full.
+      // Opening it again mends that before the next batch.
+      this.handle = null
+      await handle.close().catch(() => {})
+      throw error
+    }
   }
 
   private async ensureHandle(): Promise<FileHandle> {
     if (this.handle === null) {
       await mkdir(dirname(this.filePath), { recursive: true })
+      await endWithWholeLine(this.filePath)
       this.handle = await open(this.filePath, 'a')
     }
     return this.handle
+  }
+}
+
+const NEWLINE = 0x0a
+const TAIL_CHUNK_BYTES = 64 * 1024
+
+/**
+ * Make sure that the next line starts on a line of its own. A write that was cut
+ * off leaves the file without a final newline, and appending to that would turn
+ * the torn line into corruption in the middle of the file, which no reader gets
+ * past. The torn line is removed, unless only its newline is missing.
+ */
+async function endWithWholeLine(path: string): Promise<void> {
+  let handle: FileHandle
+  try {
+    // Not the handle that appends: Windows does not let that one truncate.
+    handle = await open(path, 'r+')
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return
+    throw error
+  }
+  try {
+    const { size } = await handle.stat()
+    const chunks: Buffer[] = []
+    let start = size
+    while (start > 0) {
+      const length = Math.min(TAIL_CHUNK_BYTES, start)
+      const { buffer, bytesRead } = await handle.read(Buffer.alloc(length), 0, length, start - length)
+      if (bytesRead < length) throw new Error('JsonlRunJournal: the file changed while its end was read.')
+      const newline = buffer.lastIndexOf(NEWLINE)
+      chunks.unshift(buffer.subarray(newline + 1))
+      start -= length - (newline + 1)
+      if (newline >= 0) break
+    }
+    if (start === size) return
+    if (isWholeEvent(Buffer.concat(chunks).toString('utf8'))) await handle.write('\n', size)
+    else await handle.truncate(start)
+  } finally {
+    await handle.close()
+  }
+}
+
+function isWholeEvent(line: string): boolean {
+  try {
+    return isRunEvent(JSON.parse(line))
+  } catch {
+    return false
   }
 }

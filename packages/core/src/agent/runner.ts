@@ -1315,7 +1315,9 @@ export class AgentRunner implements AgentBackend {
     /** Turn awaiting a `turn/end`, so every exit path closes exactly one. */
     let journalOpenTurn = handover?.openTurn
     let journalAssistantSeq: number | undefined
-    const journalToolResultSeqs = new Map<string, number>()
+    // For the calls of the current tool round, by position. Providers may give the
+    // same id to another call later on, or to two calls of one response.
+    let journalToolSeqs: { call?: number; result?: number }[] = []
     const emitTurnEnd = (outcome: TurnOutcome): void => {
       if (!journal || journalOpenTurn === undefined) return
       journal.emit({ type: 'turn/end', ...journalScope, turn: journalOpenTurn, outcome })
@@ -1570,12 +1572,12 @@ export class AgentRunner implements AgentBackend {
             ...(toolStop ? { abortSignal: toolStop.controller.signal } : {}),
           }
           if (journal) {
-            for (const pending of pendingToolCalls) {
+            for (const [index, pending] of pendingToolCalls.entries()) {
               // Restored commits already happened, and a re-entered round
               // (an uncommitted sibling) must not announce a call twice.
               if (pending.commit) continue
-              if (journal.toolCallSeq(pending.call.id) !== undefined) continue
-              const callSeq = journal.emit({
+              if (journalToolSeqs[index]?.call !== undefined) continue
+              const call = journal.emit({
                 type: 'tool/call',
                 ...journalScope,
                 call: pending.call,
@@ -1583,7 +1585,7 @@ export class AgentRunner implements AgentBackend {
                   ? { sourceEventSeqs: [journalAssistantSeq] }
                   : {}),
               })
-              journal.recordToolCallSeq(pending.call.id, callSeq)
+              journalToolSeqs[index] = { call }
             }
           }
           const running = pendingToolCalls.map(async (pending, index) => {
@@ -1644,8 +1646,8 @@ export class AgentRunner implements AgentBackend {
               }
               pendingToolCalls[index] = { call: pending.call, commit: execution.commit }
               if (journal) {
-                const callSeq = journal.toolCallSeq(pending.call.id)
-                journalToolResultSeqs.set(pending.call.id, journal.emit({
+                const callSeq = journalToolSeqs[index]?.call
+                const result = journal.emit({
                   type: 'tool/result',
                   ...journalScope,
                   toolCallId: pending.call.id,
@@ -1655,7 +1657,8 @@ export class AgentRunner implements AgentBackend {
                     ? { delegationUsage: execution.commit.delegationUsage }
                     : {}),
                   ...(callSeq !== undefined ? { sourceEventSeqs: [callSeq] } : {}),
-                }))
+                })
+                journalToolSeqs[index] = { ...journalToolSeqs[index], result }
               }
               // Await the checkpoint before any fallible result callback so a
               // callback failure cannot turn a returned side effect into a
@@ -1726,7 +1729,7 @@ export class AgentRunner implements AgentBackend {
             // One event on the assembled message, so the injected
             // `pendingToolResultText` warning block is recorded verbatim too.
             const sourceEventSeqs = executions
-              .map((execution) => journalToolResultSeqs.get(execution.commit.result.tool_use_id))
+              .map((_, index) => journalToolSeqs[index]?.result)
               .filter((seq): seq is number => seq !== undefined)
             const messageSeq = journal.emit({
               type: 'user/message',
@@ -1755,6 +1758,7 @@ export class AgentRunner implements AgentBackend {
           }
 
           pendingToolCalls = []
+          journalToolSeqs = []
           pendingToolResultText = undefined
 
           if (delegationTurnUsage !== undefined && this.options.maxTokenBudget !== undefined) {
