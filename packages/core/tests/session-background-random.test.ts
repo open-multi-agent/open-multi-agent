@@ -3,11 +3,13 @@
  * talk to them, stop them, put them down, and agree to things or not, model calls
  * fail, the budget runs out, the store is slow or full, and the program is started
  * again. Whatever comes of it, each of them has heard of every end that those it
- * started have come to, and once.
+ * started have come to, and once, and has a journal that explains all that its
+ * model was told.
  */
 
 import { setTimeout as sleep } from 'node:timers/promises'
 import { expect, it } from 'vitest'
+import { InMemoryRunJournal, verifyRun } from '../src/index.js'
 import { MemorySessionStore } from '../src/session/memory-store.js'
 import { OpenMultiAgent } from '../src/session/open-multi-agent.js'
 import { SessionStoreError, type StoredEntry } from '../src/session/store.js'
@@ -49,6 +51,14 @@ class Store extends MemorySessionStore {
   override async close(): Promise<void> {}
 }
 
+/** Takes its time to be read, like a long one in a file. */
+class Journal extends InMemoryRunJournal {
+  override async readFrom(seq: number): ReturnType<InMemoryRunJournal['readFrom']> {
+    if (chance(0.3)) await aMoment()
+    return super.readFrom(seq)
+  }
+}
+
 function newsOf(news: Map<string, News>, session: string): News {
   if (!news.has(session)) news.set(session, { ends: [], asks: [] })
   return news.get(session)!
@@ -58,12 +68,18 @@ const codeOf = (error: unknown): string | undefined => (error as { readonly code
 
 async function oneRun(): Promise<void> {
   const store = new Store()
+  const journals = new Map<string, Journal>()
+  const journal = (name: string): Journal => {
+    if (!journals.has(name)) journals.set(name, new Journal())
+    return journals.get(name)!
+  }
   const problems: string[] = []
-  let [words, calm] = [0, false]
+  let [words, calls, calm] = [0, 0, false]
   const agent: SessionAgent = {
     name: 'helper',
     model: 'scripted-1',
     adapter: scripted(async function* (n, messages) {
+      calls++
       problems.push(...flaws(messages))
       for (let i = Math.floor(Math.random() * 4); i > 0; i--) {
         yield `a${n}.${i} `
@@ -102,7 +118,7 @@ async function oneRun(): Promise<void> {
       if (state === 'waiting') act(() => calm ? oma.approve(id) : pick([() => oma.approve(id), () => oma.reject(id), () => oma.cancel(id), () => Promise.resolve()])())
     }
     const oma: OpenMultiAgent = new OpenMultiAgent({ store, onAsk: answer }, { retryDelaysMs: [1, 2], stopWaitMs: pick([1, 50]) })
-    const open = (name: string, options?: SessionOptions): Session => oma.openSession(name, agent, options)
+    const open = (name: string, options?: SessionOptions): Session => oma.openSession(name, agent, { ...options, journal })
     const limit = (): SessionOptions | undefined => pick([undefined, undefined, { maxTokenBudget: 15 * Math.ceil(Math.random() * 60) }])
     // In any order, also those further down before those above them.
     for (const name of [...await oma.unfinished(), 'main'].sort(() => Math.random() - 0.5)) open(name, name === 'main' ? limit() : undefined)
@@ -141,7 +157,8 @@ async function oneRun(): Promise<void> {
       const { spentInAll } = await open('main').state()
       if (spentInAll.input_tokens + spentInAll.output_tokens !== spent) problems.push(`${JSON.stringify(spentInAll)} spent in all, and ${spent} in the store`)
     }
-    await settled()
+    // At times while people are still at it.
+    if (life === 2 || chance(0.5)) await settled()
     await oma.close().catch(() => {})
     await settled()
     store.failing = 0
@@ -151,6 +168,9 @@ async function oneRun(): Promise<void> {
   for (const { name, parent } of await store.sessions()) {
     const all = await history(store, name)
     for (const { kind, detail = {}, words: said } of all) {
+      // That something was just closing is no reason to fail, because it goes on later.
+      const failed = kind === 'tool' && detail['ok'] === false && detail['askId'] === undefined && !detail['stopped']
+      if (failed && !/started one another already|no room left/.test(said as string)) problems.push(`a tool of ${name} failed: ${said as string}`)
       const from = kind === 'report' ? detail['from'] as string : undefined
       if (from === undefined) continue
       if (detail['askId'] === undefined) newsOf(heard, from).ends.push(said as string)
@@ -172,6 +192,13 @@ async function oneRun(): Promise<void> {
       problems.push(...window.disagreed)
     }
   }
+  for (const [name, one] of journals) {
+    const { failures, inconclusive, stats } = await verifyRun(one)
+    problems.push(...[...failures, ...inconclusive].map((what) => `the journal of ${name}: ${JSON.stringify(what)}`))
+    calls -= stats.requests
+  }
+  // One that is cancelled right away may not have got as far as the model.
+  if (calls > 0) problems.push(`${calls} model calls are in no journal`)
   store.news.delete('main')
   for (const [name, news] of store.news) expect([name, newsOf(heard, name)]).toEqual([name, news])
   expect(problems).toEqual([])

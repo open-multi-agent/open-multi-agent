@@ -49,6 +49,8 @@
   one task, including its retries and the agents it delegates to, so a gate can
   keep state per task. See
   [docs/hooks-and-callbacks.md](docs/hooks-and-callbacks.md#ontoolcall).
+- `RunJournalMode` has a new member, `'session'`. Nothing in the public API writes
+  it yet.
 
 ### Fixed
 

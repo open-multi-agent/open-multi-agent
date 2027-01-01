@@ -14,6 +14,7 @@ import type {
   ToolResultContent,
   ToolUseContext,
 } from '../types.js'
+import type { JournalSource } from './recording.js'
 import type { Words } from './store.js'
 
 export type { Words }
@@ -243,6 +244,14 @@ export interface SessionOptions {
    * be asked twice.
    */
   readonly onTurn?: (turn: Turn) => AfterTurn | Promise<AfterTurn>
+  /**
+   * Keeps what the model was told and what was done, for `verifyRun()` to check. A
+   * journal holds one session, from its first words on and however often it is
+   * opened. A function is asked for the journal of each session, by its full name.
+   * What cannot be written is told as `unrecorded`, and the session goes on. Opening
+   * a session that is open already does not change its journal.
+   */
+  readonly journal?: JournalSource
 }
 
 /** An answer of the model, when the tools it wanted are done. */
@@ -488,6 +497,8 @@ export type SessionEvent =
    * when this is about something that somebody agreed to.
    */
   | { readonly type: 'error'; readonly error: Error }
+  /** Something is missing in the `journal`. The session is not affected. */
+  | { readonly type: 'unrecorded'; readonly error: Error }
 
 /**
  * One conversation. It works by itself, one round after the other: nothing here
@@ -594,6 +605,8 @@ export type SessionErrorCode =
   | 'SESSION_TOO_DEEP'
   /** Used after `close()`. */
   | 'SESSION_CLOSED'
+  /** The `journal` it was opened with is the one of another session that is open. */
+  | 'SESSION_JOURNAL_TAKEN'
 
 export class SessionError extends Error {
   constructor(readonly code: SessionErrorCode, message: string) {

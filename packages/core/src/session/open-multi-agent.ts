@@ -72,7 +72,7 @@ export class OpenMultiAgent {
   }
 
   /** Without a name: kept in memory, holds no lock, and gone when nobody holds it. */
-  openSession(agent: SessionAgent): Session
+  openSession(agent: SessionAgent, options?: SessionOptions): Session
   /**
    * With a name: stored. The same name is the same session, and goes on at once
    * with what was left. `agent` may be a function, which is asked before every
@@ -83,9 +83,11 @@ export class OpenMultiAgent {
    */
   openSession(name: string, agent: SessionAgent | (() => SessionAgent), options?: SessionOptions): Session
   openSession(
-    nameOrAgent: string | SessionAgent, agent?: AgentSource, options?: SessionOptions,
+    nameOrAgent: string | SessionAgent, agentOrOptions?: AgentSource | SessionOptions, options?: SessionOptions,
   ): Session {
-    return typeof nameOrAgent === 'string' ? this.#named.open(nameOrAgent, agent!, options) : this.#openNameless(nameOrAgent)
+    return typeof nameOrAgent === 'string'
+      ? this.#named.open(nameOrAgent, agentOrOptions as AgentSource, options)
+      : this.#openNameless(nameOrAgent, agentOrOptions as SessionOptions | undefined)
   }
 
   /**
@@ -194,7 +196,7 @@ export class OpenMultiAgent {
     if (failed) throw failed.reason
   }
 
-  #openNameless(agent: SessionAgent): Session {
+  #openNameless(agent: SessionAgent, options: SessionOptions | undefined): Session {
     const store = new MemorySessionStore()
     const { onAsk } = this.#options
     // By itself, together with those that it will start.
@@ -209,7 +211,7 @@ export class OpenMultiAgent {
         if (busy) this.#nameless.add(session)
         else this.#nameless.delete(session)
       },
-    }, () => this.#closing !== undefined).open(randomUUID(), agent)
+    }, () => this.#closing !== undefined).open(randomUUID(), agent, options)
   }
 
   #answer(id: string, kind: Answer['kind'], options?: AnswerOptions): Promise<boolean> {

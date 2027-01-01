@@ -7,6 +7,7 @@
 
 import { setTimeout as sleep } from 'node:timers/promises'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { InMemoryRunJournal, verifyRun } from '../src/index.js'
 import { MemorySessionStore } from '../src/session/memory-store.js'
 import { OpenMultiAgent } from '../src/session/open-multi-agent.js'
 import type { Ask, Session, SessionAgent, SessionEvent, StartOptions, ToolContext, Turn } from '../src/session/types.js'
@@ -572,6 +573,67 @@ describe('what a session in the background uses', () => {
   })
 })
 
+describe('the journal of a session in the background', () => {
+  const journals = new Map<string, InMemoryRunJournal>()
+  const journal = (name: string): InMemoryRunJournal => {
+    if (!journals.has(name)) journals.set(name, new InMemoryRunJournal())
+    return journals.get(name)!
+  }
+  afterEach(() => { journals.clear() })
+  const requests = async (name: string): Promise<number> => {
+    const { ok, failures, inconclusive, stats } = await verifyRun(journal(name))
+    expect({ ok, failures, inconclusive }).toEqual({ ok: true, failures: [], inconclusive: [] })
+    return stats.requests
+  }
+
+  it('is another one for each, when whoever started it was given a function', async () => {
+    const llm = await model({})
+    const oma = lab.program()
+    const main = oma.openSession('main', agentFor(llm), { journal })
+    const inner = await (await main.start('a', 'go')).start('b', 'go')
+    await atRest(inner)
+    await until('all is reported', async () => (await oma.unfinished()).length === 0 && (await lines(main)).length > 1)
+    await oma.close()
+    expect([...journals.keys()].sort()).toEqual(['main', 'main/a', 'main/a/b'])
+    for (const [name, one] of journals) expect(new Set((await one.readFrom(0)).map(({ runId }) => runId))).toEqual(new Set([name]))
+    expect(await requests('main') + await requests('main/a') + await requests('main/a/b')).toBe(llm.requests.length)
+  })
+
+  it('is not that of whoever started it, which holds only one session', async () => {
+    const llm = await model({})
+    const main = lab.program().openSession('main', agentFor(llm), { journal: journal('main') })
+    const job = await main.start('a', 'go')
+    await atRest(job)
+    await until('it is reported', async () => (await lines(main)).length === 2)
+    await main.close()
+    expect(await requests('main')).toBe(1)
+    expect(llm.requests).toHaveLength(2)
+  })
+
+  it('has the round that a report begins, also when that comes while the journal is being read', async () => {
+    const [held, asked] = [gate(), gate()]
+    const llm = await model({ job: [async () => { await asked.passed; return answer('all good') }] })
+    const oma = lab.program()
+    const main = oma.openSession('main', agentFor(llm), { journal })
+    const job = await main.start('a', 'job')
+    await until('it is asked', () => llm.requests.length === 1)
+    await main.close()
+    const read = journal('main').readFrom.bind(journal('main'))
+    journal('main').readFrom = async (seq) => { await held.passed; return read(seq) }
+    const again = oma.openSession('main', agentFor(llm), { journal })
+    const events = listen(again)
+    await until('it is there', () => events.length > 0)
+    asked.open()
+    await atRest(job)
+    await sleep(20)
+    expect(llm.requests).toHaveLength(1)
+    held.open()
+    await until('it has heard of it', async () => (await lines(again)).length === 2)
+    await oma.close()
+    expect(await requests('main')).toBe(1)
+  })
+})
+
 describe('the count of turns', () => {
   it('goes on through what is reported, also after a restart, and only begins again when somebody speaks', async () => {
     const llm = await model({ go: [start('a', 'job one'), answer('started'), start('b', 'job two'), answer('started'), answer('all done')] })
@@ -599,7 +661,7 @@ describe('the count of turns', () => {
   })
 
   it('goes on when somebody has made it start over, which is not to say anything', async () => {
-    const llm = await model({ 'Background session "a"': ['silence'] })
+    const llm = await model({ 'Background session "a"': ['silence'], quiet: ['silence'] })
     const turns: Turn[] = []
     const main = lab.program().openSession('main', agentFor(llm), { onTurn: (turn) => { if (turn.session === 'main') turns.push(turn) } })
     await main.say('go')
@@ -615,6 +677,14 @@ describe('the count of turns', () => {
     expect(await lines(main)).toEqual([
       'said go', 'answer ok', 'fresh', 'report (main/a, done) ok', 'fresh', 'report (main/b, done) ok', 'answer ok',
     ])
+    // But when they have said something, it does not matter that nobody has answered that.
+    await main.startOver()
+    await main.say('quiet')
+    await until('it is asked', () => llm.asked().at(-1)![0] === 'user: quiet')
+    await main.startOver()
+    await main.start('c', 'job')
+    await until('it has answered the third', () => turns.length === 3)
+    expect(turns.at(-1)!.turns).toBe(1)
   })
 
   it('is per round for `maxTurns`, whoever begins it', async () => {
@@ -897,6 +967,116 @@ describe('when the program is started again', () => {
     expect(calls).toBe(2)
     expect(await lines(oma.openSession('main/a', agentFor(llm)))).toEqual(['said job', 'answer all good'])
     expect((await lines(main)).filter((text) => text.startsWith('report'))).toEqual(['report (main/a, done) all good'])
+  })
+})
+
+describe('a tool that starts something just when it is closing', () => {
+  it.each(['the program', 'the session'])('has not failed, and does it once %s is there again, whenever that is', async (what) => {
+    for (let ticks = 0; ticks < 50; ticks++) {
+      const llm = await model({ go: [start('a', 'job'), answer('on it')], job: [answer('all good')] })
+      const [store, held] = [new MemorySessionStore(), gate()]
+      store.close = async () => {}
+      let calls = 0
+      const begin = {
+        ...tool('start', async ({ name, words }, { start: startIt }) => {
+          if (++calls === 1) await held.passed
+          await startIt(name as string, words as string)
+          return 'started'
+        }),
+        repeatable: true,
+      }
+      const open = (oma: OpenMultiAgent): Session => oma.openSession('main', agentFor(llm, { customTools: [begin] }))
+      let oma = new OpenMultiAgent({ store })
+      const main = open(oma)
+      await main.say('go')
+      await until('the tool runs', () => calls === 1)
+      const closing = what === 'the program' ? oma.close() : main.close()
+      for (let i = 0; i < ticks; i++) await undefined
+      held.open()
+      await closing
+      if (what === 'the program') oma = new OpenMultiAgent({ store })
+      const again = open(oma)
+      await until('it has heard of it', async () => (await lines(again)).length === 5)
+      expect(await lines(again)).toEqual(['said go', 'tool start: started', 'answer on it', 'report (main/a, done) all good', 'answer ok'])
+      await oma.close()
+    }
+  }, 60_000)
+
+  it('has not failed either when closing takes its time, because an answer is still being stored', async () => {
+    const [stored, held] = [gate(), gate()]
+    class Slow extends MemorySessionStore {
+      override async commit(...args: Parameters<MemorySessionStore['commit']>): ReturnType<MemorySessionStore['commit']> {
+        if (args[0][0]!.asks?.[0]?.answer?.kind === 'rejected') await stored.passed
+        return super.commit(...args)
+      }
+      override async close(): Promise<void> {}
+    }
+    const llm = await model({ go: [use(['send'], ['start', { name: 'a', words: 'job' }]), answer('on it')], job: [answer('all good')] })
+    const store = new Slow()
+    const asks: Ask[] = []
+    let calls = 0
+    const begin = {
+      ...tool('start', async ({ name, words }, { start: startIt }) => {
+        if (++calls === 1) await held.passed
+        await startIt(name as string, words as string)
+        return 'started'
+      }),
+      repeatable: true,
+    }
+    const program = (): OpenMultiAgent => new OpenMultiAgent({ store, onAsk: (ask) => void asks.push(ask) })
+    const agent = agentFor(llm, {
+      customTools: [begin, tool('send', () => 'sent')], onToolCall: ({ toolName }) => ({ action: toolName === 'send' ? 'suspend' : 'allow' }),
+    })
+    const first = program()
+    await first.openSession('main', agent).say('go')
+    await until('somebody is asked', () => asks.length === 1 && calls === 1)
+    const answering = first.reject(asks[0]!.id)
+    const closing = first.close()
+    held.open()
+    await sleep(20)
+    stored.open()
+    expect(await answering).toBe(true)
+    await closing
+
+    const oma = program()
+    const again = oma.openSession('main', agent)
+    await until('it has heard of it', async () => (await lines(again)).includes('report (main/a, done) all good'))
+    expect((await lines(again)).filter((text) => text.startsWith('tool start'))).toEqual(['tool start: started'])
+    expect(calls).toBe(2)
+    await atRest(again)
+    await oma.close()
+  })
+})
+
+describe('something that somebody has agreed to', () => {
+  it('can be to start something, which is done when the session is there again, if it was just closing', async () => {
+    const held = gate()
+    const llm = await model({ go: [start('a', 'job'), answer('asked for it'), answer('on it')], job: [answer('all good')] })
+    const asks: Ask[] = []
+    const doing: string[] = []
+    const begin = {
+      ...tool('start', async ({ name, words }, { start: startIt, callId }) => {
+        doing.push(callId)
+        if (doing.length === 1) await held.passed
+        await startIt(name as string, words as string)
+        return 'started'
+      }),
+      repeatable: true,
+    }
+    const agent = agentFor(llm, { customTools: [begin], onToolCall: () => ({ action: 'suspend' }) })
+    const first = lab.program({ stopWaitMs: 30 }, { onAsk: (ask) => void asks.push(ask) })
+    await first.openSession('main', agent).say('go')
+    await until('somebody is asked', () => asks.length === 1)
+    await first.approve(asks[0]!.id)
+    await until('it is being done', () => doing.length === 1)
+    const closing = first.close()
+    held.open()
+    await closing
+
+    const main = lab.program({}, { onAsk: (ask) => void asks.push(ask) }).openSession('main', agent)
+    await until('it has heard of it', async () => (await lines(main)).includes('report (main/a, done) all good'))
+    expect(asks.at(-1)).toMatchObject({ id: doing[0], state: 'done', result: { words: 'started' } })
+    expect(doing).toEqual([doing[0], doing[0]])
   })
 })
 

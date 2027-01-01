@@ -20,6 +20,7 @@ import type { UsedUp } from './family.js'
 import { LiveAgent, type AgentSource, type CurrentAgent } from './live-agent.js'
 import { Mirror, type Arrived, type Change } from './mirror.js'
 import { addCalls, fromBackground } from './on-turn.js'
+import { Recording, takeJournal, type JournalSource, type Scope, type TakenJournal } from './recording.js'
 import { toldAbove } from './report.js'
 import { isPassing, retryDelay } from './retry.js'
 import type { Sessions } from './sessions.js'
@@ -103,8 +104,11 @@ export class LiveSession implements Session {
     acts: () => this.#mirror.acts,
     commit: (build, options) => this.#store(() => withReport(build()), { ...options, then: () => this.#kick() }),
     tool: (name) => this.#agents.tool(name),
-    carryOut: async (tool, ask, abortSignal) => outcomeOf(await this.#forAsk(ask, abortSignal, (plan, about) =>
-      this.#agents.carryOut(tool, plan, about, abortSignal))),
+    carryOut: (tool, ask, abortSignal) => {
+      const act = async (): Promise<Outcome> => outcomeOf(await this.#forAsk(ask, abortSignal, (plan, about) =>
+        this.#agents.carryOut(tool, plan, about, abortSignal)))
+      return this.#recording?.carriedOut(ask, this.#scope(), act) ?? act()
+    },
     lookBack: async (tool, ask, abortSignal) => {
       const found = await this.#forAsk(ask, abortSignal, (plan, about) => this.#agents.lookBack(tool, plan, about, abortSignal))
       return found?.done ? { done: true, outcome: outcomeOf(found.result) } : found
@@ -137,9 +141,15 @@ export class LiveSession implements Session {
   #opening: Promise<void> | undefined
   /** Undefined until it has been opened, which everything that uses it waits for. */
   #mirror!: Mirror
+  /** And everything that it needs to work is there as well. */
+  #opened = false
   /** What others have put into it while it was being opened. */
   #early: Arrived[] = []
   #notes: Notes = { round: 0 }
+  /** How those it starts get a journal. One that was simply given holds only this session. */
+  readonly journal: JournalSource | undefined
+  readonly #journal: TakenJournal | undefined
+  #recording: Recording | undefined
 
   // The loop.
   #working = false
@@ -186,6 +196,8 @@ export class LiveSession implements Session {
     this.#onTurn = options?.onTurn
     this.#timing = timing
     this.#openStore = openStore
+    this.journal = typeof options?.journal === 'function' ? options.journal : undefined
+    this.#journal = takeJournal(options?.journal, name)
     this.#onAsk = onAsk
     this.#onBusy = onBusy
     this.#open().catch(() => {})
@@ -303,7 +315,9 @@ export class LiveSession implements Session {
       await this.#ask(stopCalls, { first: () => { atRest = this.#comeToRest() } })
       await atRest
       let waiting: NewEntry | undefined
+      let known: Mirror['context'] = []
       await this.#ask((kept) => {
+        known = kept.context
         waiting = kept.loop?.answer
         return {
           // Unless somebody has stopped it in the meantime.
@@ -317,6 +331,7 @@ export class LiveSession implements Session {
         first: () => {
           this.#error = undefined
           this.#broken = false
+          this.#recording?.forget(known, this.#scope())
           this.#notes = { round: 0, owed: this.#notes.owed }
           this.#tries = 0
         },
@@ -466,7 +481,7 @@ export class LiveSession implements Session {
 
   close(): Promise<void> {
     if (!this.#closing) {
-      this.#closing = this.#putDown()
+      this.#closing = this.#putDown().finally(() => this.#journal?.letGo())
       // Whoever opens it again from now on gets another one.
       this.#sessions.leave(this, this.#closing)
     }
@@ -502,6 +517,11 @@ export class LiveSession implements Session {
       } : undefined, { flush: true, then: (_result, entries) => end(entries) })
     } finally {
       end()
+      if (this.#recording) {
+        const { error, stopped } = this.#mirror.state
+        await this.#inTime(this.#recording.close(error ? 'error' : stopped ? 'cancelled' : 'ok'))
+        this.#recording.end()
+      }
       // Somebody may still hold on to this, if only what it has started.
       this.#mirror.forget()
       this.#agents.current?.agent.reset()
@@ -576,8 +596,19 @@ export class LiveSession implements Session {
     if (above) this.#above()?.hear(above)
     // Not waited for, because those that can go on wait until they are open, and this may be one of them.
     if (this.#budget !== undefined) void this.#sessions.afford(this.name).catch(() => {})
+    if (this.#journal) await this.#record(this.#journal)
     await this.#asks.resume()
+    this.#opened = true
     this.#kick()
+  }
+
+  async #record(journal: TakenJournal): Promise<void> {
+    // It is there already when opening had failed after this.
+    this.#recording ??= await Recording.open(journal, this.name, [this.#mirror.context], (error) => {
+      this.#emit({ type: 'unrecorded', error: asError(error) })
+    })
+    // What was stored right before a crash may not be in it.
+    for (const ask of this.#mirror.asks.values()) this.#recording?.asked(ask, this.#scope())
   }
 
   /** It had run out of budget, and the budget has been raised since. */
@@ -683,13 +714,13 @@ export class LiveSession implements Session {
   // -------------------------------------------------------------------------
 
   #mayWork(): boolean {
-    return !this.#closing && !this.#broken && this.#holds === 0
+    return this.#opened && !this.#closing && !this.#broken && this.#holds === 0
       && !this.#atRest(this.#mirror) && wordsLeft(this.#mirror)
   }
 
   /** Get going, unless it is already or there is nothing to do. */
   #kick(): void {
-    if (!this.#working && this.#mirror && this.#mayWork()) {
+    if (!this.#working && this.#mayWork()) {
       this.#working = true
       void this.#work()
     }
@@ -820,6 +851,7 @@ export class LiveSession implements Session {
       notes: this.#notes,
       agents: this.#agents,
       calls: this.#calls,
+      recording: this.#recording,
       idleTimeoutMs: this.#timing.idleTimeoutMs,
       commit: (build, options) => this.#commit(build, options),
       settleCalls: () => this.#commit((kept) => this.#settleCalls(kept)),
@@ -991,7 +1023,14 @@ export class LiveSession implements Session {
         this.#emit({ type: 'entry', entry: asEntry(copy(entry, 'entry'), ask && copy(ask, 'ask')) })
       }
     }
+    for (const ask of asks) this.#recording?.asked(ask, this.#scope())
     if (this.#onAsk) for (const ask of asks) this.#send(this.#onAsk, asAsk(copy(ask, 'ask')))
+  }
+
+  /** For the journal. Nobody is asked for an agent just to have its name. */
+  #scope(): Scope {
+    const { current } = this.#agents
+    return { taskId: this.name, ...(current ? { agentName: current.config.name } : {}) }
   }
 
   #emit(event: SessionEvent): void {

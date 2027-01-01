@@ -20,6 +20,7 @@ import type {
   ToolUseContext,
 } from '../types.js'
 import { decode, encode } from './encoding.js'
+import type { Recording } from './recording.js'
 import { REFUSED_AGENT_FIELDS, type Decision, type SessionAgent } from './types.js'
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -557,6 +558,8 @@ export interface RunStepsOptions {
   /** Told whenever a step has come to another state and that is stored. An error it throws is ignored. */
   readonly onStep?: (step: StepStands) => void
   readonly limits?: Partial<StepLimits>
+  /** Keeps what the models of these steps are told, and how the steps go on. */
+  readonly recording?: Recording
 }
 
 export interface StepsResult {

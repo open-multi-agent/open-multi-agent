@@ -4,6 +4,7 @@
  */
 
 import { randomUUID } from 'node:crypto'
+import { once } from 'node:events'
 import { ToolExecutor, type ToolExecutorExecutionOptions, type ToolExecutorOptions } from '../tool/executor.js'
 import type { ToolRegistry } from '../tool/framework.js'
 import { copyToolResultContent, modelOutputFromToolResult, toolResultText } from '../tool/result.js'
@@ -23,7 +24,9 @@ import type { AnyTool, Asks, HandedIn } from './asks.js'
 import { asData, copy } from './encoding.js'
 import type { Mirror } from './mirror.js'
 import type { LoopState, NewAsk, NewEntry } from './store.js'
-import type { Decision, PendingCall, Session, SessionEvent, SessionToolCall, ToolContext } from './types.js'
+import {
+  SessionError, type Decision, type PendingCall, type Session, type SessionEvent, type SessionToolCall, type ToolContext,
+} from './types.js'
 
 interface Call {
   readonly id: string
@@ -74,7 +77,15 @@ export interface ToolCallsHost {
 export function starter(start: Session['start'], callId: string, abortSignal?: AbortSignal): Session['start'] {
   return async (name, words, options) => {
     abortSignal?.throwIfAborted()
-    return start(name, words, { ...options, id: options?.id ?? callId })
+    try {
+      return await start(name, words, { ...options, id: options?.id ?? callId })
+    } catch (error) {
+      // It is closing, and the call will be told to stop in a moment. If it failed
+      // before that, this would pass for its result, and it would not be made again.
+      const closing = error instanceof SessionError && error.code === 'SESSION_CLOSED'
+      if (closing && abortSignal?.aborted === false) await once(abortSignal, 'abort')
+      throw error
+    }
   }
 }
 

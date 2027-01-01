@@ -55,7 +55,7 @@ export class Sessions {
       if (stored && stored.parent !== by.name) throw taken(full)
       this.#assertOpen()
       const open = this.find(full)
-      const session = open ?? this.#add(full, agent, onTurn && { onTurn }, by)
+      const session = open ?? this.#add(full, agent, { onTurn, journal: by.journal }, by)
       try {
         if (!await session.belongsTo(by.name)) throw taken(full)
         if (open && agent !== undefined) open.reopen(agent, undefined)

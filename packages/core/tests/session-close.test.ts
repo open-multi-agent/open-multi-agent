@@ -8,6 +8,7 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import { setFlagsFromString } from 'node:v8'
 import { runInNewContext } from 'node:vm'
 import { describe, expect, it, vi } from 'vitest'
+import { InMemoryRunJournal, type RunJournal } from '../src/index.js'
 import { MemorySessionStore } from '../src/session/memory-store.js'
 import { OpenMultiAgent } from '../src/session/open-multi-agent.js'
 import type { Ask, Session, SessionEvent, ToolContext } from '../src/session/types.js'
@@ -98,6 +99,21 @@ describe('a session that is put down', () => {
     expect((await window).history().map(line)).toEqual(['said go', 'note meanwhile', 'tool work: done', 'answer ok'])
   })
 
+  it('keeps its journal when it is opened again before it is down, and gives it up when it is not', async () => {
+    const llm = await lab.model(() => answer('ok'))
+    const oma = lab.program()
+    const journal = new InMemoryRunJournal()
+    const open = (name: string): Session => oma.openSession(name, agentFor(llm), { journal })
+    const chat = open('a')
+    await chat.state()
+    const closing = chat.close()
+    const again = open('a')
+    await closing
+    expect(() => open('b')).toThrow(expect.objectContaining({ code: 'SESSION_JOURNAL_TAKEN' }))
+    await again.close()
+    await open('b').state()
+  })
+
   it('does not wait for ever for a tool that does not listen', async () => {
     const held = gate()
     const llm = await lab.model((_messages, n) => n === 0 ? use(['deaf']) : answer('ok'))
@@ -147,6 +163,7 @@ describe('a session that is put down', () => {
   it('takes no memory, also when somebody still holds on to it', async () => {
     const seen: WeakRef<object>[] = []
     const look = (found: object) => { seen.push(new WeakRef(found)) }
+    const journal: RunJournal = { append: async () => {}, readFrom: async () => [], close: async () => {} }
     const oma = lab.program()
     const chat = oma.openSession('a', {
       name: 'helper',
@@ -162,7 +179,7 @@ describe('a session that is put down', () => {
         return result
       })],
       onToolCall: () => ({ action: 'allow' }),
-    }, { onTurn: ({ calls }) => calls.forEach(look) })
+    }, { onTurn: ({ calls }) => calls.forEach(look), journal })
     await chat.say('a long story')
     await atRest(chat)
     await chat.close()
@@ -179,7 +196,10 @@ describe('a session that is put down', () => {
       await chat.say(words)
       await until('it is asked', () => llm.requests.length === comes)
       if (words === 'mail') await until('somebody is asked', async () => (await oma.asks()).items.length === 1)
+      // Comes to its end only once it is down.
+      const stopping = chat.stop().catch(() => {})
       await chat.close()
+      await stopping
       // Not with `rejects`, which holds on to the error, and that to where it comes from.
       expect(await chat.say('more').catch(({ code }: { readonly code: string }) => code)).toBe(CLOSED.code)
       return new WeakRef(chat)
