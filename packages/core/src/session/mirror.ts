@@ -11,6 +11,7 @@ import type { LLMMessage } from '../types.js'
 import { INITIAL_STATE, decode } from './encoding.js'
 import type {
   CommitResult,
+  EntryPage,
   LoopChange,
   LoopState,
   SessionChange,
@@ -28,8 +29,11 @@ export type Change = Omit<SessionChange, 'session' | 'parent' | 'lease' | 'loop'
 export interface ChangeOptions {
   /** See `CommitOptions.flush`. */
   readonly flush?: boolean
-  /** Called right after the change shows here and before the next one is worked out. */
-  readonly then?: (result: CommitResult | undefined) => void
+  /**
+   * Called right after the change shows here and before the next one is worked out,
+   * with what it has added to the history.
+   */
+  readonly then?: (result: CommitResult | undefined, entries: readonly StoredEntry[]) => void
 }
 
 export class Mirror {
@@ -73,24 +77,43 @@ export class Mirror {
     const done = this.#tail.then(async () => {
       const change = build()
       let result: CommitResult | undefined
+      let added: readonly StoredEntry[] = []
       if (change !== undefined) {
-        result = await this.store.commit([{ ...change, session: this.name }], { flush })
-        if (result.applied) this.#apply(change, result.queued)
+        // The store would fill in a time of its own, which nobody here would know.
+        const now = Date.now()
+        const entries = (change.entries ?? []).map((entry) => ({ at: now, ...entry }))
+        result = await this.store.commit([{ ...change, entries, session: this.name }], { flush })
+        if (result.applied) {
+          const numbers = result.entries
+          this.#apply(change, result.queued)
+          added = entries.map((entry, i) => ({ ...entry, id: numbers[i]! }))
+        }
       }
-      then?.(result)
+      then?.(result, added)
       return result
     })
     this.#tail = done.catch(() => {})
     return done
   }
 
+  /** See {@link SessionStore.entries}. */
+  entries(page?: { readonly before?: number; readonly limit?: number }): Promise<EntryPage> {
+    return this.store.entries(this.name, page)
+  }
+
   /** The newest entry of the history that `matches`. */
   async newest(matches: (entry: StoredEntry) => boolean): Promise<StoredEntry | undefined> {
+    for await (const entry of this.back()) if (matches(entry)) return entry
+    return undefined
+  }
+
+  /** The history from the newest entry back, read as far as somebody wants it. */
+  async *back(): AsyncGenerator<StoredEntry, void> {
     for (let before: number | undefined; ;) {
-      const page = await this.store.entries(this.name, before === undefined ? {} : { before })
-      const found = page.items.find(matches)
-      if (found !== undefined || page.earlier === undefined) return found
-      before = page.earlier
+      const { items, earlier } = await this.entries({ before })
+      yield* items
+      if (earlier === undefined) return
+      before = earlier
     }
   }
 

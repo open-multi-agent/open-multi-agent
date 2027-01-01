@@ -10,13 +10,16 @@ import { copyToolResultContent, modelOutputFromToolResult, toolResultText } from
 import type {
   PendingToolCallCheckpoint,
   ToolCallCommitCheckpoint,
+  ToolCallDecision,
   ToolResult,
+  ToolResultBlock,
   ToolResultContent,
   ToolUseBlock,
   ToolUseContext,
 } from '../types.js'
-import type { NewEntry } from './store.js'
-import type { ToolContext } from './types.js'
+import { copy } from './encoding.js'
+import type { LoopState, NewEntry } from './store.js'
+import type { Decision, PendingCall, SessionEvent, ToolContext } from './types.js'
 
 interface Call {
   readonly id: string
@@ -28,6 +31,10 @@ interface Call {
    * it was not, and `unknown` when that was up to a program that has died since.
    */
   startedAt: number | 'unknown' | undefined
+  /** The input for a screen: a copy, because the tool gets the other one. */
+  shown?: unknown
+  /** How the program denied it. */
+  denied?: Extract<Decision, { readonly action: 'deny' }>
   /** What the tool gave back. */
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   result?: ToolResult<any>
@@ -40,7 +47,14 @@ interface Call {
 }
 
 /** What a session tells a tool beyond what every tool is told. */
-type About = Pick<ToolContext, 'session' | 'round' | 'callId'>
+type About = Pick<ToolContext, 'session' | 'round' | 'callId' | 'progress'>
+
+/** What the calls of a session need from it. */
+export interface ToolCallsHost {
+  about(): Pick<About, 'session' | 'round'>
+  /** A tool has said how far it is. */
+  reported(progress: Omit<SessionEvent & { type: 'progress' }, 'type'>): void
+}
 
 /**
  * The calls of the model's last answer. They are kept by position, because the
@@ -49,7 +63,7 @@ type About = Pick<ToolContext, 'session' | 'round' | 'callId'>
 export class ToolCalls {
   #calls: readonly Call[] = []
 
-  constructor(private readonly about: () => Omit<About, 'callId'>) {}
+  constructor(private readonly host: ToolCallsHost) {}
 
   /**
    * Get ready to make these calls, under the ids they were stored with or new
@@ -66,13 +80,28 @@ export class ToolCalls {
     return this.#calls.map(({ id }) => id)
   }
 
+  /** Those of the loop that have no result, for a screen. */
+  pending({ pendingToolCalls = [], callIds = [] }: LoopState): readonly PendingCall[] {
+    return pendingToolCalls.flatMap(({ commit }, i) => {
+      const call = commit ? undefined : this.#calls.find(({ id }) => id === callIds[i])
+      if (call === undefined) return []
+      return { callId: call.id, tool: call.block.name, input: call.shown ??= copy(call.block.input, 'input') }
+    })
+  }
+
   /** The call behind this input, which is the very object the loop has stored, and what to tell its tool. */
-  take(input: unknown, toolCallId: string | undefined): { readonly call: Call; readonly about: About } {
+  take(
+    input: unknown, { toolCallId, abortSignal }: ToolUseContext,
+  ): { readonly call: Call; readonly about: About } {
     const call = this.#calls.find(({ taken, block }) =>
       !taken && block.input === input && block.id === toolCallId)
     if (call === undefined) throw new Error('This tool call is not one the session is waiting for.')
     call.taken = true
-    return { call, about: { ...this.about(), callId: call.id } }
+    const progress = (text: string): void => {
+      if (call.result !== undefined || call.cutOff !== undefined || abortSignal?.aborted) return
+      this.host.reported({ callId: call.id, tool: call.block.name, text })
+    }
+    return { call, about: { ...this.host.about(), callId: call.id, progress } }
   }
 
   started(id: string): void {
@@ -101,20 +130,36 @@ export class ToolCalls {
     return commitOf(call, `Tool "${name}" was stopped by the user before it was done. Part of its work may have been done.${more}`, true)
   }
 
-  entry(index: number, { result }: ToolCallCommitCheckpoint, stopped = false): NewEntry {
-    const { id, block, result: full } = this.#calls[index]!
+  /** `turn`: of the answer that asked for these calls, see `Review`. */
+  entry(
+    index: number, { result }: ToolCallCommitCheckpoint,
+    { turn, stopped = false }: { readonly turn: number | undefined; readonly stopped?: boolean },
+  ): NewEntry {
+    const { id, block, denied, result: full } = this.#calls[index]!
+    const { data } = stopped ? {} : denied ?? (full?.modelOutput === undefined ? {} : full)
     return {
       kind: 'tool',
       words: result.content,
-      ...(stopped || full === undefined ? {} : forTheScreen(full)),
+      ...asData(data),
       detail: {
         callId: id,
         tool: block.name,
         input: block.input,
         ok: result.is_error !== true,
         ...(stopped ? { stopped: true } : {}),
+        turn,
       },
     }
+  }
+}
+
+/** What the model is given for a call that it was not to make any more. */
+export function refused({ id, name }: ToolUseBlock): ToolResultBlock {
+  return {
+    type: 'tool_result',
+    tool_use_id: id,
+    content: `Tool "${name}" was not run, because no more tools were allowed in this round. Nothing was done.`,
+    is_error: true,
   }
 }
 
@@ -138,12 +183,10 @@ function commitOf(
 }
 
 /**
- * The part of a result that was not for the model, as far as JSON can hold it: a
- * tool may return anything, and a date in it is no reason to stop the session.
+ * What is for a screen, as far as JSON can hold it: a tool may return anything,
+ * and a date in it is no reason to stop the session.
  */
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-function forTheScreen({ data, modelOutput }: ToolResult<any>): { readonly data?: unknown } {
-  if (modelOutput === undefined) return {}
+function asData(data: unknown): { readonly data?: unknown } {
   try {
     const text = JSON.stringify(data) as string | undefined
     return text === undefined ? {} : { data: JSON.parse(text) as unknown }
@@ -170,12 +213,22 @@ export class SessionToolExecutor extends ToolExecutor {
     options?: ToolExecutorExecutionOptions,
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
   ): Promise<ToolResult<any>> {
-    const { call, about } = this.calls.take(input, context.toolCallId)
+    const { call, about } = this.calls.take(input, context)
     const credentials = this.credentials()
     const told: ToolContext = {
       ...context, ...about, ...(credentials !== undefined ? { credentials } : {}),
     }
-    const result = await super.execute(toolName, input, told, options)
+    const gate = options?.onToolCall
+    // A copy, because what the model said is not to change, whatever a tool does with it.
+    const result = await super.execute(toolName, copy(input, 'input'), told, gate === undefined ? options : {
+      ...options,
+      onToolCall: async (asked) => {
+        const decision: Decision | ToolCallDecision = await gate(asked)
+        // The executor passes the reason on, and has no use for anything else.
+        if (decision?.action === 'deny') call.denied = decision
+        return decision
+      },
+    })
     if (result.isError && context.abortSignal?.aborted) call.cutOff = result
     else call.result = result
     return result

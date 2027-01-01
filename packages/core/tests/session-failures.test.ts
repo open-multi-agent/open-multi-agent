@@ -75,7 +75,7 @@ describe('trying again', () => {
     const before = Date.now()
     await chat.say('hello')
     await until('the last try', () => llm.requests.length === 3)
-    expect(states.at(-1)).toEqual({ doing: 'working', unread: [] })
+    expect(states.at(-1)).toEqual({ doing: 'working', calls: [], spent: expect.any(Object), unread: [] })
     held.open()
     expect((await atRest(chat)).doing).toBe('idle')
     expect(seen.told()).toEqual(['cut retry', 'cut retry', 'answer here'])
@@ -107,7 +107,7 @@ describe('trying again', () => {
     await sleep(30)
     expect(llm.requests).toHaveLength(5)
     await again.say('are you there')
-    expect(await atRest(again)).toEqual({ doing: 'idle', unread: [] })
+    expect(await atRest(again)).toEqual({ doing: 'idle', calls: [], spent: expect.any(Object), unread: [] })
     expect(llm.asked()[5]).toEqual(['user: hello + are you there'])
   })
 
@@ -132,6 +132,35 @@ describe('trying again', () => {
     await chat.goOn()
     expect((await atRest(chat)).doing).toBe('idle')
     expect(llm.requests).toHaveLength(2)
+  })
+
+  it('has not failed for good when somebody speaks before that is stored', async () => {
+    const [failing, held] = [gate(), gate()]
+    const llm = await lab.model(async (_messages, n) => {
+      if (n > 0) return answer('ok')
+      await failing.passed
+      return { status: 401 }
+    })
+    const chat = lab.program().openSession('a', agentFor(llm))
+    const seen = follow(chat)
+    const { commit } = SqliteSessionStore.prototype
+    const spy = vi.spyOn(SqliteSessionStore.prototype, 'commit').mockImplementation(async function (this: SqliteSessionStore, changes, options) {
+      if (changes[0]!.entries?.some(({ kind }) => kind === 'note')) await held.passed
+      return commit.call(this, changes, options)
+    })
+    await chat.say('go')
+    await until('the model is asked', () => llm.requests.length === 1)
+    const noting = chat.note('by the way')
+    failing.open()
+    await sleep(30)
+    // By now it has failed, and nobody knows, because the store still has to take the note.
+    const saying = chat.say('and this')
+    held.open()
+    await Promise.all([noting, saying])
+    expect(await atRest(chat)).toMatchObject({ doing: 'idle', unread: [] })
+    spy.mockRestore()
+    expect(seen.told()).toEqual(['cut retry', 'answer ok'])
+    expect(llm.asked().at(-1)).toEqual(['user: go + by the way + and this'])
   })
 
   it('does not take a missing key for a broken network', async () => {
@@ -207,7 +236,7 @@ describe('trying again', () => {
     await chat.say('one')
     await waiting(1)
     expect(await chat.stop()).toEqual([])
-    expect(await chat.state()).toEqual({ doing: 'stopped', unread: [] })
+    expect(await chat.state()).toEqual({ doing: 'stopped', calls: [], spent: expect.any(Object), unread: [] })
     await chat.goOn()
     await waiting(2)
     await chat.say('two')
@@ -464,7 +493,7 @@ describe('when nothing can be stored', () => {
     await expect(chat.stop()).rejects.toMatchObject({ code: 'SESSION_STORE_FULL' })
     disk.mend()
     expect(await chat.stop()).toEqual([])
-    expect(await chat.state()).toEqual({ doing: 'stopped', unread: [] })
+    expect(await chat.state()).toEqual({ doing: 'stopped', calls: [], spent: expect.any(Object), unread: [] })
   })
 
   it('makes a call again that failed because the disk did, as the same call', async () => {
@@ -663,7 +692,7 @@ describe('closing', () => {
     // Nobody got the words back, so they are still there.
     await expect(stopping).rejects.toMatchObject({ code: 'SESSION_CLOSED' })
     const again = lab.program().openSession('a', agent)
-    expect(await again.state()).toEqual({ doing: 'stopped', unread: [{ words: 'and this' }] })
+    expect(await again.state()).toEqual({ doing: 'stopped', calls: [], spent: expect.any(Object), unread: [{ words: 'and this' }] })
     await again.goOn()
     await atRest(again)
     expect(deaf).toHaveBeenCalledTimes(1)

@@ -63,7 +63,7 @@ export class SessionStoreError extends Error {
 export type Words = string | readonly ContentBlock[]
 
 export type EntryKind =
-  | 'said' | 'note' | 'answer' | 'tool' | 'ask' | 'summary' | 'fresh' | 'stopped'
+  | 'said' | 'note' | 'answer' | 'tool' | 'nudge' | 'halt' | 'ask' | 'summary' | 'fresh' | 'stopped'
 
 /** One thing that happened, before it has a number. */
 export interface NewEntry {
@@ -160,6 +160,26 @@ export type LoopState = Omit<
   readonly stopping?: boolean
   /** Digest of the model, prompt, and tools behind the last answer in the context. */
   readonly setup?: string
+  readonly review?: Review
+  /**
+   * With the phase `completed`: the answer that ends the round unless the program
+   * wants more. The history is to say which of the two it was, and is never
+   * changed, so it is kept here until that is known. Absent when the model used
+   * up its output before it said anything.
+   */
+  readonly answer?: NewEntry
+}
+
+/** How far the loop has got with asking the program about the answers of the model. */
+export interface Review {
+  /** Answers since somebody last spoke, or the program halted it. */
+  readonly turn: number
+  /** The program has not been asked about the last one. */
+  readonly due?: boolean
+  /** What it wants the model to be told next. */
+  readonly say?: Pick<NewEntry, 'data'> & { readonly words: string }
+  /** What the model answers next is the last of the round. */
+  readonly last?: boolean
 }
 
 export interface LoopChange {

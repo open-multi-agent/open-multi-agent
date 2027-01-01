@@ -33,7 +33,7 @@ describe('saying something', () => {
     const chat = oma.openSession('a', agentFor(llm))
     const seen = follow(chat)
     await chat.say('hello')
-    expect(await atRest(chat)).toEqual({ doing: 'idle', unread: [] })
+    expect(await atRest(chat)).toEqual({ doing: 'idle', calls: [], spent: { input_tokens: 500, output_tokens: 100 }, unread: [] })
     expect(seen.told()).toEqual(['answer hi there'])
     expect(seen.did()).toEqual(['idle', 'working', 'idle'])
 
@@ -99,7 +99,7 @@ describe('saying something', () => {
     await expect(chat.say('  \n')).rejects.toMatchObject({ code: 'INVALID_MESSAGE' })
     await expect(chat.say([])).rejects.toMatchObject({ code: 'INVALID_MESSAGE' })
     await expect(chat.say('hi', { data: { at: new Date() } })).rejects.toMatchObject({ code: 'SESSION_STORE_INVALID' })
-    expect(await chat.state()).toEqual({ doing: 'idle', unread: [] })
+    expect(await chat.state()).toEqual({ doing: 'idle', calls: [], spent: expect.any(Object), unread: [] })
     await chat.say('hi')
     await atRest(chat)
     expect(seen.told()).toEqual(['answer fine'])
@@ -291,7 +291,7 @@ describe('a note', () => {
     const chat = oma.openSession('a', agentFor(llm))
     await chat.note('the template changed', { id: 'n-1', data: { version: 2 } })
     await chat.note('the template changed', { id: 'n-1' })
-    expect(await chat.state()).toEqual({ doing: 'idle', unread: [] })
+    expect(await chat.state()).toEqual({ doing: 'idle', calls: [], spent: expect.any(Object), unread: [] })
     await oma.close()
     expect(lines((await stored(lab.file, 'a')).history)).toEqual(['note the template changed'])
 
@@ -366,7 +366,7 @@ describe('stopping', () => {
       { words: 'without an id' },
     ])
     // What waits for the work to be done is neither lost nor handed back, and does not wake it.
-    expect(await chat.state()).toEqual({ doing: 'stopped', unread: [{ id: 'r-1', words: 'when you are done' }] })
+    expect(await chat.state()).toEqual({ doing: 'stopped', calls: [], spent: expect.any(Object), unread: [{ id: 'r-1', words: 'when you are done' }] })
     expect(llm.requests).toHaveLength(1)
 
     await chat.say('like that', { id: 'm-2' })
@@ -471,7 +471,7 @@ describe('stopping', () => {
     await until('the tool runs', () => deaf.mock.calls.length === 1)
     await chat.say('and this', { id: 'm-2' })
     expect(await chat.stop()).toEqual([{ id: 'm-2', words: 'and this' }])
-    expect(await chat.state()).toEqual({ doing: 'stopped', unread: [] })
+    expect(await chat.state()).toEqual({ doing: 'stopped', calls: [], spent: expect.any(Object), unread: [] })
 
     await chat.say('something else')
     await atRest(chat)
@@ -562,7 +562,7 @@ describe('stopping', () => {
     const chat = second.openSession('a', agentFor(llm))
     await chat.say('later', { after: true })
     await chat.note('a note')
-    expect(await chat.state()).toEqual({ doing: 'stopped', unread: [{ words: 'later' }] })
+    expect(await chat.state()).toEqual({ doing: 'stopped', calls: [], spent: expect.any(Object), unread: [{ words: 'later' }] })
     expect(await second.unfinished()).toEqual([])
     await chat.say('hello')
     await until('both are answered', () => llm.requests.length === 2)
@@ -636,7 +636,7 @@ describe('a store that takes its time', () => {
     const stopping = chat.stop()
     await saying
     expect(await stopping).toEqual([{ words: 'two' }])
-    expect(await chat.state()).toEqual({ doing: 'stopped', unread: [] })
+    expect(await chat.state()).toEqual({ doing: 'stopped', calls: [], spent: expect.any(Object), unread: [] })
     store.delay = 0
     await chat.say('three')
     await atRest(chat)
@@ -716,7 +716,7 @@ describe('going on and starting over', () => {
     await chat.say('one')
     expect((await atRest(chat)).doing).toBe('failed')
     await chat.startOver()
-    expect(await chat.state()).toEqual({ doing: 'idle', unread: [] })
+    expect(await chat.state()).toEqual({ doing: 'idle', calls: [], spent: expect.any(Object), unread: [] })
     await chat.say('two')
     await until('the model is asked', () => llm.requests.length === 2)
     await Promise.all([chat.startOver(), chat.stop()])
