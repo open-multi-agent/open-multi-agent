@@ -70,6 +70,13 @@ export interface ToolContext extends ToolUseContext {
    * nobody hears them once the tool has returned or has been told to stop.
    */
   readonly progress: (text: string) => void
+  /**
+   * Starts another session in the background, see {@link Session.start}. Unless it
+   * is given an `id`, that is the `callId`. So a call that is made again after a
+   * crash starts nothing twice, and a tool that does nothing else is `repeatable`.
+   * One that tells the same session two things has to give the second an `id`.
+   */
+  readonly start: Session['start']
 }
 
 export interface Tool<I = Record<string, unknown>> extends Omit<ToolDefinition<I, unknown>, 'execute'> {
@@ -115,6 +122,11 @@ export const REFUSED_AGENT_FIELDS = {
   maxTokenBudget: 'the budget belongs to the session; pass it in the options of openSession()',
 } as const satisfies Partial<Record<keyof AgentConfig, string>>
 
+export interface SessionToolCall extends ToolCallContext {
+  /** The name of the session: one that runs in the background may use the agent of the one that started it. */
+  readonly session: string
+}
+
 /** An agent as a session takes it. `maxTurns` counts per round, and there is no limit without it. */
 export type SessionAgent =
   Omit<AgentConfig, 'onToolCall' | 'customTools' | keyof typeof REFUSED_AGENT_FIELDS> & {
@@ -127,7 +139,7 @@ export type SessionAgent =
      * tool that does not say `consequential: false`. It is asked about the same call
      * again when the program dies before the answer is stored.
      */
-    readonly onToolCall?: (call: ToolCallContext) => Decision | Promise<Decision>
+    readonly onToolCall?: (call: SessionToolCall) => Decision | Promise<Decision>
   }
 
 // ---------------------------------------------------------------------------
@@ -213,7 +225,12 @@ export interface Who {
 // ---------------------------------------------------------------------------
 
 export interface SessionOptions {
-  /** Tokens, input and output, for the whole life of the session. Kept across restarts. */
+  /**
+   * Tokens, input and output, that the session and all that it has started may use
+   * in their whole life. Checked before each model call, so several that are under
+   * way at the same moment can go beyond it. It is stored: left out, it stays what
+   * it was. `Infinity` lifts it.
+   */
   readonly maxTokenBudget?: number
   /**
    * Asked how to go on each time the model has answered and the tools it wanted
@@ -230,10 +247,13 @@ export interface SessionOptions {
 
 /** An answer of the model, when the tools it wanted are done. */
 export interface Turn {
+  /** The name of the session: one that runs in the background may use the `onTurn` of the one that started it. */
+  readonly session: string
   /**
-   * How many there were, this one included, since somebody last spoke. Notes and
-   * what this function had to say do not count as speaking. It goes on counting
-   * after a restart, a stop, or a failure, but not after this function said to stop.
+   * How many there were, this one included, since somebody last spoke. Notes, what
+   * this function had to say, and what background sessions report do not count as
+   * speaking. It goes on counting after a restart, a stop, or a failure, but not
+   * after this function said to stop.
    */
   readonly turns: number
   /** What the model said this time. */
@@ -279,11 +299,26 @@ export interface SayOptions {
   readonly data?: unknown
 }
 
+export interface StartOptions extends SayOptions {
+  /** Left out, it is whatever agent the session has that starts it. */
+  readonly agent?: SessionAgent | (() => SessionAgent)
+  /** Left out, it is the one of the session that starts it. */
+  readonly onTurn?: SessionOptions['onTurn']
+}
+
 /** Words the model has not seen yet. */
-export interface Said {
+export interface Said extends FromBackground {
   readonly id?: string
   readonly words: Words
   readonly data?: unknown
+}
+
+/** Absent from what a person said. */
+interface FromBackground {
+  /** The name of a session that this one has started, and that says this. */
+  readonly from?: string
+  /** With `from`: whether it has done what it was to do. Absent while it waits for somebody to agree to something. */
+  readonly ok?: boolean
 }
 
 /** A tool call that the model wants and that has no result yet. It may not have begun. */
@@ -314,6 +349,8 @@ export interface State {
   readonly unread: readonly Said[]
   /** Used by this session in its whole life, also by calls that failed or were cancelled. */
   readonly spent: TokenUsage
+  /** The same together with all that it has started, and all that those have. */
+  readonly spentInAll: TokenUsage
   readonly error?: Error
   /** When the next try is, in milliseconds since the epoch. Only while waiting for it. */
   readonly retryAt?: number
@@ -374,8 +411,18 @@ export type Entry =
   | EntryOf<'halt'> & { readonly words: string; readonly data?: unknown }
   /** Somebody was asked. This is how the ask stands by now. Whoever has an `onAsk` hears when that changes. */
   | EntryOf<'ask'> & { readonly ask: Ask }
-  /** Told to the model: what came of an ask. A round can begin with it. */
-  | EntryOf<'report'> & { readonly words: string; readonly askId: string; readonly opens?: true }
+  /** Told to the model, but not by a person. A round can begin with it. */
+  | EntryOf<'report'> & FromBackground & {
+      /**
+       * What came of an ask. With `from`, the last answer of that session, or why it
+       * has none, or with an `askId`, what it waits for somebody to agree to. The
+       * model is told whose words these are.
+       */
+      readonly words: string
+      /** The ask this is about. */
+      readonly askId?: string
+      readonly opens?: true
+    }
   /**
    * The conversation had become too long, so from here on the model is told this
    * instead of the oldest part of it. The history still has that part. Only with
@@ -416,7 +463,7 @@ export type SessionEvent =
    * What had arrived of an answer is void, if anything had: the model is asked
    * again, or not at all. If that is because of an `error`, it comes after this.
    * After a {@link Session.stop} the history keeps what had arrived, and the entry
-   * of that comes after this.
+   * of that comes after this. Whoever began to listen in between only gets the entry.
    */
   | { readonly type: 'cut'; readonly why: 'said' | 'stopped' | 'retry' | 'failed' | 'closed' }
   /** The history has one more entry, and this is how {@link Session.history} returns it. */
@@ -448,6 +495,11 @@ export type SessionEvent =
  */
 export interface Session {
   /**
+   * Of a session in the background, it begins with the name of the one that started
+   * it, as in `main/prices`. One that was opened without a name has a random one.
+   */
+  readonly name: string
+  /**
    * Returns when the words are stored, not when they are answered. Work under way
    * takes them in before its next model call, and an answer that is being waited
    * for is asked for again with them. They also set a session going that was
@@ -478,6 +530,18 @@ export interface Session {
    * words it has not seen yet are the first ones it sees.
    */
   startOver(): Promise<void>
+  /**
+   * Have another session do something in the background, and go on meanwhile. It is
+   * a session like any other, which can be talked to and stopped by itself, and only
+   * its own listeners hear what it does. Returns when the words are stored. Starting
+   * the same name again says more to the same one.
+   *
+   * Whenever it comes to an end, be it an answer or a failure, that is reported
+   * here as soon as the work at hand is done, and sets a session going that has
+   * nothing to do. Not when somebody stops it. It goes on after a restart once it is
+   * opened again under its full name, and also when this one is stopped or starts over.
+   */
+  start(name: string, words: Words, options?: StartOptions): Promise<Session>
   state(): Promise<State>
   /**
    * One page of what happened, the newest 100 entries unless told otherwise.
@@ -486,6 +550,15 @@ export interface Session {
    * an entry may come both ways, and is the same in both, but none is left out.
    */
   history(page?: { readonly before?: number; readonly limit?: number }): Promise<HistoryPage>
+  /**
+   * Put only this one down, as `OpenMultiAgent.close()` does with all of them,
+   * and let go of the memory it takes. It is not stopped: what is left goes on when
+   * it is opened again under its name, and if that is before this has returned, as
+   * soon as it is down. Sessions in the background go on by themselves, and what
+   * they report is there when it is opened again. Whatever is asked of this object
+   * from now on fails.
+   */
+  close(): Promise<void>
   /**
    * A listener is told the `state` to begin with: before this returns, or as soon
    * as the session has been read from the store. If that fails, there is only an
@@ -515,6 +588,10 @@ export type SessionErrorCode =
   | 'SESSION_NOT_OPEN'
   /** A yes to something that the tool would no longer do the way it was handed in. It goes on waiting. */
   | 'SESSION_ASK_STALE'
+  /** There is a session of this name already, and it was not started by the one that wants to start it now. */
+  | 'SESSION_NAME_TAKEN'
+  /** Too many sessions have started one another. */
+  | 'SESSION_TOO_DEEP'
   /** Used after `close()`. */
   | 'SESSION_CLOSED'
 

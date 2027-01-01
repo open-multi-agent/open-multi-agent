@@ -14,12 +14,13 @@ import { BUILT_IN_TOOLS } from '../tool/built-in/index.js'
 import type {
   AgentConfig,
   StructuredTraceError,
+  ToolCallContext,
   ToolDefinition,
   ToolResult,
   ToolUseContext,
 } from '../types.js'
 import { decode, encode } from './encoding.js'
-import { REFUSED_AGENT_FIELDS, type SessionAgent } from './types.js'
+import { REFUSED_AGENT_FIELDS, type Decision, type SessionAgent } from './types.js'
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export type AnyTool = ToolDefinition<any, any>
@@ -65,7 +66,9 @@ export interface Step {
  * `maxTurns` there is no limit to how long it gets. Another program has
  * `timeoutMs` for that, since nobody sees whether it still does something.
  */
-export type StepAgent = SessionAgent & Pick<AgentConfig, StepAgentField>
+export type StepAgent = Omit<SessionAgent, 'onToolCall'> & Pick<AgentConfig, StepAgentField> & {
+  readonly onToolCall?: (call: ToolCallContext) => Decision | Promise<Decision>
+}
 
 /** What a session refuses and a step can do with. */
 type StepAgentField = 'backend' | 'outputSchema' | 'timeoutMs'

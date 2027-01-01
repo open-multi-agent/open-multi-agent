@@ -128,12 +128,16 @@ export class MemorySessionStore implements SessionStore {
   }
 
   async sessions(
-    filter: { readonly parent?: string; readonly unfinished?: boolean; readonly asking?: boolean } = {},
+    filter: {
+      readonly parent?: string; readonly unfinished?: boolean; readonly asking?: boolean; readonly family?: string
+    } = {},
   ): Promise<readonly SessionRecord[]> {
     this.#assertOpen()
     const parent = filter.parent === undefined ? undefined : encodeText(filter.parent, 'parent')
     const asking = new Set([...this.#asks.values()].filter(isOpen).map(({ session }) => session))
+    const family = filter.family === undefined ? undefined : this.#family(encodeText(filter.family, 'family'))
     return [...this.#sessions.values()]
+      .filter(({ record }) => family === undefined || family.has(record.name))
       .filter(({ record }) => parent === undefined || record.parent === parent)
       .filter(({ record, loop, queue }) =>
         !filter.unfinished || loop !== null || queue.some(({ kind }) => kind !== 'note') || asking.has(record.name))
@@ -191,6 +195,15 @@ export class MemorySessionStore implements SessionStore {
     this.#sessions.clear()
     this.#entries.clear()
     this.#asks = new Map()
+  }
+
+  #family(name: string): ReadonlySet<string> {
+    let first = name
+    for (let above: string | null | undefined = name; above; above = this.#sessions.get(above)?.record.parent) first = above
+    const family = new Set([first])
+    // Whoever started a session was there before it.
+    for (const { record } of this.#sessions.values()) if (record.parent !== null && family.has(record.parent)) family.add(record.name)
+    return family
   }
 
   #assertOpen(): void {

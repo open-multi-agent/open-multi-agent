@@ -1,0 +1,117 @@
+/**
+ * @fileoverview The sessions of one store that are open in this program. Each name
+ * is there once, so that two never write to the same session, and those that have
+ * started one another find each other here.
+ */
+
+import { Family } from './family.js'
+import type { AgentSource } from './live-agent.js'
+import { LiveSession, lineOf, type SessionSetup } from './session.js'
+import { SessionError, type SessionOptions, type StartOptions, type Words } from './types.js'
+
+/** How many sessions can have started one another, the first not counted. As many as agents may delegate to one another. */
+const MAX_DEPTH = 3
+
+export class Sessions {
+  readonly family = new Family()
+  readonly #open = new Map<string, LiveSession>()
+  /** Those that are being put down, which takes a moment. */
+  readonly #leaving = new Map<string, Promise<void>>()
+
+  constructor(
+    private readonly setup: Omit<SessionSetup, 'name' | 'agent' | 'options' | 'startedBy' | 'sessions'>,
+    /** From then on no more are opened. */
+    private readonly closed: () => boolean,
+  ) {}
+
+  find(name: string): LiveSession | undefined {
+    return this.#open.get(name)
+  }
+
+  /** Open one. When it is open, it gets this agent, and these options if there are any. */
+  open(name: string, agent: AgentSource, options?: SessionOptions): LiveSession {
+    this.#assertOpen()
+    const open = this.find(name)
+    if (!open) return this.#add(name, agent, options)
+    open.reopen(agent, options)
+    return open
+  }
+
+  /** See `Session.start`. */
+  async start(
+    by: LiveSession, name: string, words: Words, { agent, onTurn, ...said }: StartOptions = {},
+  ): Promise<LiveSession> {
+    if (typeof name !== 'string' || name === '') throw new TypeError('A session in the background needs a name.')
+    const line = lineOf(words, said)
+    const full = `${by.name}/${name}`
+    // The one in the background refers to it.
+    await by.establish()
+    if (this.family.above(by.name).length >= MAX_DEPTH) {
+      throw new SessionError('SESSION_TOO_DEEP', `Session "${by.name}" cannot start "${name}": ${MAX_DEPTH} sessions have started one another already.`)
+    }
+    for (;;) {
+      // Before it is opened, because that sets it going, and it may be somebody else's.
+      const stored = this.find(full) ? undefined : await this.#stored(full)
+      if (stored && stored.parent !== by.name) throw taken(full)
+      this.#assertOpen()
+      const open = this.find(full)
+      const session = open ?? this.#add(full, agent, onTurn && { onTurn }, by)
+      try {
+        if (!await session.belongsTo(by.name)) throw taken(full)
+        if (open && agent !== undefined) open.reopen(agent, undefined)
+        if (open && onTurn !== undefined) open.reopen(undefined, { onTurn })
+        // Unlike with `say`, the same id again does not set it going: as a rule it is a
+        // tool that is called again after a crash, and somebody may have stopped it since.
+        await session.take(line, said.id)
+        return session
+      } catch (error) {
+        // Somebody may have put it down in the meantime, and then it is opened again.
+        if (this.closed() || this.find(full) === session) throw error
+      }
+    }
+  }
+
+  /** Those below it can go on if it was only the limit that kept them, and that has been raised. */
+  async afford(name: string): Promise<void> {
+    await Promise.all(this.family.below(name).map((one) => this.find(one)?.affordAgain()))
+  }
+
+  /** It is being put down. If it is opened again before that is done, that waits for it. */
+  leave(session: LiveSession, done: Promise<void>): void {
+    const { name } = session
+    this.#open.delete(name)
+    this.#leaving.set(name, done)
+    const gone = (): void => { if (this.#leaving.get(name) === done) this.#leaving.delete(name) }
+    done.then(gone, gone)
+  }
+
+  /** Put down all that are open. */
+  async close(): Promise<void> {
+    const all = [...this.#leaving.values(), ...[...this.#open.values()].map((session) => session.close())]
+    const failed = (await Promise.allSettled(all)).find((result) => result.status === 'rejected')
+    if (failed) throw failed.reason
+  }
+
+  async #stored(name: string) {
+    const store = await this.setup.openStore()
+    return (await store.sessions({ family: name })).find((record) => record.name === name)
+  }
+
+  #add(name: string, agent?: AgentSource, options?: SessionOptions, startedBy?: LiveSession): LiveSession {
+    const leaving = this.#leaving.get(name)
+    const session = new LiveSession({
+      ...this.setup, name, agent, options, startedBy, sessions: this,
+      ...(leaving ? { openStore: () => leaving.catch(() => {}).then(() => this.setup.openStore()) } : {}),
+    })
+    this.#open.set(name, session)
+    return session
+  }
+
+  #assertOpen(): void {
+    if (this.closed()) throw new SessionError('SESSION_CLOSED', 'This has been closed, and opens no more sessions.')
+  }
+}
+
+function taken(name: string): SessionError {
+  return new SessionError('SESSION_NAME_TAKEN', `There is a session "${name}" already, and it was not started by this one.`)
+}

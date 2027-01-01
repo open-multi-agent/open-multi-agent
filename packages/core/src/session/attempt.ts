@@ -19,7 +19,10 @@ import type {
 import { addUsage } from '../utils/usage.js'
 import type { CurrentAgent, LiveAgent } from './live-agent.js'
 import type { Change, Mirror } from './mirror.js'
-import { readCalls, readReply, reviewAfter, textOf, turnOf, type Reply, type TurnCall } from './on-turn.js'
+import {
+  fromBackground, lastTurn, readCalls, readReply, reviewAfter, textOf, turnOf, type Reply, type TurnCall,
+} from './on-turn.js'
+import { inWords } from './report.js'
 import type { CommitResult, LoopState, NewAsk, NewEntry, Review, StoredQueued } from './store.js'
 import { lostAfter, refused, type ToolCalls } from './tool-calls.js'
 import { SessionError, type SessionEvent, type SessionOptions } from './types.js'
@@ -118,6 +121,8 @@ export class Attempt {
   #cut: CutReason | undefined
   /** An answer that is not stored by now must not be, and nobody is told any more of it. */
   #void = false
+  /** How many turns there were before a round that nobody begins by speaking. */
+  #turn = 0
   #refused: Error | undefined
   #answered = false
   /** There is nothing more to do in this attempt, and that is no failure. */
@@ -222,6 +227,7 @@ export class Attempt {
       // Running the tools takes a while, and the agent may be another one after it.
       first = undefined
     }
+    if (mirror.loop === undefined) this.#turn = await this.#turnsSoFar()
     this.#agent = agents.current
     agent.reset()
     return agent.run([], {
@@ -259,6 +265,13 @@ export class Attempt {
     })
   }
 
+  /** Looked up only when it matters, and that is when nobody is waiting. */
+  async #turnsSoFar(): Promise<number> {
+    const { mirror } = this.host
+    const said = wordsToTake(mirror).filter(({ kind }) => kind !== 'note')
+    return said.length > 0 && said.every(fromBackground) ? lastTurn(mirror.back()) : 0
+  }
+
   #newRound(): LoopState {
     const { name, notes: { lastRequest } } = this.host
     return {
@@ -287,8 +300,12 @@ export class Attempt {
     if (loop && !nudge && context.at(-1)?.role === 'assistant' && words.every(({ kind }) => kind === 'note')) nudge = GO_ON
     this.#taking = { words: words.map(({ id }) => id), nudge }
     this.#asking = true
-    const say = [...(nudge ? [nudge] : []), ...words].flatMap(({ words: said }) => blocks(said))
+    const say = [...(nudge ? [nudge] : []), ...words.map((item) => this.#asTold(item))].flatMap(({ words: said }) => blocks(said))
     return { agent: current.agent, ...(say.length > 0 ? { say } : {}) }
+  }
+
+  #asTold(item: StoredQueued): Pick<StoredQueued, 'words'> {
+    return fromBackground(item) ? { words: inWords(item, this.host.name) } : item
   }
 
   #receive({ purpose, type, text }: ModelDelta): void {
@@ -320,7 +337,7 @@ export class Attempt {
    * if it had not replied. False when there was nobody to ask, and nothing to do.
    */
   async #review(): Promise<boolean> {
-    const { mirror, agents, notes, answered, failed } = this.host
+    const { name, mirror, agents, notes, answered, failed } = this.host
     const loop = mirror.loop!
     const { answer } = loop
     const done = loop.phase === 'completed'
@@ -333,7 +350,7 @@ export class Attempt {
     if (onTurn) {
       const calls = notes.calls ??= await readCalls(mirror.back())
       try {
-        reply = readReply(await this.#unlessCut(() => onTurn(turnOf(loop, mirror.context, calls))))
+        reply = readReply(await this.#unlessCut(() => onTurn(turnOf(name, loop, mirror.context, calls))))
       } catch (error) {
         this.host.onTurnFailed()
         throw error
@@ -436,7 +453,7 @@ export class Attempt {
 
       // A note is in the history from the moment it was made.
       const said = words.filter(({ kind }) => kind !== 'note')
-      // What came of an ask only begins a round when nobody has said anything.
+      // A report only begins a round when nobody has said anything.
       first = kept.loop === undefined ? Math.max(0, said.findIndex(({ kind }) => kind === 'said')) : said.findIndex(opens)
       const entries: NewEntry[] = said.map(({ kind, key, words, data, at, detail }, i) => ({
         kind, key, words, data, at,
@@ -450,7 +467,10 @@ export class Attempt {
           kind: 'answer',
           at: Date.now(),
           words: text,
-          detail: { model: this.#agent!.config.model, setup, ...(done || unwanted ? {} : { midway: true }) },
+          detail: {
+            model: this.#agent!.config.model, setup, turn: (kept.loop?.review?.turn ?? 0) + 1,
+            ...(done || unwanted ? {} : { midway: true }), ...(last ? { last } : {}),
+          },
         }
         if (!asks) entries.push(answer)
       }
@@ -481,7 +501,9 @@ export class Attempt {
           state: {
             ...this.#loopState(reached, kept.loop, heard ? setup : notes.setup),
             lost: lostAfter(kept.loop?.lost, entries),
-            review: reviewAfter(kept.loop?.review, { said: said.length > 0, nudged: nudge !== undefined, heard }),
+            review: reviewAfter(kept.loop?.review ?? { turn: this.#turn }, {
+              said: said.some((item) => !fromBackground(item)), nudged: nudge !== undefined, heard,
+            }),
             ...(asks ? { answer } : {}),
           },
         },
@@ -532,9 +554,8 @@ export class Attempt {
 
 /**
  * The queued words that go into the next model call. Those that wait for the work
- * at hand begin a round of their own, once nobody has said anything else. But what
- * came of an ask goes along with whatever somebody says, who may just have asked
- * about it.
+ * at hand begin a round of their own, once nobody has said anything else. But a
+ * report goes along with whatever somebody says, who may just have asked about it.
  */
 export function wordsToTake({ queue, loop }: Mirror): readonly StoredQueued[] {
   const said = queue.filter(({ kind }) => kind !== 'note')

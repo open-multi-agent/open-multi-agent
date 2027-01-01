@@ -48,8 +48,17 @@ const STEP_BACK_MS = [20, 40, 80, 160, 320]
 
 const RECORD = `
   SELECT s.id, s.name, p.name AS parent, s.created_at,
-         s.stopped, s.closed_cleanly, s.crashes, s.error, s.spent
+         s.stopped, s.closed_cleanly, s.crashes, s.error, s.spent, s.budget
   FROM session s LEFT JOIN session p ON p.id = s.parent`
+/** The ids of a whole family: up to the first of them, and from there down. */
+const FAMILY = `
+  WITH RECURSIVE above (id, parent) AS (
+    SELECT id, parent FROM session WHERE name = ?
+    UNION ALL SELECT s.id, s.parent FROM session s JOIN above ON s.id = above.parent
+  ), family (id) AS (
+    SELECT id FROM above WHERE parent IS NULL
+    UNION ALL SELECT s.id FROM session s JOIN family ON s.parent = family.id
+  ) SELECT id FROM family`
 const LINE = 'id, at, kind, step, key, words, data, detail'
 const ASK = `
   SELECT a.number, a.id, s.name AS session, a.at, a.about, a.state, a.result
@@ -131,7 +140,9 @@ export class SqliteSessionStore implements SessionStore {
   }
 
   async sessions(
-    filter: { readonly parent?: string; readonly unfinished?: boolean; readonly asking?: boolean } = {},
+    filter: {
+      readonly parent?: string; readonly unfinished?: boolean; readonly asking?: boolean; readonly family?: string
+    } = {},
   ): Promise<readonly SessionRecord[]> {
     return this.#read(() => {
       const asking = `EXISTS (SELECT 1 FROM ask WHERE session = s.id AND ${OPEN_ASK})`
@@ -147,6 +158,10 @@ export class SqliteSessionStore implements SessionStore {
           OR ${asking})`)
       }
       if (filter.asking) where.push(asking)
+      if (filter.family !== undefined) {
+        where.push(`s.id IN (${FAMILY})`)
+        values.push(encodeText(filter.family, 'family'))
+      }
       return this.#all<SessionRow>(
         `${RECORD} ${where.length > 0 ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY s.id`, ...values,
       ).map(decodeRecord)
@@ -317,8 +332,8 @@ export class SqliteSessionStore implements SessionStore {
       if (parent !== null && parent !== row.parent) throw refuse.otherParent(name)
       const state = { ...row, ...change.state }
       this.#run(
-        'UPDATE session SET stopped = ?, closed_cleanly = ?, crashes = ?, error = ?, spent = ? WHERE id = ?',
-        state.stopped, state.closed_cleanly, state.crashes, state.error, state.spent, row.id,
+        'UPDATE session SET stopped = ?, closed_cleanly = ?, crashes = ?, error = ?, spent = ?, budget = ? WHERE id = ?',
+        state.stopped, state.closed_cleanly, state.crashes, state.error, state.spent, state.budget, row.id,
       )
       return row.id
     }
@@ -326,10 +341,10 @@ export class SqliteSessionStore implements SessionStore {
     if (above === undefined) throw refuse.unknownParent(parent!)
     const state = { ...INITIAL_STATE, ...change.state }
     return this.#run(
-      `INSERT INTO session (name, parent, created_at, stopped, closed_cleanly, crashes, error, spent)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO session (name, parent, created_at, stopped, closed_cleanly, crashes, error, spent, budget)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       name, above && above.id, now,
-      state.stopped, state.closed_cleanly, state.crashes, state.error, state.spent,
+      state.stopped, state.closed_cleanly, state.crashes, state.error, state.spent, state.budget,
     ).id
   }
 

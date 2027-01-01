@@ -79,7 +79,7 @@ export class LiveAgent {
 
   /** The one to make the next model call with. */
   async next(): Promise<CurrentAgent> {
-    const config = this.#newest()
+    const config = this.newest()
     const setup = digest([config.model, config.systemPrompt, shownTools(config)])
     const all = digest([setup, otherData(config)])
 
@@ -96,7 +96,7 @@ export class LiveAgent {
 
   /** The newest tool of this name, unless the agent may not use it. */
   tool(name: string): AnyTool | undefined {
-    const config = this.#newest()
+    const config = this.newest()
     return granted(config, register(config, (tool) => tool)).find((tool) => tool.name === name)
   }
 
@@ -136,7 +136,7 @@ export class LiveAgent {
   async #call(tool: AnyTool, input: Plan, about: About, abortSignal: AbortSignal): Promise<ToolResult<unknown>> {
     let shell: RunScopedShellExecutor | undefined
     try {
-      const { name, model = '', systemPrompt, cwd, credentials, shellExecutor, maxToolOutputChars } = this.#newest()
+      const { name, model = '', systemPrompt, cwd, credentials, shellExecutor, maxToolOutputChars } = this.newest()
       if (shellExecutor) shell = new RunScopedShellExecutor(shellExecutor)
       const registry = new ToolRegistry()
       registry.register(tool as EngineTool)
@@ -158,7 +158,8 @@ export class LiveAgent {
     }
   }
 
-  #newest(): SessionAgent {
+  /** What it is at this moment. */
+  newest(): SessionAgent {
     return typeof this.#source === 'function' ? checkAgent(this.#source()) : this.#source
   }
 

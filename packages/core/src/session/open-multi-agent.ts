@@ -8,10 +8,12 @@
 import { randomUUID } from 'node:crypto'
 import { OPEN_STATES } from './encoding.js'
 import { asAsk } from './entries.js'
+import { Family } from './family.js'
 import type { AgentSource } from './live-agent.js'
 import { MemorySessionStore } from './memory-store.js'
 import { RETRY_DELAYS_MS } from './retry.js'
-import { LiveSession, type SessionTiming } from './session.js'
+import type { LiveSession, SessionTiming } from './session.js'
+import { Sessions } from './sessions.js'
 import { SqliteSessionStore } from './sqlite-store.js'
 import type { SessionStore } from './store.js'
 import {
@@ -51,7 +53,7 @@ export class OpenMultiAgent {
   readonly #options: OpenMultiAgentOptions
   readonly #timing: SessionTiming
   #store: Promise<SessionStore> | undefined
-  readonly #named = new Map<string, LiveSession>()
+  readonly #named: Sessions
   /** Those without a name, while they work or wait for somebody. At rest they belong to whoever holds them. */
   readonly #nameless = new Set<LiveSession>()
   /** The ids of what they have asked and is settled, for whoever answers when they are gone. */
@@ -64,6 +66,9 @@ export class OpenMultiAgent {
   constructor(options: OpenMultiAgentOptions = {}, timing: Partial<SessionTiming> = {}) {
     this.#options = options
     this.#timing = { ...TIMING, ...timing }
+    this.#named = new Sessions({
+      timing: this.#timing, openStore: () => this.#openStore(), onAsk: options.onAsk,
+    }, () => this.#closing !== undefined)
   }
 
   /** Without a name: kept in memory, holds no lock, and gone when nobody holds it. */
@@ -80,23 +85,7 @@ export class OpenMultiAgent {
   openSession(
     nameOrAgent: string | SessionAgent, agent?: AgentSource, options?: SessionOptions,
   ): Session {
-    if (this.#closing) throw new SessionError('SESSION_CLOSED', 'This has been closed, and opens no more sessions.')
-    if (typeof nameOrAgent !== 'string') return this.#openNameless(nameOrAgent)
-    const open = this.#named.get(nameOrAgent)
-    if (open) {
-      open.reopen(agent!, options)
-      return open
-    }
-    const session = new LiveSession({
-      name: nameOrAgent,
-      agent: agent!,
-      options,
-      timing: this.#timing,
-      openStore: () => this.#openStore(),
-      onAsk: this.#options.onAsk,
-    })
-    this.#named.set(nameOrAgent, session)
-    return session
+    return typeof nameOrAgent === 'string' ? this.#named.open(nameOrAgent, agent!, options) : this.#openNameless(nameOrAgent)
   }
 
   /**
@@ -105,12 +94,25 @@ export class OpenMultiAgent {
    * asks that are not settled, which can only be answered while they are open. They
    * stay stopped all the same. Those that failed are among them, and stay failed
    * until somebody says to go on.
+   *
+   * In front of one in the background come those that have started it, whatever they
+   * have to do themselves, because nobody else would hear how it ends.
    */
   async unfinished(): Promise<readonly string[]> {
     const store = await this.#openStore()
     const sessions = await store.sessions({ unfinished: true })
     const asking = new Set((await store.sessions({ asking: true })).map(({ name }) => name))
-    return sessions.filter(({ name, stopped }) => !stopped || asking.has(name)).map(({ name }) => name)
+    const names = new Set<string>()
+    const family = new Family()
+    for (const { name, parent, stopped } of sessions) {
+      if (stopped && !asking.has(name)) continue
+      if (parent !== undefined) {
+        if (!family.has(name)) family.learn(await store.sessions({ family: name }))
+        for (const above of [...family.above(name)].reverse()) names.add(above)
+      }
+      names.add(name)
+    }
+    return [...names]
   }
 
   /**
@@ -183,8 +185,9 @@ export class OpenMultiAgent {
   async #close(): Promise<void> {
     // What somebody has answered by now counts.
     await Promise.allSettled(this.#answering)
-    const sessions = [...this.#named.values(), ...this.#nameless]
-    const results = await Promise.allSettled(sessions.map((session) => session.close()))
+    const results = await Promise.allSettled([
+      this.#named.close(), ...[...this.#nameless].map((session) => session.close()),
+    ])
     const store = await this.#store?.catch(() => undefined)
     await store?.close()
     const failed = results.find((result) => result.status === 'rejected')
@@ -194,21 +197,19 @@ export class OpenMultiAgent {
   #openNameless(agent: SessionAgent): Session {
     const store = new MemorySessionStore()
     const { onAsk } = this.#options
-    const session: LiveSession = new LiveSession({
-      name: randomUUID(),
-      agent,
+    // By itself, together with those that it will start.
+    return new Sessions({
       timing: this.#timing,
       openStore: () => Promise.resolve(store),
       onAsk: onAsk && ((ask) => {
         if (!OPEN_STATES.includes(ask.state)) this.#settled.add(ask.id)
         return onAsk(ask)
       }),
-      onBusy: (busy) => {
+      onBusy: (session, busy) => {
         if (busy) this.#nameless.add(session)
         else this.#nameless.delete(session)
       },
-    })
-    return session
+    }, () => this.#closing !== undefined).open(randomUUID(), agent)
   }
 
   #answer(id: string, kind: Answer['kind'], options?: AnswerOptions): Promise<boolean> {
@@ -230,7 +231,7 @@ export class OpenMultiAgent {
     if (this.#settled.has(id)) return false
     const ask = await (await store).ask(id)
     if (ask === undefined) throw new SessionError('SESSION_ASK_UNKNOWN', `There is no ask "${id}".`)
-    const session = this.#named.get(ask.session)
+    const session = this.#named.find(ask.session)
     if (session) return session.answer(id, kind, options)
     if (!OPEN_STATES.includes(ask.state)) return false
     throw new SessionError('SESSION_NOT_OPEN', `Ask "${id}" comes from session "${ask.session}", which is not open. `

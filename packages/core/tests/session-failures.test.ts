@@ -81,7 +81,7 @@ describe('trying again', () => {
     const before = Date.now()
     await chat.say('hello')
     await until('the last try', () => llm.requests.length === 3)
-    expect(states.at(-1)).toEqual({ doing: 'working', calls: [], spent: expect.any(Object), unread: [] })
+    expect(states.at(-1)).toEqual({ doing: 'working', calls: [], spent: expect.any(Object), spentInAll: expect.any(Object), unread: [] })
     held.open()
     expect((await atRest(chat)).doing).toBe('idle')
     expect(seen.told()).toEqual(['cut retry', 'cut retry', 'answer here'])
@@ -113,7 +113,7 @@ describe('trying again', () => {
     await sleep(30)
     expect(llm.requests).toHaveLength(5)
     await again.say('are you there')
-    expect(await atRest(again)).toEqual({ doing: 'idle', calls: [], spent: expect.any(Object), unread: [] })
+    expect(await atRest(again)).toEqual({ doing: 'idle', calls: [], spent: expect.any(Object), spentInAll: expect.any(Object), unread: [] })
     expect(llm.asked()[5]).toEqual(['user: hello + are you there'])
   })
 
@@ -242,7 +242,7 @@ describe('trying again', () => {
     await chat.say('one')
     await waiting(1)
     expect(await chat.stop()).toEqual([])
-    expect(await chat.state()).toEqual({ doing: 'stopped', calls: [], spent: expect.any(Object), unread: [] })
+    expect(await chat.state()).toEqual({ doing: 'stopped', calls: [], spent: expect.any(Object), spentInAll: expect.any(Object), unread: [] })
     await chat.goOn()
     await waiting(2)
     await chat.say('two')
@@ -499,7 +499,7 @@ describe('when nothing can be stored', () => {
     await expect(chat.stop()).rejects.toMatchObject({ code: 'SESSION_STORE_FULL' })
     disk.mend()
     expect(await chat.stop()).toEqual([])
-    expect(await chat.state()).toEqual({ doing: 'stopped', calls: [], spent: expect.any(Object), unread: [] })
+    expect(await chat.state()).toEqual({ doing: 'stopped', calls: [], spent: expect.any(Object), spentInAll: expect.any(Object), unread: [] })
   })
 
   it('makes a call again that failed because the disk did, as the same call', async () => {
@@ -698,7 +698,7 @@ describe('closing', () => {
     // Nobody got the words back, so they are still there.
     await expect(stopping).rejects.toMatchObject({ code: 'SESSION_CLOSED' })
     const again = lab.program().openSession('a', agent)
-    expect(await again.state()).toEqual({ doing: 'stopped', calls: [], spent: expect.any(Object), unread: [{ words: 'and this' }] })
+    expect(await again.state()).toEqual({ doing: 'stopped', calls: [], spent: expect.any(Object), spentInAll: expect.any(Object), unread: [{ words: 'and this' }] })
     await again.goOn()
     await atRest(again)
     expect(deaf).toHaveBeenCalledTimes(1)

@@ -245,7 +245,7 @@ describe('around summaries', () => {
       const chat = oma.openSession(`${contextStrategy?.type} ${step} ${last}`, agentFor(llm, {
         contextStrategy, customTools: [tool('work', ({ n }) => `did ${String(n)} ${LONG}`, { repeatable: true })],
       }), {
-        onTurn: ({ calls, ...turn }: Turn) => {
+        onTurn: ({ session: _session, calls, ...turn }: Turn) => {
           turns.push({ ...turn, calls: calls.map(({ turn: of, input, words, ok }) => ({ of, input, words, ok })) })
           return turn.text === `step ${step}` ? { say: 'hurry up', last } : undefined
         },

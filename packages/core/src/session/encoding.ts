@@ -54,6 +54,7 @@ export interface EncodedState {
   readonly crashes: number
   readonly error: string | null
   readonly spent: string
+  readonly budget: number | null
 }
 
 export interface EncodedRecord extends EncodedState {
@@ -125,6 +126,7 @@ export const INITIAL_STATE: EncodedState = {
   crashes: 0,
   error: null,
   spent: '{"input_tokens":0,"output_tokens":0}',
+  budget: null,
 }
 
 export function invalid(message: string): SessionStoreError {
@@ -288,7 +290,13 @@ function encodeState(state: Partial<SessionState>): Partial<EncodedState> {
     ...(state.crashes === undefined ? {} : { crashes: count(state.crashes, 'crashes') }),
     ...(state.error === undefined ? {} : { error: state.error && encode(state.error, 'error') }),
     ...(state.spent === undefined ? {} : { spent: encode(state.spent, 'spent') }),
+    ...(state.budget === undefined ? {} : { budget: state.budget === null ? null : limit(state.budget) }),
   }
+}
+
+function limit(budget: number): number {
+  if (!(budget > 0 && budget < Infinity)) throw invalid('budget must be a number above 0.')
+  return budget
 }
 
 function optional(value: unknown, what: string): string | null {
@@ -346,6 +354,7 @@ export function decodeRecord(row: EncodedRecord): SessionRecord {
     crashes: row.crashes,
     ...(row.error === null ? {} : { error: decode<NonNullable<SessionState['error']>>(row.error) }),
     spent: decode<SessionState['spent']>(row.spent),
+    ...(row.budget === null ? {} : { budget: row.budget }),
   }
 }
 

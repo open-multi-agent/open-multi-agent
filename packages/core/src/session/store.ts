@@ -157,6 +157,11 @@ export interface SessionState {
   /** The latest error. `null` in a change clears it. */
   readonly error?: StructuredTraceError | null
   readonly spent: TokenUsage
+  /**
+   * What it and all that it has started may spend together, in tokens. Absent
+   * when there is no limit. `null` in a change lifts it.
+   */
+  readonly budget?: number | null
 }
 
 export interface SessionRecord extends SessionState {
@@ -330,12 +335,14 @@ export interface SessionStore {
   /**
    * In the order they were created. `asking` leaves those with an open ask, and
    * `unfinished` these and the ones with a loop, or with something other than a
-   * note on the queue, stopped ones included.
+   * note on the queue, stopped ones included. `family` leaves the one of that name
+   * and all that are related to it by one having started the other.
    */
   sessions(filter?: {
     readonly parent?: string
     readonly unfinished?: boolean
     readonly asking?: boolean
+    readonly family?: string
   }): Promise<readonly SessionRecord[]>
   /** One page of the history. 100 entries unless `limit` says otherwise. */
   entries(
