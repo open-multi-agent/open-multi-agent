@@ -74,7 +74,7 @@
   looked simple went straight to one agent, a path that saves no checkpoint,
   takes no lease, and calls none of those callbacks. A tool call that
   `onToolCall` wanted to suspend was refused instead, nobody was asked, and the
-  run still reported success. Such a run now always gets a coordinator plan, and
+  run still reported success. Such a run now gets a coordinator plan, and
   `routingDecision` says why with `source: 'policy'`. See
   [docs/coordinator.md](docs/coordinator.md#the-simple-goal-short-circuit).
 
@@ -97,7 +97,8 @@
   already did for longer goals. To keep one agent and no extra calls, pass
   `mode: 'single'`; as before, those features then do not apply. An explicit
   `mode`, declared governance, and a valid `executionRouter` decision are not
-  affected, and neither is a run that only sets `onToolCall`.
+  affected, and neither is a run that only sets `onToolCall` or a goal that
+  already got a coordinator plan.
 
 ### Changed
 

@@ -28,6 +28,10 @@ const TWO_TASKS = [
   { title: 'Log it', description: 'Log that it was sent.', assignee: 'sales', dependsOn: ['Send the quote'] },
 ]
 
+// Two steps, so the built-in goal heuristic picks the coordinator by itself.
+const LONG_GOAL = '先查一下报价，然后给客户发邮件'
+
+const SIMPLE_REASON = 'The goal has one concise action and no multi-stage structure.'
 const CHECKPOINT_REASON = expect.stringContaining('Checkpointing is enabled')
 
 function response(content: LLMResponse['content']): LLMResponse {
@@ -89,7 +93,8 @@ function setup(config: OrchestratorConfig = {}, { plan = ONE_TASK, sent = [] as 
     coordinatorChat,
     workerChat,
     sent,
-    run: (options: RunTeamOptions = {}) => oma.runTeam(team, SHORT_GOAL, { coordinator, ...options }),
+    run: (options: RunTeamOptions = {}, goal = SHORT_GOAL) =>
+      oma.runTeam(team, goal, { coordinator, ...options }),
   }
 }
 
@@ -97,7 +102,11 @@ type Run = ReturnType<typeof setup>
 type Result = Awaited<ReturnType<Run['run']>>
 
 function expectTeamPath(result: Result, { coordinatorChat }: Run, reasons: unknown[]) {
-  expect(result.routingDecision).toMatchObject({ source: 'policy', mode: 'team', reasons })
+  expect(result.routingDecision).toMatchObject({
+    source: 'policy',
+    mode: 'team',
+    reasons: [SIMPLE_REASON, ...reasons],
+  })
   expect(result.routingDecision?.routerVersion).toBeUndefined()
   expect(result.tasks?.map((task) => task.id)).not.toContain('short-circuit')
   expect(coordinatorChat).toHaveBeenCalled()
@@ -245,7 +254,7 @@ describe('runTeam with a short goal and a feature that needs the task queue', ()
     expect(profile).toHaveBeenCalledTimes(1)
   })
 
-  it('replaces the built-in fallback of a custom router that fails', async () => {
+  it('overrules a built-in Single fallback of a custom router that fails', async () => {
     const profile = vi.fn<TaskProfiler['profile']>(async () => { throw new Error('must not be called') })
     const run = setup({ executionRouting: { strategy: 'hybrid', profiler: { version: 'test-v1', profile } } })
 
@@ -254,13 +263,47 @@ describe('runTeam with a short goal and a feature that needs the task queue', ()
       executionRouter: { version: 'broken-v1', decide: () => { throw new Error('unavailable') } },
     })
 
-    expectTeamPath(result, run, [CHECKPOINT_REASON, expect.stringContaining('Execution router fallback')])
+    expectTeamPath(result, run, [expect.stringContaining('Execution router fallback'), CHECKPOINT_REASON])
     expect(result.routingDecision).toMatchObject({
       status: 'fallback',
       requestedRouterVersion: 'broken-v1',
       fallbackCode: 'router-error',
     })
     expect(profile).not.toHaveBeenCalled()
+  })
+})
+
+describe('runTeam with a goal that the heuristic already gives to the coordinator', () => {
+  const brokenRouter: ExecutionRouter = {
+    version: 'broken-v1',
+    decide: () => { throw new Error('unavailable') },
+  }
+
+  it.each([
+    ['the built-in router', {}, { status: 'selected' }],
+    ['the fallback of a custom router', { executionRouter: brokenRouter }, { status: 'fallback', fallbackCode: 'router-error' }],
+  ])('records the same decision of %s with and without these features', async (_, options, expected) => {
+    const record = async (config: OrchestratorConfig) => {
+      const { routingDecision } = await setup(config).run(options, LONG_GOAL)
+      // The IDs are new in every run.
+      const { decisionId, receiptId, ...decision } = routingDecision!
+      return decision
+    }
+
+    const withFeatures = await record({
+      checkpoint: { store: new InMemoryStore() },
+      runStore: new MemoryStoreRunStore(new InMemoryStore()),
+      onPlanReady: async () => true,
+      onTaskDispatch: async () => true,
+    })
+
+    expect(withFeatures).toEqual(await record({}))
+    expect(withFeatures).toMatchObject({
+      source: 'router',
+      mode: 'team',
+      routerVersion: 'deterministic-v1',
+      ...expected,
+    })
   })
 })
 

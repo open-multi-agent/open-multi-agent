@@ -8,9 +8,7 @@
 
 import type {
   CheckpointOptions,
-  ExecutionRouter,
   OrchestratorConfig,
-  RoutingDecision,
   RunTeamOptions,
 } from '../types.js'
 import { resolveRunStoreConfig } from '../run/ledger.js'
@@ -25,19 +23,19 @@ export function enabledCheckpointOptions(
 }
 
 /**
- * Takes the place of the built-in goal heuristic when this run uses a feature
- * that needs the task queue. Returns `undefined` when it uses none.
+ * Why this run must use the task queue even when the built-in goal heuristic
+ * says Single: one reason per feature, and none when the heuristic stands.
  *
  * `onToolCall` is not one of them: both paths call it, and without a checkpoint
  * neither can suspend.
  */
-export function createTaskQueuePolicy(
+export function taskQueueReasons(
   config: Pick<
     OrchestratorConfig,
     'checkpoint' | 'runStore' | 'onPlanReady' | 'onTaskDispatch' | 'onApproval'
   >,
   options: Pick<RunTeamOptions, 'checkpoint' | 'runStore'> | undefined,
-): ExecutionRouter & { decide(): RoutingDecision } | undefined {
+): readonly string[] {
   const reasons: string[] = []
   if (enabledCheckpointOptions(options?.checkpoint ?? config.checkpoint)) {
     reasons.push('Checkpointing is enabled, and only a run with a task queue can be saved and restored.')
@@ -50,7 +48,5 @@ export function createTaskQueuePolicy(
       reasons.push(`The ${gate} approval callback is configured, and only a run with a task queue calls it.`)
     }
   }
-  if (reasons.length === 0) return undefined
-  const version = 'task-queue-policy-v1'
-  return { version, decide: () => ({ mode: 'team', reasons, routerVersion: version }) }
+  return reasons
 }

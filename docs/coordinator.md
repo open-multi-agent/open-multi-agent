@@ -121,20 +121,20 @@ For a goal that a single agent can handle, spinning up a coordinator costs two e
 - The roster is non-empty.
 - The topology resolves to Single, which happens when `mode: 'single'` was passed explicitly, when a `preferred` governance declaration degraded under a budget ceiling, or when the execution router returned `mode: 'single'`.
 
-**When the goal is not looked at.** The short circuit has no task queue, so it cannot save a checkpoint, take a [run store](run-store.md) lease, or call the plan, round, and dispatch gates. The built-in router therefore never picks Single from the wording of the goal when the run has any of these:
-
-- a [checkpoint](checkpoint.md), from the call or from the orchestrator default (`checkpoint: false` or `enabled: false` on the call turns the default off);
-- a run store, from the call or from the orchestrator default (`runStore: false` on the call turns it off);
-- `onPlanReady`, `onTaskDispatch`, or `onApproval`.
-
-Such a run always gets a coordinator plan, and `routingDecision` is `source: 'policy'`, `mode: 'team'`, with a reason for each feature that required it. That is two more model calls for a short goal (decomposition and synthesis), made with the coordinator's provider. `mode: 'single'`, a degraded `preferred` declaration, and a valid decision from your own `executionRouter` still select the short circuit, and then these features do not apply. `onToolCall` alone does not count: the short circuit calls it too.
-
-Otherwise, the built-in `DeterministicRouter` returns Single when `isSimpleGoal(goal)` holds, which requires both of:
+The built-in `DeterministicRouter` returns Single when `isSimpleGoal(goal)` holds, which requires both of:
 
 1. The goal's estimated information length is at most `SIMPLE_GOAL_MAX_LENGTH` (200 units, script-weighted: CJK characters count as 2.25 units, Latin word runs approximate token density).
 2. It matches none of the `COMPLEXITY_PATTERNS`: explicit sequencing, coordination directives, parallelism, or multi-deliverable enumerations, in English, Chinese, Japanese, and Korean.
 
 The patterns are deliberately conservative. They fire on imperative directives ("coordinate the team"), not descriptive uses ("how do pods coordinate state"). The full policy, including its honest language-coverage tiers, is in [execution routing](execution-routing.md#built-in-deterministic-policy).
+
+**When a simple goal still gets a plan.** The short circuit has no task queue, so it cannot save a checkpoint, take a [run store](run-store.md) lease, or call the plan, round, and dispatch gates. A Single decision from the built-in router is therefore overruled when the run has any of these:
+
+- a [checkpoint](checkpoint.md), from the call or from the orchestrator default (`checkpoint: false` or `enabled: false` on the call turns the default off);
+- a run store, from the call or from the orchestrator default (`runStore: false` on the call turns it off);
+- `onPlanReady`, `onTaskDispatch`, or `onApproval`.
+
+The run then gets a coordinator plan, and `routingDecision` is `source: 'policy'`, `mode: 'team'`, with a reason for each feature that required it. That is two more model calls than the short circuit (decomposition and synthesis), made with the coordinator's provider. `mode: 'single'`, a degraded `preferred` declaration, and a valid decision from your own `executionRouter` still select the short circuit, and then these features do not apply. `onToolCall` alone does not count: the short circuit calls it too.
 
 **What the short circuit changes.** `selectBestAgent()` picks one roster agent by two-directional keyword affinity, matching the `capability-match` scheduler strategy, with ties broken by ascending agent name. Then:
 

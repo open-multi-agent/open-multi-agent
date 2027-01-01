@@ -1965,11 +1965,11 @@ export interface RunTeamOptions extends RunTasksOptions {
    *
    * Precedence is: explicit {@link mode} > declared governance policy
    * (`governanceIntent` / `preferredUnderBudget`) > this router > the
-   * orchestrator's router > the built-in policy. The built-in policy selects
+   * orchestrator's router (the built-in deterministic router by default).
+   * Routers run only for automatic, non-`planOnly` topology selection and
+   * never override the first two layers. A built-in Single decision becomes
    * Team for a run with a checkpoint, a run store, `onPlanReady`,
-   * `onTaskDispatch`, or `onApproval`, and otherwise asks the deterministic
-   * router. Routers run only for automatic, non-`planOnly` topology selection
-   * and never override the first two layers.
+   * `onTaskDispatch`, or `onApproval`.
    */
   readonly executionRouter?: ExecutionRouter
   /** Per-run override for hybrid semantic execution routing. */
@@ -2568,8 +2568,8 @@ export interface OrchestratorConfig {
    *
    * Only invoked by `runTeam()`. `runAgent()` and `runTasks()` are
    * unaffected. Configuring it keeps the built-in goal heuristic from choosing
-   * the single-agent path, which has no plan. The `TeamRunResult` returned on abort still reflects the
-   * coordinator's decomposition tokens.
+   * the single-agent path, which has no plan. The `TeamRunResult` returned on
+   * abort still reflects the coordinator's decomposition tokens.
    *
    * **Note:** Do not mutate the {@link Task} objects passed to this
    * callback. They are live references to queue state; mutation is

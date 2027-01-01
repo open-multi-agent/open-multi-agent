@@ -179,7 +179,7 @@ import {
   isLeafTask,
 } from './agent-config.js'
 import { selectBestAgent } from './short-circuit.js'
-import { createTaskQueuePolicy, enabledCheckpointOptions } from './task-queue-policy.js'
+import { enabledCheckpointOptions, taskQueueReasons } from './task-queue-policy.js'
 import {
   buildRoutingContext,
   DeterministicRouter,
@@ -1312,22 +1312,15 @@ export class OpenMultiAgent {
       budgets,
       options?.abortSignal,
     )
-    const customRouterSelected = options?.executionRouter !== undefined
-      || this.hasConfiguredCustomExecutionRouter
-    // Stands in for the built-in goal heuristic, also as the fallback of a
-    // custom router. A valid custom decision still wins.
-    const taskQueuePolicy = createTaskQueuePolicy(this.config, options)
     let routerDecision: ExecutionRoutingDecision | undefined
     try {
       routerDecision = explicitMode === undefined
         && !options?.planOnly
         && !preferredBudgetDegraded
         ? await resolveExecutionRouting(
-            customRouterSelected
-              ? options?.executionRouter ?? this.config.executionRouter
-              : taskQueuePolicy ?? this.config.executionRouter,
+            options?.executionRouter ?? this.config.executionRouter,
             routingContext,
-            taskQueuePolicy ?? new DeterministicRouter(),
+            new DeterministicRouter(),
             {
               timeoutMs: executionRouting.timeoutMs,
               failurePolicy: executionRouting.failurePolicy,
@@ -1339,11 +1332,17 @@ export class OpenMultiAgent {
       throw error
     }
     let semanticProfileRun: SemanticProfileRun | undefined
-    const builtInDecision = !customRouterSelected || routerDecision?.status === 'fallback'
+    const customRouterSelected = options?.executionRouter !== undefined
+      || this.hasConfiguredCustomExecutionRouter
+    const builtInSingle = routerDecision?.mode === 'single'
+      && (!customRouterSelected || routerDecision.status === 'fallback')
+    // The single-agent path would silently ignore these features, so they
+    // overrule the goal heuristic. A valid custom decision still wins.
+    const queueReasons = builtInSingle ? taskQueueReasons(this.config, options) : []
     const shouldProfile = executionRouting.strategy === 'hybrid'
-      && routerDecision?.mode === 'single'
+      && builtInSingle
+      && queueReasons.length === 0
       && !options?.abortSignal?.aborted
-      && builtInDecision
     if (shouldProfile) {
       const deterministicSingleDecision = routerDecision!
       const effectiveAgents = agentConfigs.map((agentConfig) =>
@@ -1405,11 +1404,11 @@ export class OpenMultiAgent {
               mode: 'team',
               reasons: ['planOnly policy requires coordinator planning without task execution.'],
             }
-          : taskQueuePolicy !== undefined && builtInDecision
+          : queueReasons.length > 0
             ? {
                 source: 'policy',
                 mode: 'team',
-                reasons: routerDecision!.reasons,
+                reasons: [...routerDecision!.reasons, ...queueReasons],
                 // Only when a custom router failed first.
                 ...(routerDecision!.status === 'fallback'
                   ? {
@@ -1590,8 +1589,8 @@ export class OpenMultiAgent {
     //
     // When the router selects Single, dispatching to one agent is faster and cheaper
     // than spinning up a coordinator for decomposition + synthesis. This path has no
-    // task queue: no checkpoint, no run lease, and no approval callbacks. The
-    // built-in heuristic therefore does not choose it for a run that uses those.
+    // task queue: no checkpoint, no run lease, and no approval callbacks. A Single
+    // from the built-in heuristic is therefore overruled for a run that uses those.
     //
     // The best-matching agent is selected via keyword affinity scoring
     // (same algorithm as the `capability-match` scheduler strategy).
