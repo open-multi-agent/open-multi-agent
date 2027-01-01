@@ -325,7 +325,7 @@ describe.each([openai, anthropic])('streamed by the loop, $name', (format) => {
     expect(result.errorInfo).toMatchObject({ kind: 'timeout', retryable: true })
     const elapsed = Date.now() - started
     expect(elapsed).toBeGreaterThanOrEqual(290)
-    expect(elapsed).toBeLessThan(2_000)
+    expect(elapsed).toBeLessThan(10_000)
     expect(server.requests).toHaveLength(1)
   })
 

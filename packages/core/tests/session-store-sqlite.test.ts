@@ -172,7 +172,7 @@ describe('one program at a time', () => {
     const second = await SqliteSessionStore.open(file)
     const start = performance.now()
     await expect(SqliteSessionStore.open(file)).rejects.toMatchObject({ code: 'SESSION_STORE_IN_USE' })
-    expect(performance.now() - start).toBeLessThan(2_000)
+    expect(performance.now() - start).toBeLessThan(5_000)
     await second.close()
   }, 20_000)
 

@@ -48,8 +48,16 @@ jobs:
           cache: npm
       - run: npm ci --ignore-scripts
       - run: npm test
+        env:
+          OMA_KILLS_APART: 1
+      - name: Run the random kills, which keep the machine too busy for other tests
+        working-directory: packages/core
+        run: npx vitest run tests/session-kills
       - name: Re-run core tests with zod resolved to the Zod 3 API
         run: npm run test:zod3 -w @open-multi-agent/core
+        env:
+          # The programs that they start would not see the other zod.
+          OMA_KILLS_APART: 1
 
   coverage:
     runs-on: ubuntu-latest
@@ -65,6 +73,8 @@ jobs:
           cache: npm
       - run: npm ci --ignore-scripts
       - run: npm run test:coverage
+        env:
+          OMA_KILLS_APART: 1
       - uses: codecov/codecov-action@v5
         with:
           use_oidc: true
@@ -319,8 +329,9 @@ jobs:
       - run: npm ci --ignore-scripts
       - name: Run the tests
         working-directory: packages/core
-        run: npx vitest run tests/${{ matrix.tests }} --exclude "**/session-kills*" --testTimeout 20000
+        run: npx vitest run tests/${{ matrix.tests }}
         env:
+          OMA_KILLS_APART: 1
           # The default one on Windows is on a disk that takes ten times as long to sync.
           TEMP: ${{ runner.temp }}
       - name: Run the random kills, which keep the machine too busy for other tests
