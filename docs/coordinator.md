@@ -128,11 +128,19 @@ The built-in `DeterministicRouter` returns Single when `isSimpleGoal(goal)` hold
 
 The patterns are deliberately conservative. They fire on imperative directives ("coordinate the team"), not descriptive uses ("how do pods coordinate state"). The full policy, including its honest language-coverage tiers, is in [execution routing](execution-routing.md#built-in-deterministic-policy).
 
+**When a simple goal still gets a plan.** The short circuit has no task queue, so it cannot save a checkpoint, take a [run store](run-store.md) lease, or call the plan, round, and dispatch gates. A Single decision from the built-in router is therefore overruled when the run has any of these:
+
+- a [checkpoint](checkpoint.md), from the call or from the orchestrator default (`checkpoint: false` or `enabled: false` on the call turns the default off);
+- a run store, from the call or from the orchestrator default (`runStore: false` on the call turns it off);
+- `onPlanReady`, `onTaskDispatch`, or `onApproval`.
+
+The run then gets a coordinator plan, and `routingDecision` is `source: 'policy'`, `mode: 'team'`, with a reason for each feature that required it. That is two more model calls than the short circuit (decomposition and synthesis), made with the coordinator's provider. `mode: 'single'`, a degraded `preferred` declaration, and a valid decision from your own `executionRouter` still select the short circuit, and then these features do not apply. `onToolCall` alone does not count: the short circuit calls it too.
+
 **What the short circuit changes.** `selectBestAgent()` picks one roster agent by two-directional keyword affinity, matching the `capability-match` scheduler strategy, with ties broken by ascending agent name. Then:
 
 - No coordinator call happens, so no decomposition and no synthesis. Token usage covers the single agent only.
 - `delegate_to_agent` is **not registered**. Only pool workers get it, and the short circuit builds the agent directly. A goal that needs one agent to hand off to another must not take this path; force `mode: 'team'` or declare governance roles.
-- `onPlanReady` never fires, because there is no plan.
+- `onPlanReady`, `onTaskDispatch`, and `onApproval` never fire, because there is no plan and no task queue. For the same reason no checkpoint is saved, no run lease is taken, and `onToolCall` cannot `suspend`.
 - `revealCoordinator` is ignored.
 - The result still looks like a team run: `tasks` contains one synthetic record with id `short-circuit`, title `Short-circuit: <agent>`, and that agent as assignee, and `agentResults` is keyed by the agent's name.
 - Model routing matches with `phase: 'short-circuit'`.
@@ -143,7 +151,7 @@ To bypass it, pass `mode: 'team'`, set `planOnly: true`, or declare `governanceI
 
 `planOnly: true` runs decomposition and stops. No task agent runs, `tasks` comes back with every task `pending` and no metrics, `agentResults` holds only the decomposition call, and `planOnly: true` is set on the result. It also bypasses the short circuit, so a trivial goal still yields a real plan to inspect.
 
-`OrchestratorConfig.onPlanReady` receives the full `Task[]` after decomposition and before execution. It is reached only by this coordinator path: not by the short circuit, not by a declared-governance topology, and not by `runTasks()` or `runFromPlan()`. Returning `false` ends the run with `success: false` while still reporting the coordinator's decomposition tokens; returning `{ action: 'suspend' }` persists the exact plan for a later durable decision. With `planOnly: true`, a rejection wins and `planOnly` is unset on the result.
+`OrchestratorConfig.onPlanReady` receives the full `Task[]` after decomposition and before execution. Configuring it keeps the built-in router off the short circuit. It is reached only by this coordinator path: not by a short circuit you select yourself, not by a declared-governance topology, and not by `runTasks()` or `runFromPlan()`. Returning `false` ends the run with `success: false` while still reporting the coordinator's decomposition tokens; returning `{ action: 'suspend' }` persists the exact plan for a later durable decision. With `planOnly: true`, a rejection wins and `planOnly` is unset on the result.
 
 Configuring `onPlanReady` (or `onApproval`, or `planOnly`) also makes the scheduler auto-assign unassigned tasks before the gate runs, so a reviewer sees assignees rather than blanks.
 

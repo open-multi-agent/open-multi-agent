@@ -124,6 +124,11 @@ write and stops rather than finishing a cancelled run.
   `restore` acquire before any work at all; `runTeam` acquires after the
   coordinator has produced a plan and before the plan-approval boundary, so a
   `runTeam` call given a contended `runId` still spends the planning call.
+  The single-agent path of `runTeam` takes no lease and writes no run record.
+  With a run store configured, a short goal alone does not select it; `mode:
+  'single'`, a degraded `preferred` declaration, or your own `executionRouter`
+  still does. See
+  [the simple-goal short circuit](coordinator.md#the-simple-goal-short-circuit).
 - **At every checkpoint boundary.** The checkpoint write fences first: the run
   record is updated with the new checkpoint reference under the worker's token,
   and only then is the snapshot written. A rejected fence means no snapshot is

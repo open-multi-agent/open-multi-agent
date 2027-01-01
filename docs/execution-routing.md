@@ -10,15 +10,30 @@ Execution Routing decides the execution topology for an automatic `runTeam()` ca
 2. Declared governance topology or `preferredUnderBudget` degradation policy.
 3. The per-run or orchestrator-level custom `executionRouter`.
 4. The built-in `DeterministicRouter`.
-5. When `executionRouting.strategy` is `hybrid` and the default/fallback
-   deterministic result is Single, the semantic `TaskProfiler` and deterministic
-   semantic policy.
+5. When the default/fallback deterministic result is Single but the run has a
+   feature that needs the task queue: Team. These are a
+   [checkpoint](checkpoint.md), a [run store](run-store.md), `onPlanReady`,
+   `onTaskDispatch`, and `onApproval`.
+6. Otherwise, when `executionRouting.strategy` is `hybrid` and the
+   default/fallback deterministic result is Single, the semantic `TaskProfiler`
+   and deterministic semantic policy.
 
 Routers run only for automatic, non-`planOnly` topology selection. They never override an explicit mode, declared role topology, or governance budget policy. `governanceIntent: 'none'` retains automatic topology selection, while still counting as an explicit governance declaration for consequential-tool confirmation.
 
 A valid custom Router decision is final and is never reinterpreted by the
 Profiler. If a custom Router fails and its deterministic fallback selects
 Single, Hybrid routing may profile that fallback candidate.
+
+Step 5 exists because the Single path has no task queue, so it would silently
+ignore those features. The Profiler is not called, and the record is
+`source: 'policy'`, `mode: 'team'`. Its `reasons` are those of the overruled
+Single decision, then one per feature. When that decision was the fallback of a
+custom Router that failed, the record keeps `status: 'fallback'`,
+`requestedRouterVersion`, and `fallbackCode`. A deterministic Team decision is
+recorded as usual, with `source: 'router'`. A per-run `checkpoint: false` or
+`runStore: false` turns off an orchestrator default. To run a short goal on one
+Agent without these features, pass `mode: 'single'`. See
+[the simple-goal short circuit](coordinator.md#the-simple-goal-short-circuit).
 
 ## Hybrid semantic routing
 
@@ -123,8 +138,10 @@ The per-run router wins over the orchestrator router. A decision is valid only w
 
 The default `failurePolicy: 'fallback'` keeps routing infrastructure advisory.
 If a custom Router throws, rejects, times out, or returns an invalid decision,
-OMA falls back to `DeterministicRouter`. Profiler timeout, refusal, throw, or
-invalid structured output keeps that deterministic route.
+OMA falls back to `DeterministicRouter`, whose Single result is overruled when
+the run has a feature that needs the task queue ([step 5](#precedence)).
+Profiler timeout, refusal, throw, or invalid structured output keeps the
+deterministic route.
 
 Set `failurePolicy: 'fail'` to terminate instead. Profiler failures use
 `ROUTING_PROFILER_FAILED`; Router/Profiler deadlines use `ROUTING_TIMEOUT`.

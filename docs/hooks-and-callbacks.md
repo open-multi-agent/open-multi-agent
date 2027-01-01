@@ -95,7 +95,7 @@ All three approval gates return `ApprovalGateDecision`, which is `boolean | Tool
 (tasks: readonly Task[]) => ApprovalGateDecision | Promise<ApprovalGateDecision>
 ```
 
-Called once, after the coordinator decomposes the goal and before execution begins. Only the coordinator path of `runTeam()` reaches it: the simple-goal short circuit returns earlier, the declared-governance topology takes a different branch, and `runAgent()`, `runTasks()`, and `runFromPlan()` never call it.
+Called once, after the coordinator decomposes the goal and before execution begins. Only the coordinator path of `runTeam()` reaches it. Configuring it makes `runTeam()` plan a short goal too, instead of taking the [simple-goal short circuit](coordinator.md#the-simple-goal-short-circuit); so do `onTaskDispatch` and `onApproval`. It is not called when `mode: 'single'`, a degraded `preferred` declaration, or your own `executionRouter` selects the short circuit, nor for a declared-governance topology. `runAgent()`, `runTasks()`, and `runFromPlan()` never call it.
 
 `deny` ends the run with `status.code: 'rejected'`; a thrown callback is treated the same way but records the classified callback error instead. `suspend` persists the exact plan as an approval request and returns a `suspended` result with `pendingApprovals`. With `planOnly: true` the gate still runs and a denial wins: the result is `success: false` and `planOnly` is unset. Do not mutate the `Task` objects passed in; they are live queue state.
 

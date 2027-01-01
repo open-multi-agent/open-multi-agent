@@ -719,7 +719,9 @@ without pretending every choice came from a router:
 - `override` — the caller supplied `mode`;
 - `declared` — structured governance roles selected the team topology;
 - `policy` — framework policy selected the topology, including
-  `preferredUnderBudget: 'degrade'` and `planOnly`;
+  `preferredUnderBudget: 'degrade'`, `planOnly`, and a simple goal whose
+  checkpoint, run store, or approval callback
+  [needs the task queue](execution-routing.md#precedence);
 - `router` — automatic routing ran; `routerVersion` identifies that router;
 - `legacy-deterministic` — reserved for serialized or compatibility paths that
   bypass an `ExecutionRouter`. Current `runTeam()` auto routing passes through

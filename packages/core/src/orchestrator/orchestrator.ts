@@ -179,6 +179,7 @@ import {
   isLeafTask,
 } from './agent-config.js'
 import { selectBestAgent } from './short-circuit.js'
+import { enabledCheckpointOptions, taskQueueReasons } from './task-queue-policy.js'
 import {
   buildRoutingContext,
   DeterministicRouter,
@@ -1209,6 +1210,11 @@ export class OpenMultiAgent {
    * 6. The coordinator synthesises a final answer from all task outputs.
    * 7. A {@link TeamRunResult} is returned.
    *
+   * A short, single-action goal goes straight to one agent instead. That path
+   * has no task queue, so the goal heuristic does not choose it when the run
+   * has a checkpoint, a run store, `onPlanReady`, `onTaskDispatch`, or
+   * `onApproval`. Pass `mode: 'single'` to use it anyway, without those.
+   *
    * @param team - A team created via {@link createTeam} (or `new Team(...)`).
    * @param goal - High-level natural-language goal for the team.
    */
@@ -1328,10 +1334,15 @@ export class OpenMultiAgent {
     let semanticProfileRun: SemanticProfileRun | undefined
     const customRouterSelected = options?.executionRouter !== undefined
       || this.hasConfiguredCustomExecutionRouter
-    const shouldProfile = executionRouting.strategy === 'hybrid'
-      && routerDecision?.mode === 'single'
-      && !options?.abortSignal?.aborted
+    const builtInSingle = routerDecision?.mode === 'single'
       && (!customRouterSelected || routerDecision.status === 'fallback')
+    // The single-agent path would silently ignore these features, so they
+    // overrule the goal heuristic. A valid custom decision still wins.
+    const queueReasons = builtInSingle ? taskQueueReasons(this.config, options) : []
+    const shouldProfile = executionRouting.strategy === 'hybrid'
+      && builtInSingle
+      && queueReasons.length === 0
+      && !options?.abortSignal?.aborted
     if (shouldProfile) {
       const deterministicSingleDecision = routerDecision!
       const effectiveAgents = agentConfigs.map((agentConfig) =>
@@ -1393,6 +1404,20 @@ export class OpenMultiAgent {
               mode: 'team',
               reasons: ['planOnly policy requires coordinator planning without task execution.'],
             }
+          : queueReasons.length > 0
+            ? {
+                source: 'policy',
+                mode: 'team',
+                reasons: [...routerDecision!.reasons, ...queueReasons],
+                // Only when a custom router failed first.
+                ...(routerDecision!.status === 'fallback'
+                  ? {
+                      status: 'fallback',
+                      requestedRouterVersion: routerDecision!.requestedRouterVersion,
+                      fallbackCode: routerDecision!.fallbackCode,
+                    }
+                  : {}),
+              }
           : {
               source: 'router',
               mode: routerDecision!.mode,
@@ -1563,7 +1588,9 @@ export class OpenMultiAgent {
     // Short-circuit: skip coordinator for simple, single-action goals.
     //
     // When the router selects Single, dispatching to one agent is faster and cheaper
-    // than spinning up a coordinator for decomposition + synthesis.
+    // than spinning up a coordinator for decomposition + synthesis. This path has no
+    // task queue: no checkpoint, no run lease, and no approval callbacks. A Single
+    // from the built-in heuristic is therefore overruled for a run that uses those.
     //
     // The best-matching agent is selected via keyword affinity scoring
     // (same algorithm as the `capability-match` scheduler strategy).
@@ -3481,9 +3508,8 @@ export class OpenMultiAgent {
     mode: CheckpointSnapshot['mode'],
     goal?: string,
   ): ActiveCheckpoint | undefined {
-    if (config === undefined || config === false) return undefined
-    const options = config === true ? {} : config
-    if (options.enabled === false) return undefined
+    const options = enabledCheckpointOptions(config)
+    if (!options) return undefined
 
     // The instance-level fallback store is shared across every run on this
     // orchestrator, so concurrent runs would overwrite each other at the
