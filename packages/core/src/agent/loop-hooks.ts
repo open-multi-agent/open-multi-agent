@@ -19,11 +19,13 @@ import type {
   TokenUsage,
 } from '../types.js'
 import { incompleteStreamError, LLMIdleTimeoutError } from '../errors.js'
+import type { ContextStrategyKind } from '../journal/events.js'
 import { honorsCallTransport, withCallTransport } from '../llm/call-transport.js'
 import { mergeAbortSignals } from '../utils/abort.js'
 import { estimateTokens } from '../utils/tokens.js'
 import { addUsage, callUsage } from '../utils/usage.js'
 import type { AgentBackend, RunResult } from './runner.js'
+import { findRewrite } from './stale-thinking.js'
 
 // ---------------------------------------------------------------------------
 // Hooks
@@ -50,6 +52,17 @@ export interface ModelCallUsage extends ModelCall {
   /** True when some of `usage` is an estimate, because the provider did not report it. */
   readonly estimated: boolean
   readonly outcome: 'completed' | 'failed' | 'cancelled'
+}
+
+/** What the loop did to shorten its history. */
+export interface Compaction {
+  /** One-based turn it made room for. */
+  readonly turn: number
+  readonly strategy: ContextStrategyKind
+  /** How many messages are gone, or are not what they were. */
+  readonly replaced: number
+  /** What the model is told instead of them, when a model summarized them. */
+  readonly summary?: string
 }
 
 /** Key under which an `Agent` hands its runner to the loop that continues with it. */
@@ -83,7 +96,11 @@ export type ModelCallPlan =
  * them ends the run with that error.
  *
  * With any of them set, a failed run also reports what it had reached: its
- * result carries the messages and tool calls so far, and not only the usage.
+ * result carries the messages and tool calls so far, and not only the usage. A
+ * conversation is then expected to go on from the history the loop has shortened,
+ * so a summary is in a checkpoint before the next model call, and neither
+ * summaries nor sliding windows spare the first user message for good. See
+ * `compaction.ts`.
  */
 export interface LoopHooks {
   /** Receives each piece of a response as it arrives. Makes the loop stream. */
@@ -98,15 +115,27 @@ export interface LoopHooks {
   /** A checkpoint that cannot be saved ends the run instead of being ignored. */
   readonly strictCheckpoints?: boolean
   /**
+   * Called right before each request to a model, and says what it is for. Whoever
+   * has new input can let a summary finish, because {@link beforeModelCall} is
+   * asked again after it. An answer would not know of that input.
+   */
+  readonly onModelCall?: (call: ModelCall) => void | Promise<void>
+  /**
    * Called after every model call that cost something, and awaited before the loop
    * goes on. The reports of a run add up to its `tokenUsage`, apart from what
    * delegated agents used. A call refused before it began is not reported.
    */
   readonly onModelUsage?: (usage: ModelCallUsage) => void | Promise<void>
   /**
-   * Asked before every model call, and again between a summary and the turn it
-   * made room for. A call repeated because the provider refused its response
-   * format is not asked about twice.
+   * Called when the loop has shortened its history. The next checkpoint is the
+   * first to hold the result. It follows at once when that had a price, and with
+   * the next step otherwise, so there can be several of these before it.
+   */
+  readonly onCompaction?: (compaction: Compaction) => void | Promise<void>
+  /**
+   * Asked before every model call, so also between a summary and whatever it made
+   * room for: another summary, or the turn. A call repeated because the provider
+   * refused its response format is not asked about twice.
    */
   readonly beforeModelCall?: (next: {
     readonly turn: number
@@ -133,8 +162,6 @@ export interface LoopHooks {
 
 /** The hooks of one run, with the state the loop keeps for them. */
 export class HookedRun {
-  /** Model calls started so far. */
-  calls = 0
   /** First error that came from a hook rather than from the model. */
   failure: { readonly error: unknown } | undefined
 
@@ -177,7 +204,7 @@ export class HookedRun {
         + 'Only the Anthropic and OpenAI-compatible adapters do.',
       ))
     }
-    this.calls++
+    await this.guard(() => this.hooks.onModelCall?.(call))
     const hooked = new HookedCall(
       this, this.adapter, call, this.agentName,
       call.purpose === 'answer' ? this.run.shortfall() : 0,
@@ -207,6 +234,25 @@ export class HookedRun {
 
   private async report(usage: ModelCallUsage): Promise<void> {
     await this.guard(() => this.hooks.onModelUsage?.(usage))
+  }
+
+  /** Report that a strategy made `after` of `before`. False when that is the same. */
+  async compacted(
+    turn: number,
+    strategy: ContextStrategyKind,
+    before: readonly LLMMessage[],
+    after: readonly LLMMessage[],
+    summary?: { readonly text: string; readonly replaced: number },
+  ): Promise<boolean> {
+    if (before === after || findRewrite(before, after) === null) return false
+    const left = new Set(after)
+    await this.guard(() => this.hooks.onCompaction?.({
+      turn,
+      strategy,
+      replaced: summary?.replaced ?? before.filter((message) => !left.has(message)).length,
+      ...(summary !== undefined ? { summary: summary.text } : {}),
+    }))
+    return true
   }
 }
 
