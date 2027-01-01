@@ -147,6 +147,11 @@ export function decode<T>(text: string): T {
   }
 }
 
+/** The same value as it will be read back, and out of the reach of whoever has the original. */
+export function copy<T>(value: T, what: string): T {
+  return decode<T>(encode(value, what))
+}
+
 export function encodeText(value: unknown, what: string): string {
   if (typeof value !== 'string') throw invalid(`${what} must be a string.`)
   return JSON.stringify(value)

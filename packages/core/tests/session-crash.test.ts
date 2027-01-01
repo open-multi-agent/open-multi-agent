@@ -126,9 +126,9 @@ describe('killed on purpose', () => {
 
     const second = await start(at)
     const unread = [{ id: 'm-2', words: 'and this', data: { files: [1] } }]
-    expect(await second.call('state')).toEqual({ doing: 'stopped', unread })
+    expect(await second.call('state')).toEqual({ doing: 'stopped', calls: [], spent: expect.any(Object), unread })
     expect(await second.call('stop')).toEqual(unread)
-    expect(await second.call('state')).toEqual({ doing: 'stopped', unread: [] })
+    expect(await second.call('state')).toEqual({ doing: 'stopped', calls: [], spent: expect.any(Object), unread: [] })
     await second.call('say', 'and this', { id: 'm-2' })
     await atRest(second)
     expect(starts(at)).toHaveLength(1)

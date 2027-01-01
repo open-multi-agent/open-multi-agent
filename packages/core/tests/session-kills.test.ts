@@ -86,7 +86,7 @@ async function oneRun(name: string): Promise<Tally> {
         moment()
         await sleep(Math.random() * 50)
       }
-      expect(await atRest(program)).toEqual({ doing: 'idle', unread: [] })
+      expect(await atRest(program)).toEqual({ doing: 'idle', calls: [], spent: expect.any(Object), unread: [] })
       moments = Infinity
       await program.call('close')
       finished = true
