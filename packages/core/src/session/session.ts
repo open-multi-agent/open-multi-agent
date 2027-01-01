@@ -31,7 +31,7 @@ import {
   type StoredEntry,
   type StoredQueued,
 } from './store.js'
-import { ToolCalls, type About } from './tool-calls.js'
+import { ToolCalls, lostAfter, type About } from './tool-calls.js'
 import {
   SessionError,
   type Answer,
@@ -320,7 +320,6 @@ export class LiveSession implements Session {
 
   /** Somebody answers an ask of this session, see {@link Asks.answer}. */
   async answer(id: string, kind: Answer['kind'], options?: AnswerOptions): Promise<boolean> {
-    this.#assertOpen()
     await this.#open()
     return this.#asks.answer(id, kind, options)
   }
@@ -508,7 +507,9 @@ export class LiveSession implements Session {
 
   /** The change that makes it go on, if it is at rest. */
   #awake(kept: Mirror): Change {
-    return this.#atRest(kept) ? { state: AWAKE } : {}
+    if (!this.#atRest(kept)) return {}
+    // What took the program down may have been mended, and is tried again.
+    return { state: AWAKE, ...(kept.loop?.lost ? { loop: { state: { ...kept.loop, lost: undefined } } } : {}) }
   }
 
   /**
@@ -695,6 +696,12 @@ export class LiveSession implements Session {
     this.#pushed = false
     const spent = total(this.#mirror.state)
     if (spent >= this.#budget) return new TokenBudgetExceededError(agent.name, spent, this.#budget)
+    // The model wants it again each time, and each time is paid for.
+    const deadly = this.#mirror.loop?.lost?.find((name, _i, all) => all.filter((other) => other === name).length >= MAX_CRASHES)
+    if (deadly !== undefined) {
+      return new SessionError('SESSION_KEEPS_CRASHING', `The program died ${MAX_CRASHES} times while the tool "${deadly}" `
+        + 'was at work, so the model is not asked again until somebody says so.')
+    }
     if (turn <= maxTurns) return undefined
     return new SessionError(MAX_TURNS, `Agent "${agent.name}" asked the model ${maxTurns} times `
       + 'in one round, which is its maxTurns, and there is still no answer.')
@@ -718,9 +725,8 @@ export class LiveSession implements Session {
       entries.push(this.#calls.entry(i, commit, { turn: loop.review?.turn, stopped: stopping }))
       return { call: pending.call, commit }
     })
-    const lost = new Set([...rest.lost ?? [], ...entries.flatMap(({ detail }) => detail!['unsure'] ? detail!['tool'] as string : [])])
     return entries.length === 0 ? undefined : {
-      entries, loop: { state: { ...rest, pendingToolCalls, ...(lost.size > 0 ? { lost: [...lost] } : {}) } },
+      entries, loop: { state: { ...rest, pendingToolCalls, lost: lostAfter(rest.lost, entries) } },
     }
   }
 
@@ -906,9 +912,9 @@ function total({ spent }: SessionState): number {
   return spent.input_tokens + spent.output_tokens
 }
 
-/** `maxTurns` counts from here. Only while no attempt is under way, which has a count of its own. */
+/** `maxTurns` and `lost` count from here. Only while no attempt is under way, which has a count of its own. */
 function countAnew({ loop }: Mirror): Change | undefined {
-  return loop && { loop: { state: { ...loop, turns: 0 } } }
+  return loop && { loop: { state: { ...loop, turns: 0, lost: undefined } } }
 }
 
 /** From here on the calls under way are not to be made again, whatever happens before they return. */

@@ -233,6 +233,15 @@ export class ToolCalls {
   }
 }
 
+/** See `LoopState.lost`: what it was, and what is stored with these entries. */
+export function lostAfter(lost: readonly string[] = [], entries: readonly NewEntry[]): readonly string[] | undefined {
+  const tools = (unsure: boolean): readonly string[] => entries.flatMap(({ kind, detail }) =>
+    kind === 'tool' && !detail!['stopped'] && Boolean(detail!['unsure']) === unsure ? detail!['tool'] as string : [])
+  const back = tools(false)
+  const next = [...lost.filter((name) => !back.includes(name)), ...new Set(tools(true))]
+  return next.length > 0 ? next : undefined
+}
+
 /** What the model is given for a call that it was not to make any more. */
 export function refused({ id, name }: ToolUseBlock): ToolResultBlock {
   return {

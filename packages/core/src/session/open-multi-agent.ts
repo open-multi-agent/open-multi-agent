@@ -56,6 +56,8 @@ export class OpenMultiAgent {
   readonly #nameless = new Set<LiveSession>()
   /** The ids of what they have asked and is settled, for whoever answers when they are gone. */
   readonly #settled = new Set<string>()
+  /** Answers that are being stored. */
+  readonly #answering = new Set<Promise<boolean>>()
   #closing: Promise<void> | undefined
 
   /** `timing` is there for tests. */
@@ -179,6 +181,8 @@ export class OpenMultiAgent {
   }
 
   async #close(): Promise<void> {
+    // What somebody has answered by now counts.
+    await Promise.allSettled(this.#answering)
     const sessions = [...this.#named.values(), ...this.#nameless]
     const results = await Promise.allSettled(sessions.map((session) => session.close()))
     const store = await this.#store?.catch(() => undefined)
@@ -207,12 +211,24 @@ export class OpenMultiAgent {
     return session
   }
 
-  async #answer(id: string, kind: Answer['kind'], options?: AnswerOptions): Promise<boolean> {
+  #answer(id: string, kind: Answer['kind'], options?: AnswerOptions): Promise<boolean> {
+    if (this.#closing) return Promise.reject(closedError())
+    const answering = this.#take(id, kind, options)
+    this.#answering.add(answering)
+    const stored = (): void => void this.#answering.delete(answering)
+    answering.then(stored, stored)
+    return answering
+  }
+
+  async #take(id: string, kind: Answer['kind'], options?: AnswerOptions): Promise<boolean> {
+    // Right away, because this may be closing by the time it is needed.
+    const store = this.#openStore()
+    store.catch(() => {})
     for (const session of this.#nameless) {
       if (await session.ask(id)) return session.answer(id, kind, options)
     }
     if (this.#settled.has(id)) return false
-    const ask = await (await this.#openStore()).ask(id)
+    const ask = await (await store).ask(id)
     if (ask === undefined) throw new SessionError('SESSION_ASK_UNKNOWN', `There is no ask "${id}".`)
     const session = this.#named.get(ask.session)
     if (session) return session.answer(id, kind, options)
@@ -223,7 +239,7 @@ export class OpenMultiAgent {
 
   /** Opened by the first who needs it, and again after a failure. */
   #openStore(): Promise<SessionStore> {
-    if (this.#closing) return Promise.reject(new SessionError('SESSION_CLOSED', 'This has been closed.'))
+    if (this.#closing) return Promise.reject(closedError())
     const { store } = this.#options
     return this.#store ??= Promise.resolve(
       typeof store === 'string' ? SqliteSessionStore.open(store) : store ?? new MemorySessionStore(),
@@ -232,4 +248,8 @@ export class OpenMultiAgent {
       throw error
     })
   }
+}
+
+function closedError(): SessionError {
+  return new SessionError('SESSION_CLOSED', 'This has been closed.')
 }

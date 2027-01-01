@@ -336,6 +336,40 @@ describe('a tool that takes the program down each time', () => {
     }
   }
 
+  it('is not one that was at work once, when the session gets on and the program dies again and again for other reasons', async () => {
+    const world = new World()
+    let [asked, deaths] = [0, 0]
+    for (;;) {
+      const program = new Program(world, 'killed')
+      await program.start()
+      const chat = new OpenMultiAgent({ store: program }).openSession('a', {
+        name: 'helper',
+        model: 'scripted-1',
+        adapter: scripted(async function* () {
+          // Every other call to the model is the last thing that a program does, and the next one makes it again.
+          if (++asked % 2 === 1 && asked > 1 && asked < 20) {
+            program.die()
+            await new Promise(() => {})
+          }
+          yield 'next'
+          return asked < 20 ? { calls: [[asked === 1 ? 'once' : 'works']] } : {}
+        }),
+        customTools: [
+          tool('once', () => { program.die(); return new Promise(() => {}) }),
+          tool('works', () => 'done'),
+        ],
+        onToolCall: () => ({ action: 'allow' }),
+      })
+      if (deaths === 0) await chat.say('go')
+      if (await Promise.race([program.ended.passed.then(() => false), atRest(chat).then(() => true)])) {
+        expect([deaths, await chat.state()]).toMatchObject([10, { doing: 'idle' }])
+        expect((await whole(chat)).flatMap((entry) => entry.kind === 'tool' ? entry.tool : [])).toEqual(['once', ...Array(9).fill('works')])
+        return
+      }
+      if (++deaths > 20) throw new Error('It goes on like that for ever.')
+    }
+  })
+
   it.each<[string, Partial<Tool>, readonly string[], number, number, SessionOptions?]>([
     ['and is called again by the session', { repeatable: true }, [], 1, 0],
     // It is told that nobody knows how far it got, which does not keep it from trying.

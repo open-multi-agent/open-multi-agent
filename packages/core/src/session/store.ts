@@ -193,7 +193,7 @@ export type LoopState = Omit<
   readonly stopping?: boolean
   /** Digest of the model, prompt, and tools behind the last answer in the context. */
   readonly setup?: string
-  /** Tools that were at work when the program died, until each has returned for once. */
+  /** Tools that were at work when the program died, once for each time, until they return. */
   readonly lost?: readonly string[]
   readonly review?: Review
   /**

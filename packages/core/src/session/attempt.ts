@@ -21,7 +21,7 @@ import type { CurrentAgent, LiveAgent } from './live-agent.js'
 import type { Change, Mirror } from './mirror.js'
 import { readCalls, readReply, reviewAfter, textOf, turnOf, type Reply, type TurnCall } from './on-turn.js'
 import type { CommitResult, LoopState, NewAsk, NewEntry, Review, StoredQueued } from './store.js'
-import { refused, type ToolCalls } from './tool-calls.js'
+import { lostAfter, refused, type ToolCalls } from './tool-calls.js'
 import { SessionError, type SessionEvent, type SessionOptions } from './types.js'
 
 /** What one model call cost. */
@@ -351,7 +351,7 @@ export class Attempt {
         },
         state: {
           ...(error ? { error: classifyRunFailure(error, { kind: config ? 'provider' : 'callback' }).errorInfo } : {}),
-          ...(kept.state.crashes > 0 && (ends || rest.lost === undefined) ? { crashes: 0 } : {}),
+          ...(kept.state.crashes > 0 ? { crashes: 0 } : {}),
         },
       }
     }, {
@@ -457,11 +457,7 @@ export class Attempt {
         : unwanted ? [...reached.conversationMessages, { role: 'user' as const, content: unwanted.map(({ call }) => refused(call)) }]
           : reached.conversationMessages
 
-      // One of these has taken the program down. Asking for it once more is no progress,
-      // or it could go on like that for ever, and each time is paid for.
-      const returned = entries.flatMap(({ kind, detail }) => kind === 'tool' ? detail!['tool'] as string : [])
-      const lost = (kept.loop?.lost ?? []).filter((name) => !returned.includes(name))
-      const progress = ends || (lost.length === 0 && (heard || returned.length > 0))
+      const progress = heard || entries.some(({ kind }) => kind === 'tool')
       return {
         dequeue: taking,
         entries,
@@ -471,7 +467,7 @@ export class Attempt {
         loop: ends ? null : {
           state: {
             ...this.#loopState(reached, kept.loop, heard ? setup : notes.setup),
-            ...(lost.length > 0 ? { lost } : {}),
+            lost: lostAfter(kept.loop?.lost, entries),
             review: reviewAfter(kept.loop?.review, { said: said.length > 0, nudged: nudge !== undefined, heard }),
             ...(asks ? { answer } : {}),
           },

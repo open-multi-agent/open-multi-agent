@@ -674,6 +674,25 @@ describe('after a restart', () => {
     expect((await third.oma.asks({ all: true })).items.map(({ state }) => state)).toEqual(['refused', 'done'])
   })
 
+  it('an answer that was given before the program closes counts, however close', async () => {
+    const [llm, other] = [await model(use(['send', { to: 'lin' }])), await model(use(['send', { to: 'wu' }]))]
+    const { sent, send } = post()
+    const { oma, heard } = office()
+    const more = { customTools: [send], onToolCall: suspend() }
+    for (const chat of [oma.openSession('a', agentFor(llm, more)), oma.openSession(agentFor(other, more))]) {
+      await chat.say('write')
+      await atRest(chat)
+    }
+    const [lin, wu] = heard.map(({ id }) => id) as [string, string]
+    const answers = [oma.approve(lin), oma.reject(lin), oma.approve(wu), oma.cancel(wu)]
+    const closing = oma.close()
+    expect(await Promise.all(answers)).toEqual([true, false, true, true])
+    await closing
+    expect(heard.filter(({ id }) => id === lin).map(({ state }) => state)).toEqual(['waiting', 'doing', 'done'])
+    expect(heard.filter(({ id }) => id === wu).at(-1)!.state).toBe('cancelled')
+    expect(sent.map(({ to }) => to)).toEqual(['lin'])
+  })
+
   it('what somebody agreed to has been waited for when the program closes', async () => {
     const llm = await model(use(['send', { to: 'lin' }]))
     const { send } = post({}, async ({ abortSignal }) => { await sleep(60); return String(abortSignal!.aborted) })
