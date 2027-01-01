@@ -551,8 +551,10 @@ export class LiveSession implements Session {
 
   /**
    * Tool calls that did not end the usual way. Those that somebody stopped get a
-   * result that says so, and are not made again. Others that came back after the
-   * loop had gone get the result they came back with. The rest is made again.
+   * result that says so, and are not made again. Others that were done after the
+   * loop had gone get their result. The rest is made again. That includes a call
+   * that failed after it had been told to stop, because such an error only says
+   * that it was interrupted.
    */
   #settleCalls({ loop }: Mirror): Change | undefined {
     if (!loop?.pendingToolCalls) return undefined

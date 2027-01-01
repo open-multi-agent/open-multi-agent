@@ -13,7 +13,7 @@ import { relative } from 'path'
 import { z } from 'zod'
 import type { ToolResult } from '../../types.js'
 import { defineTool } from '../framework.js'
-import { collectFiles } from './fs-walk.js'
+import { collectFiles, interruptedSearch } from './fs-walk.js'
 import { defaultWorkspaceDir, resolvePathWithinCwd } from './path-safety.js'
 
 // ---------------------------------------------------------------------------
@@ -124,6 +124,8 @@ async function runRipgrep(
   searchPath: string,
   options: SearchOptions,
 ): Promise<ToolResult> {
+  // No abort event comes for a signal that has aborted already.
+  if (options.signal?.aborted) return interruptedSearch()
   const args = [
     '--line-number',
     '--no-heading',
@@ -156,6 +158,11 @@ async function runRipgrep(
     child.on('close', (code: number | null) => {
       if (options.signal !== undefined) {
         options.signal.removeEventListener('abort', onAbort)
+      }
+      // Killed by `onAbort`. A search that had ended by itself has an exit code.
+      if (code === null && options.signal?.aborted) {
+        resolve(interruptedSearch())
+        return
       }
       const output = Buffer.concat(chunks).toString('utf8').trimEnd()
 
@@ -217,7 +224,7 @@ async function runNodeSearch(
   options: SearchOptions,
 ): Promise<ToolResult> {
   // Collect files
-  let files: string[]
+  let files: string[] | undefined
   try {
     const info = await stat(searchPath)
     if (info.isFile()) {
@@ -235,11 +242,13 @@ async function runNodeSearch(
     }
   }
 
+  if (files === undefined) return interruptedSearch()
+
   const matches: MatchLine[] = []
 
   for (const file of files) {
-    if (options.signal?.aborted === true) break
     if (matches.length >= options.maxResults) break
+    if (options.signal?.aborted === true) return interruptedSearch()
 
     let fileContent: string
     try {

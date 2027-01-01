@@ -546,6 +546,11 @@ name must then appear in `tools`.
 not read `customTools`; register the tool on that registry, or call
 `agent.addTool()`, instead.
 
+A tool that ends early because `context.abortSignal` aborted should return
+`isError: true`. `restore()` makes such a call again, while part of a result
+without it counts as done. `glob` and `grep` do this: an aborted search returns
+an error, never what it had found so far.
+
 ### Tool primitives
 
 The orchestrator builds each agent's registry and executor for you. The same

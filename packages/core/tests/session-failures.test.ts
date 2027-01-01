@@ -10,7 +10,7 @@ import { OpenMultiAgent } from '../src/session/open-multi-agent.js'
 import { isPassing, retryDelay } from '../src/session/retry.js'
 import { SqliteSessionStore } from '../src/session/sqlite-store.js'
 import { SessionStoreError, type SessionChange } from '../src/session/store.js'
-import type { State } from '../src/session/types.js'
+import type { State, ToolContext } from '../src/session/types.js'
 import type { TraceErrorKind } from '../src/types.js'
 import {
   agentFor, answer, atRest, countingFetch, follow, lines, stored, tool, until, use, type Followed,
@@ -467,6 +467,27 @@ describe('when nothing can be stored', () => {
     expect(await chat.state()).toEqual({ doing: 'stopped', unread: [] })
   })
 
+  it('makes a call again that failed because the disk did, as the same call', async () => {
+    const ids: string[] = []
+    const work = tool('work', (_input, { callId, abortSignal }) => new Promise((resolve) => {
+      ids.push(callId)
+      if (ids.length > 1) return resolve('all of it')
+      abortSignal!.addEventListener('abort', () => resolve({ data: 'interrupted', isError: true }))
+    }))
+    const llm = await lab.model((_messages, n) => (n === 0 ? use(['work']) : answer('ok')))
+    const chat = lab.program().openSession('a', agentFor(llm, { customTools: [work] }))
+    await chat.say('go')
+    await until('the tool runs', () => ids.length === 1)
+    const disk = breakDisk(() => true)
+    await expect(chat.say('and this')).rejects.toMatchObject({ code: 'SESSION_STORE_FULL' })
+    expect((await atRest(chat)).doing).toBe('failed')
+    disk.mend()
+    await chat.goOn()
+    expect((await atRest(chat)).doing).toBe('idle')
+    expect(ids).toEqual([ids[0], ids[0]])
+    expect(llm.asked()[1]!.at(-1)).toBe('user: [all of it]')
+  })
+
   it('still says what became of a stopped call when starting over only works the second time', async () => {
     const llm = await lab.model((_messages, n) => (n === 0 ? use(['work']) : answer('ok')))
     const work = vi.fn((_input: unknown, { abortSignal }: { abortSignal?: AbortSignal }) => new Promise((resolve) => {
@@ -547,9 +568,9 @@ describe('closing', () => {
     await expect(stored(lab.file, 'a')).rejects.toThrow('no session')
   })
 
-  it('keeps the result of a tool that comes back in time, as it came, and makes the others again', async () => {
+  it('keeps the result of a tool that finishes in time, and makes the others again', async () => {
     const work = vi.fn((_input: unknown, { abortSignal }: { abortSignal?: AbortSignal }) => new Promise((resolve) => {
-      abortSignal!.addEventListener('abort', () => resolve({ data: 'left at page 3', isError: true }))
+      abortSignal!.addEventListener('abort', () => resolve('saved'))
     }))
     const held = gate()
     const deaf = vi.fn(async () => { await held.passed; return 'too late' })
@@ -565,7 +586,7 @@ describe('closing', () => {
     await sleep(20)
 
     const kept = await stored(lab.file, 'a')
-    expect(lines(kept.history)).toEqual(['said go', 'tool work: left at page 3'])
+    expect(lines(kept.history)).toEqual(['said go', 'tool work: saved'])
     expect(kept.record).toMatchObject({ closedCleanly: true, crashes: 0, stopped: false })
     expect(seen.told()).toEqual([])
 
@@ -573,7 +594,42 @@ describe('closing', () => {
     await atRest(lab.program().openSession('a', agent))
     expect(work).toHaveBeenCalledTimes(1)
     expect(deaf).toHaveBeenCalledTimes(2)
-    expect(llm.asked()[1]!.at(-1)).toBe('user: [left at page 3] + [in time]')
+    expect(llm.asked()[1]!.at(-1)).toBe('user: [saved] + [in time]')
+  })
+
+  it('makes a call again that failed only because it was told to stop, as the same call', async () => {
+    const ids: string[] = []
+    const cutOff = vi.fn((_input: unknown, { callId, abortSignal }: ToolContext) => new Promise((resolve) => {
+      ids.push(callId)
+      if (ids.length > 1) return resolve('all of it')
+      abortSignal!.addEventListener('abort', () => resolve({ data: 'interrupted', isError: true }))
+    }))
+    const held = gate()
+    const broken = vi.fn(async () => ({ data: 'no such file', isError: true }))
+    // Does not listen, and gets done all the same.
+    const waits = vi.fn(async () => { await held.passed; return { data: 'done', isError: false } })
+    const llm = await lab.model((_messages, n) => (n === 0 ? use(['cut off'], ['broken'], ['waits']) : answer('ok')))
+    const agent = agentFor(llm, {
+      customTools: [tool('cut off', cutOff), tool('broken', broken), tool('waits', waits)],
+    })
+    const first = lab.program()
+    await first.openSession('a', agent).say('go')
+    await until('the tools run', () => waits.mock.calls.length === 1)
+    await sleep(10)
+    const closing = first.close()
+    held.open()
+    await closing
+    expect(lines((await stored(lab.file, 'a')).history))
+      .toEqual(['said go', 'tool broken: no such file', 'tool waits: done'])
+
+    const second = lab.program()
+    await atRest(second.openSession('a', agent))
+    await second.close()
+    expect([cutOff, broken, waits].map(({ mock }) => mock.calls.length)).toEqual([2, 1, 1])
+    expect(ids[1]).toBe(ids[0])
+    expect(llm.asked()[1]!.at(-1)).toBe('user: [all of it] + [no such file] + [done]')
+    expect(lines((await stored(lab.file, 'a')).history))
+      .toEqual(['said go', 'tool broken: no such file', 'tool waits: done', 'tool cut off: all of it', 'answer ok'])
   })
 
   it('does not count as a crash, however often', async () => {

@@ -67,6 +67,30 @@ describe('grep (ripgrep path)', () => {
     expect(result.data).toBe('only.txt:1:hit')
   })
 
+  it('reports a search that was killed, before or after it began, and not what it had found', async () => {
+    const controller = new AbortController()
+    spawnMock.mockImplementation((_cmd: string, args: string[]) => {
+      if (args.includes('--version')) return fakeRg(args)
+      const child = Object.assign(new EventEmitter(), {
+        stdout: new EventEmitter(),
+        stderr: new EventEmitter(),
+        // What Node reports for a process that died from a signal.
+        kill: () => child.emit('close', null),
+      })
+      setImmediate(() => {
+        child.stdout.emit('data', Buffer.from('f1.txt:1:hit\n'))
+        controller.abort()
+      })
+      return child
+    })
+    const interrupted = { data: expect.stringContaining('interrupted before it had looked at every file'), isError: true }
+    const aborting = { ...context, abortSignal: controller.signal }
+    expect(await grepTool.execute({ pattern: 'hit', path: tmpDir }, aborting)).toEqual(interrupted)
+    spawnMock.mockClear()
+    expect(await grepTool.execute({ pattern: 'hit', path: tmpDir }, aborting)).toEqual(interrupted)
+    expect(spawnMock).not.toHaveBeenCalled()
+  })
+
   it('leaves output below the cap unchanged', async () => {
     const result = await grepTool.execute({ pattern: 'hit', path: tmpDir, maxResults: 50 }, context)
 

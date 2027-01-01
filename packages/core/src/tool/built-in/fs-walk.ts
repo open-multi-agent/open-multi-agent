@@ -7,6 +7,7 @@
 
 import { lstat, readdir } from 'fs/promises'
 import { join, relative, sep } from 'path'
+import type { ToolResult } from '../../types.js'
 
 /** Directories that are almost never useful to traverse for code search. */
 export const SKIP_DIRS = new Set([
@@ -31,19 +32,32 @@ export interface CollectFilesOptions {
 
 /**
  * Recursively walk `dir` and return file paths, honouring {@link SKIP_DIRS}
- * and an optional filename glob pattern.
+ * and an optional filename glob pattern. Returns nothing when `signal` aborted
+ * before everything had been looked at.
  */
 export async function collectFiles(
   dir: string,
   glob: string | undefined,
   signal: AbortSignal | undefined,
   options?: CollectFilesOptions,
-): Promise<string[]> {
+): Promise<string[] | undefined> {
   const results: string[] = []
-  await walk(dir, glob, options?.globBase ?? dir, results, signal, options?.maxFiles)
-  return results
+  const finished = await walk(dir, glob, options?.globBase ?? dir, results, signal, options?.maxFiles)
+  return finished ? results : undefined
 }
 
+/**
+ * What a search returns when it was aborted before it had finished. Not what it
+ * had found by then: nothing would tell that from a full result.
+ */
+export function interruptedSearch(): ToolResult {
+  return {
+    data: 'The search was interrupted before it had looked at every file, so it has no result.',
+    isError: true,
+  }
+}
+
+/** Returns false when it was aborted with something left to look at. */
 async function walk(
   dir: string,
   glob: string | undefined,
@@ -51,20 +65,20 @@ async function walk(
   results: string[],
   signal: AbortSignal | undefined,
   maxFiles: number | undefined,
-): Promise<void> {
-  if (signal?.aborted === true) return
-  if (maxFiles !== undefined && results.length >= maxFiles) return
+): Promise<boolean> {
+  if (maxFiles !== undefined && results.length >= maxFiles) return true
+  if (signal?.aborted === true) return false
 
   let entryNames: string[]
   try {
     entryNames = await readdir(dir, { encoding: 'utf8' })
   } catch {
-    return
+    return true
   }
 
   for (const entryName of entryNames) {
-    if (signal !== undefined && signal.aborted) return
-    if (maxFiles !== undefined && results.length >= maxFiles) return
+    if (maxFiles !== undefined && results.length >= maxFiles) return true
+    if (signal !== undefined && signal.aborted) return false
 
     const fullPath = join(dir, entryName)
 
@@ -79,7 +93,7 @@ async function walk(
       continue
     } else if (entryInfo.isDirectory()) {
       if (!SKIP_DIRS.has(entryName)) {
-        await walk(fullPath, glob, globBase, results, signal, maxFiles)
+        if (!await walk(fullPath, glob, globBase, results, signal, maxFiles)) return false
       }
     } else if (entryInfo.isFile()) {
       if (glob === undefined || matchesGlob(relative(globBase, fullPath), glob)) {
@@ -87,6 +101,7 @@ async function walk(
       }
     }
   }
+  return true
 }
 /**
  * Match a file path against a glob the way ripgrep's `--glob` does for the

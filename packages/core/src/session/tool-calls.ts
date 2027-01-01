@@ -28,8 +28,15 @@ interface Call {
    * it was not, and `unknown` when that was up to a program that has died since.
    */
   startedAt: number | 'unknown' | undefined
+  /** What the tool gave back. */
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   result?: ToolResult<any>
+  /**
+   * What it gave back instead, when that was an error and came after it had been
+   * told to stop. The runner does not take that for a result either.
+   */
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  cutOff?: ToolResult<any>
 }
 
 /** What a session tells a tool beyond what every tool is told. */
@@ -46,14 +53,15 @@ export class ToolCalls {
 
   /**
    * Get ready to make these calls, under the ids they were stored with or new
-   * ones. Calls that are known already keep what came of them.
+   * ones. Calls that are known already keep their result, if they got that far.
    */
   expect(pending: readonly PendingToolCallCheckpoint[], ids?: readonly string[]): readonly string[] {
     this.#calls = pending.map(({ call: block }, i): Call => {
       const id = ids?.[i]
       if (id === undefined) return { id: randomUUID(), block, taken: false, startedAt: undefined }
       const known = this.#calls.find((earlier) => earlier.id === id)
-      return { id, block, taken: false, startedAt: known ? known.startedAt : 'unknown', result: known?.result }
+      const settled = known && (known.result !== undefined || known.startedAt === undefined)
+      return { id, block, taken: false, startedAt: settled ? known.startedAt : 'unknown', result: known?.result }
     })
     return this.#calls.map(({ id }) => id)
   }
@@ -72,7 +80,7 @@ export class ToolCalls {
     if (call) call.startedAt = Date.now()
   }
 
-  /** What a tool gave back although the loop did not take it, because it had been told to stop. */
+  /** The result of a tool that the loop did not take, because it was gone by then. */
   returned(index: number): ToolCallCommitCheckpoint | undefined {
     const call = this.#calls[index]
     if (typeof call?.startedAt !== 'number' || call.result === undefined) return undefined
@@ -86,11 +94,10 @@ export class ToolCalls {
     if (call.startedAt === undefined) {
       return commitOf(call, `Tool "${name}" was stopped by the user before it began. Nothing was done.`, true)
     }
-    const last = this.returned(index)?.record.output
-    const more = last ? ` It ended with: ${last}`
-      : typeof call.startedAt === 'number' && call.result === undefined
-        ? ' It did not stop when it was told to, so it may still be running.'
-        : ''
+    const last = call.result ?? call.cutOff
+    const more = call.startedAt === 'unknown' ? ''
+      : last ? ` It ended with: ${toolResultText(modelOutputFromToolResult(last))}`
+        : ' It did not stop when it was told to, so it may still be running.'
     return commitOf(call, `Tool "${name}" was stopped by the user before it was done. Part of its work may have been done.${more}`, true)
   }
 
@@ -168,6 +175,9 @@ export class SessionToolExecutor extends ToolExecutor {
     const told: ToolContext = {
       ...context, ...about, ...(credentials !== undefined ? { credentials } : {}),
     }
-    return call.result = await super.execute(toolName, input, told, options)
+    const result = await super.execute(toolName, input, told, options)
+    if (result.isError && context.abortSignal?.aborted) call.cutOff = result
+    else call.result = result
+    return result
   }
 }
