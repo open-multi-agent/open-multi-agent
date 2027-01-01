@@ -165,10 +165,13 @@ async function runRipgrep(
         return
       }
       const output = Buffer.concat(chunks).toString('utf8').trimEnd()
+      const errMsg = Buffer.concat(errChunks).toString('utf8').trim()
 
-      // rg exit code 1 = no matches (not an error)
-      if (code !== 0 && code !== 1) {
-        const errMsg = Buffer.concat(errChunks).toString('utf8').trim()
+      // rg exit code 1 = no matches (not an error). It exits with 2 as soon as
+      // one path could not be read, even when it searched the rest and printed
+      // matches, so 2 is only a failure when there is no output.
+      const partial = code === 2 && output.length > 0
+      if (code !== 0 && code !== 1 && !partial) {
         resolve({
           data: `ripgrep failed (exit ${code}): ${errMsg}`,
           isError: true,
@@ -188,8 +191,11 @@ async function runRipgrep(
         lines.length >= options.maxResults
           ? `\n\n(results capped at ${options.maxResults}; use maxResults to raise the limit)`
           : ''
+      const partialNote = partial
+        ? `\n\n(some paths could not be searched: ${errMsg.split('\n')[0]})`
+        : ''
       resolve({
-        data: lines.join('\n') + truncationNote,
+        data: lines.join('\n') + truncationNote + partialNote,
         isError: false,
       })
     })
