@@ -220,7 +220,6 @@ export class JournalRecorder {
   private chain: Promise<void> = Promise.resolve()
 
   private readonly lineage = new WeakMap<ContentBlock, BlockLineage>()
-  private readonly toolCallSeqs = new Map<string, number>()
 
   private constructor(options: JournalRecorderOptions, startSeq: number) {
     this.journal = options.journal
@@ -345,16 +344,6 @@ export class JournalRecorder {
     const entry: BlockLineage = { seqs: null, hash: canonicalContentHash(block) }
     this.lineage.set(block, entry)
     return entry.hash!
-  }
-
-  /** Remember which `tool/call` event announced `toolCallId`. */
-  recordToolCallSeq(toolCallId: string, seq: number): void {
-    this.toolCallSeqs.set(toolCallId, seq)
-  }
-
-  /** Sequence of the `tool/call` event for `toolCallId`, when this run emitted one. */
-  toolCallSeq(toolCallId: string): number | undefined {
-    return this.toolCallSeqs.get(toolCallId)
   }
 
   // -------------------------------------------------------------------------
