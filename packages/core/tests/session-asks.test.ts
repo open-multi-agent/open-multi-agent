@@ -740,6 +740,18 @@ describe('after a crash', () => {
       expect([world.sent, world.written.acts.size]).toEqual([['a'], 0])
     })
 
+    it('also when the program closes at that very moment, and the next one has to say it', async () => {
+      const world = await leftBehind(true)
+      const program = new Program(world, { tool: again })
+      const resuming = program.asksOf.resume()
+      await program.answer('cancelled')
+      program.asksOf.leave()
+      await Promise.all([resuming, program.asksOf.quiet()])
+      expect(world.state()).toBe('doing')
+      await open(world, { tool: again })
+      expect(world.written.asks.get('a')).toMatchObject({ state: 'cancelled', result: { words: perhaps } })
+    })
+
     it('and the next program knows, when this one has died before it did it again', async () => {
       const world = await leftBehind(true)
       const program = new Program(world, { tool: again })

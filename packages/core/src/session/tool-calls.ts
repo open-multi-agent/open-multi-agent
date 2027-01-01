@@ -233,10 +233,10 @@ export class ToolCalls {
   }
 }
 
-/** See `LoopState.lost`: what it was, and what is stored with these entries. */
+/** What `LoopState.lost` is once these entries are stored. */
 export function lostAfter(lost: readonly string[] = [], entries: readonly NewEntry[]): readonly string[] | undefined {
   const tools = (unsure: boolean): readonly string[] => entries.flatMap(({ kind, detail }) =>
-    kind === 'tool' && !detail!['stopped'] && Boolean(detail!['unsure']) === unsure ? detail!['tool'] as string : [])
+    kind === 'tool' && Boolean(detail!['unsure']) === unsure ? detail!['tool'] as string : [])
   const back = tools(false)
   const next = [...lost.filter((name) => !back.includes(name)), ...new Set(tools(true))]
   return next.length > 0 ? next : undefined

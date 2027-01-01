@@ -370,6 +370,35 @@ describe('a tool that takes the program down each time', () => {
     }
   })
 
+  it('is not one that has returned in between', async () => {
+    const world = new World()
+    // Eight deaths in one round, and after the fourth it works for once.
+    for (let deaths = 0; ;) {
+      const program = new Program(world, 'killed')
+      await program.start()
+      const chat = new OpenMultiAgent({ store: program }).openSession('a', {
+        name: 'helper',
+        model: 'scripted-1',
+        adapter: scripted(async function* () {
+          yield 'again'
+          return deaths < 8 ? { calls: [['at times']] } : {}
+        }),
+        customTools: [tool('at times', () => {
+          if (deaths === 4 && world.letters.push('works') === 1) return 'done'
+          program.die()
+          return new Promise(() => {})
+        })],
+        onToolCall: () => ({ action: 'allow' }),
+      })
+      if (deaths === 0) await chat.say('go')
+      if (await Promise.race([program.ended.passed.then(() => false), atRest(chat).then(() => true)])) {
+        expect([deaths, await chat.state()]).toMatchObject([8, { doing: 'idle' }])
+        return
+      }
+      if (++deaths > 20) throw new Error('It goes on like that for ever.')
+    }
+  })
+
   it.each<[string, Partial<Tool>, readonly string[], number, number, SessionOptions?]>([
     ['and is called again by the session', { repeatable: true }, [], 1, 0],
     // It is told that nobody knows how far it got, which does not keep it from trying.

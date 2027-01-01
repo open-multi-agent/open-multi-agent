@@ -144,7 +144,14 @@ describe('a call that somebody has to agree to', () => {
     const llm = await model(use(['send', { to: 'lin' }]))
     const carried: unknown[] = []
     const execute = vi.fn()
-    const send = tool('send', execute, { carryOut: async (given, { callId }) => { carried.push([given, callId]); return { data: { ok: 1 }, modelOutput: 'sent both' } } })
+    const send = tool('send', execute, {
+      carryOut: async (given, { callId }) => {
+        carried.push([structuredClone(given), callId])
+        // What it does to it is its own business.
+        Object.assign(given, { to: 'somebody else' })
+        return { data: { ok: 1 }, modelOutput: 'sent both' }
+      },
+    })
     const { oma } = office()
     const chat = oma.openSession('a', agentFor(llm, { customTools: [send], onToolCall: suspend({ plan }) }))
     await chat.say('write to lin')
@@ -157,7 +164,7 @@ describe('a call that somebody has to agree to', () => {
     expect(execute).not.toHaveBeenCalled()
     // What the tool had for a screen is not what the model is told.
     expect((await oma.asks({ all: true })).items[0]!.result).toEqual({ at: expect.any(Number), words: 'sent both', data: { ok: 1 } })
-    expect(asked(llm).at(-1)).toContain('and it was done.\nIt returned: sent both')
+    expect(asked(llm).at(-1)).toBe(`user: Ask ${ask.id}, "send" with ${JSON.stringify(plan)}. A person agreed, and it was done.\nIt returned: sent both`)
     expect((await whole(chat))[1]).toMatchObject({ kind: 'tool', input: { to: 'lin' } })
   })
 
