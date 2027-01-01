@@ -107,6 +107,9 @@ export class Recording {
       return undefined
     }
     let ended = false
+    // Nothing that stays may hold on to the events, which can be very many.
+    const last = events.reduce(({ seq, attempt }, event) =>
+      ({ seq: Math.max(seq, event.seq), attempt: Math.max(attempt, event.attempt) }), { seq: 0, attempt: 0 })
     const recorder = await JournalRecorder.open({
       journal: {
         append: async (added) => {
@@ -116,11 +119,13 @@ export class Recording {
           writing.set(journal, written.catch(() => {}))
           await written
         },
-        readFrom: async () => [...events],
+        // It has been read, and the recorder only wants its last number.
+        readFrom: async () => [],
         close: async () => {},
       },
       runId: session,
-      attempt: events.reduce((last, { attempt }) => Math.max(last, attempt), 0) + 1,
+      startSeqFloor: last.seq,
+      attempt: last.attempt + 1,
       enforceLineage,
       onError,
     })
