@@ -42,6 +42,8 @@ export type RunJournalMode =
   | 'runTasks'
   | 'runFromPlan'
   | 'restore'
+  /** A session, each time it is opened. */
+  | 'session'
 
 /** Fields carried by every {@link RunEvent}. */
 export interface RunEventBase {

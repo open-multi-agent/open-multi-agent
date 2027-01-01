@@ -29,6 +29,7 @@ import type {
   ToolUseContext,
 } from '../types.js'
 import { abortableDelay } from '../utils/abort.js'
+import type { Recording } from './recording.js'
 import { isPassing, retryDelay } from './retry.js'
 import {
   StepError,
@@ -47,6 +48,7 @@ export interface StepHost {
   /** Aborted when no model is asked any more, which can be before that. */
   readonly ending: AbortSignal
   readonly limits: StepLimits
+  readonly recording?: Recording
   /** Whether this model call may be made. */
   mayAsk(call: StepModelCall): Promise<boolean>
   spent(usage: StepUsage): Promise<void>
@@ -145,9 +147,10 @@ export async function askAgent(
   const go = (): Promise<AgentRunResult> => agent.run(prompt, {
     ...ids,
     taskId: step,
+    ...(host.recording ? { journal: host.recording.recorder } : {}),
     abortSignal: host.signal,
     ...(reached ? { resumeState: reached.loop } : {}),
-    onCheckpoint: async (loop) => {
+    onCheckpoint: async ({ conversationLineage, journalSeq, ...loop }) => {
       const callIds = calls.expect(loop.pendingToolCalls)
       finished = loop.phase === 'completed'
       // Before the first answer there is nothing to go on from. Whether the last one
@@ -202,6 +205,7 @@ export async function askAgent(
       if (program && !await host.mayAsk(call)) return resultOf()
       corrected = reached?.corrected ?? false
       finished = false
+      if (reached) host.recording?.cover(reached.loop.conversationMessages, { taskId: step, agentName: name })
       const result = await go()
       if (over) return resultOf({ error: over })
       const { error, errorInfo } = result
