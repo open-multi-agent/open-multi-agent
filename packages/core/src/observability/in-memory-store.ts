@@ -1,5 +1,5 @@
 import type { RunStatusCode } from '../types.js'
-import type { TraceRecord } from './records.js'
+import type { SpanEventName, TraceRecord } from './records.js'
 import { materializeRun } from './materialize.js'
 import {
   TRACE_STORE_SCHEMA_MAJOR,
@@ -21,11 +21,20 @@ const STATUS_CODES = new Set<RunStatusCode>([
   'ok', 'error', 'cancelled', 'timeout', 'budget_exhausted', 'rejected', 'suspended', 'skipped',
 ])
 const SPAN_KINDS = new Set(['run', 'routing', 'agent', 'task', 'llm', 'tool', 'plan', 'consensus', 'checkpoint', 'callback'])
-const EVENT_NAMES = new Set([
-  'retry_scheduled', 'budget_exhausted', 'first_chunk', 'approval_decision',
-  'checkpoint_failed', 'telemetry_diagnostic', 'loop_detected', 'stream_chunk',
-  'consensus_verdict',
-])
+const EVENT_NAME_MAP = {
+  retry_scheduled: true,
+  budget_exhausted: true,
+  first_chunk: true,
+  approval_decision: true,
+  checkpoint_failed: true,
+  telemetry_diagnostic: true,
+  loop_detected: true,
+  stream_chunk: true,
+  consensus_verdict: true,
+  recovery_decision: true,
+  plan_revision_applied: true,
+} satisfies Record<SpanEventName, true>
+const EVENT_NAMES = new Set<string>(Object.keys(EVENT_NAME_MAP))
 const LINK_RELATIONS = new Set(['continued_from', 'depends_on', 'consumed', 'delegated_from'])
 
 interface StoredRecordEntry {
