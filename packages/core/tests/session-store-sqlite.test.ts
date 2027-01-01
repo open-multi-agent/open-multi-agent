@@ -1,16 +1,16 @@
-import { spawn, type ChildProcess } from 'node:child_process'
+import { execFileSync, spawn, type ChildProcess } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { once } from 'node:events'
 import {
-  chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync,
-  writeFileSync,
+  chmodSync, closeSync, constants, copyFileSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync,
+  readdirSync, rmSync, statSync, writeFileSync,
 } from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
-import { basename, dirname, join } from 'node:path'
+import { basename, dirname, join, parse } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import type { DatabaseSync } from 'node:sqlite'
+import type { DatabaseSync, DatabaseSyncOptions } from 'node:sqlite'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { MemorySessionStore } from '../src/session/memory-store.js'
 import { APPLICATION_ID, FORMATS } from '../src/session/sqlite-format.js'
@@ -22,6 +22,7 @@ import { LATER_FORMATS, applied, history, tally } from './helpers/session-store-
 // Vitest 2 cannot import `node:sqlite`, so it is taken the way the store takes it.
 const sqlite = process.getBuiltinModule('node:sqlite')
 const NEWER = [...FORMATS, ...LATER_FORMATS]
+const windows = process.platform === 'win32'
 
 let dir: string
 let file: string
@@ -74,8 +75,10 @@ async function finish(child: ChildProcess): Promise<{ out: string; err: string; 
   let err = ''
   child.stdout!.on('data', (chunk) => { out += String(chunk) })
   child.stderr!.on('data', (chunk) => { err += String(chunk) })
-  const [, signal] = await once(child, 'close') as [number | null, string | null]
-  return { out: out.trim(), err: err.trim(), signal }
+  const [code, signal] = await once(child, 'close') as [number | null, string | null]
+  // On Windows a program that kills itself ends with 1, as one that fails does, but without a word.
+  const killed = windows && code === 1 && !/^Node\.js v/m.test(err)
+  return { out: out.trim(), err: err.trim(), signal: killed ? 'SIGKILL' : signal }
 }
 
 const note = (words: string): SessionChange => ({ session: 'a', entries: [{ kind: 'note', words }] })
@@ -99,6 +102,17 @@ function intercept(before: (db: DatabaseSync, sql: string) => void = () => {}): 
     return exec.call(this, sql)
   })
   return () => connection!
+}
+
+/** Before 22.15 Node took a URL for the name of a file, and found no such file. */
+function withoutUrls(): void {
+  class WithoutUrls extends sqlite.DatabaseSync {
+    constructor(path: string, options: DatabaseSyncOptions = {}) {
+      if (path.startsWith('file:')) throw new Error('unable to open database file')
+      super(path, options)
+    }
+  }
+  vi.spyOn(process, 'getBuiltinModule').mockReturnValue({ ...sqlite, DatabaseSync: WithoutUrls } as never)
 }
 
 const pragma = (db: DatabaseSync, name: string): unknown =>
@@ -135,6 +149,40 @@ describe('one program at a time', () => {
     const second = await SqliteSessionStore.open(file)
     expect(await history(second, 'held')).toHaveLength(1)
     await second.close()
+  }, 20_000)
+
+  it('lets the next one in while the last is still being killed', async () => {
+    for (let i = 1; i <= 3; i++) {
+      const last = run('hold', file)
+      expect(await line(last)).toBe('open')
+      last.stdin!.write('go on\n')
+      expect(await line(last)).toBe('committed')
+      last.kill('SIGKILL')
+      const next = await SqliteSessionStore.open(file)
+      expect(await history(next, 'held')).toHaveLength(i)
+      await next.close()
+      await kill(last)
+    }
+  }, 20_000)
+
+  it('waits for one that is about to let go, and not for long when it does not', async () => {
+    const first = await SqliteSessionStore.open(file)
+    // Longer than it takes a system to clear away a program of several gigabytes.
+    setTimeout(() => void first.close(), 300)
+    const second = await SqliteSessionStore.open(file)
+    const start = performance.now()
+    await expect(SqliteSessionStore.open(file)).rejects.toMatchObject({ code: 'SESSION_STORE_IN_USE' })
+    expect(performance.now() - start).toBeLessThan(2_000)
+    await second.close()
+  }, 20_000)
+
+  it.runIf(windows)('waits for a program that shares the file with nobody, as one that copies it may', async () => {
+    await (await SqliteSessionStore.open(file)).close()
+    const sharingNothing = 0x10000000 // UV_FS_O_EXLOCK, which Node hands on to libuv but has no name for.
+    const descriptor = openSync(file, constants.O_RDWR | sharingNothing)
+    await expect(SqliteSessionStore.open(file)).rejects.toMatchObject({ code: 'SESSION_STORE_IN_USE' })
+    setTimeout(() => closeSync(descriptor), 100)
+    await (await SqliteSessionStore.open(file)).close()
   }, 20_000)
 
   it('refuses a second time in the same program, and keeps the lock through that', async () => {
@@ -376,6 +424,35 @@ describe('when it cannot be stored', () => {
     await again.close()
   })
 
+  it.runIf(windows)('says when Windows does not allow it', async () => {
+    const folder = join(dir, 'folder')
+    const inside = join(folder, 'oma.db')
+    const store = await SqliteSessionStore.open(inside)
+    await store.commit([note('kept')])
+    await store.close()
+    const before = contents(folder)
+
+    const noAccess = { name: 'SessionStoreError', code: 'SESSION_STORE_NO_ACCESS' }
+    chmodSync(inside, 0o400)
+    await expect(SqliteSessionStore.open(inside)).rejects.toMatchObject(noAccess)
+    chmodSync(inside, 0o600)
+    const everyone = '*S-1-1-0' // Its name depends on the language.
+    for (const [path, rights] of [[inside, 'WD,AD'], [inside, 'RD'], [folder, 'WD,AD']] as const) {
+      execFileSync('icacls', [path, '/deny', `${everyone}:(${rights})`])
+      await expect(SqliteSessionStore.open(inside), `${path} ${rights}`).rejects.toMatchObject(noAccess)
+      if (path === folder) {
+        await expect(SqliteSessionStore.open(join(folder, 'new.db'))).rejects.toMatchObject(noAccess)
+        await expect(SqliteSessionStore.open(join(folder, 'new', 'oma.db'))).rejects.toMatchObject(noAccess)
+      }
+      execFileSync('icacls', [path, '/remove:d', everyone])
+    }
+    expect(contents(folder)).toEqual(before)
+
+    const again = await SqliteSessionStore.open(inside)
+    expect(await words(again)).toEqual(['kept'])
+    await again.close()
+  }, 20_000)
+
   it('says when there can be no such file', async () => {
     writeFileSync(join(dir, 'plain'), 'x')
     mkdirSync(join(dir, 'folder'))
@@ -414,6 +491,46 @@ describe('when it cannot be stored', () => {
     db.close()
     await expect(use()).rejects.toMatchObject(corrupt)
   })
+})
+
+describe('wherever the file is', () => {
+  const use = async (path: string): Promise<void> => {
+    const store = await SqliteSessionStore.open(path)
+    await store.commit([note('kept')], { flush: true })
+    await expect(SqliteSessionStore.open(path)).rejects.toMatchObject({ code: 'SESSION_STORE_IN_USE' })
+    await store.close()
+    const again = await SqliteSessionStore.open(path)
+    expect(await words(again)).toEqual(['kept'])
+    await again.close()
+    expect(readdirSync(dirname(path)).filter((name) => name.startsWith(basename(path)))).toEqual([basename(path)])
+  }
+
+  it('takes a path longer than Windows does by default', async () => {
+    const long = join(dir, 'a'.repeat(100), 'b'.repeat(100), 'c'.repeat(60), 'oma.db')
+    expect(long.length).toBeGreaterThan(260)
+    await use(long)
+  }, 20_000)
+
+  // Every Windows shares its drives with its administrators.
+  const shared = windows ? `\\\\localhost\\${tmpdir().replace(':', '$')}` : ''
+
+  it.runIf(existsSync(shared))('takes a path on a server', async () => {
+    await use(join(shared, basename(dir), 'oma.db'))
+  }, 20_000)
+
+  it.runIf(windows)('takes the root of a drive', async (context) => {
+    const path = join(parse(dir).root, `${basename(dir)}.db`)
+    try {
+      writeFileSync(path, '')
+    } catch {
+      context.skip() // Not everybody may write there.
+    }
+    try {
+      await use(path)
+    } finally {
+      rmSync(path)
+    }
+  }, 20_000)
 })
 
 describe('files of other versions, and of others', () => {
@@ -539,6 +656,29 @@ describe('files of other versions, and of others', () => {
     }
     expect(contents()).toEqual(before)
   })
+
+  it('looks at a file just as carefully on a Node before 22.15', async () => {
+    withoutUrls()
+    const store = await SqliteSessionStore.open(file)
+    await store.commit([note('kept')])
+    // In use, which must not cost the one that has it its lock.
+    await expect(SqliteSessionStore.open(file)).rejects.toMatchObject({ code: 'SESSION_STORE_IN_USE' })
+    expect((await finish(run('try', file))).out).toBe('SESSION_STORE_IN_USE')
+    await store.close()
+
+    // Newer, and somebody else's with a log that a kill has left.
+    await (await SqliteSessionStore.open(file, NEWER)).close()
+    expect(readdirSync(dir)).toEqual([basename(file)])
+    killedForeign(join(dir, 'killed.db'), 'CREATE TABLE t (x); INSERT INTO t VALUES (1)')
+    const before = contents()
+    await expect(SqliteSessionStore.open(file)).rejects.toMatchObject({ code: 'SESSION_STORE_TOO_NEW' })
+    await expect(SqliteSessionStore.open(join(dir, 'killed.db')))
+      .rejects.toMatchObject({ code: 'SESSION_STORE_NOT_A_STORE' })
+    expect(contents()).toEqual(before)
+    const again = await SqliteSessionStore.open(file, NEWER)
+    expect(await words(again)).toEqual(['kept'])
+    await again.close()
+  }, 20_000)
 
   it('starts afresh in an empty file', async () => {
     writeFileSync(file, '')

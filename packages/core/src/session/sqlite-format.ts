@@ -3,8 +3,10 @@
  * locking it, and bringing an old one up to date.
  */
 
-import { accessSync, closeSync, constants, mkdirSync, openSync, statSync } from 'node:fs'
-import { dirname } from 'node:path'
+import {
+  accessSync, closeSync, constants, existsSync, mkdirSync, openSync, readSync, statSync,
+} from 'node:fs'
+import { dirname, toNamespacedPath } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import type { DatabaseSync } from 'node:sqlite'
 import { SessionStoreError, type SessionStoreErrorCode } from './store.js'
@@ -103,7 +105,9 @@ export function openDatabase(
   let db: DatabaseSync | undefined
   try {
     if (!create(file)) assertOurs(readHeader(sqlite, file), file, formats.length)
-    db = new sqlite.DatabaseSync(file)
+    // Windows opens a long path only when it is written like this, which Node's
+    // own functions see to themselves. Elsewhere it changes nothing.
+    db = new sqlite.DatabaseSync(toNamespacedPath(file))
     // EXTRA and the two fullfsync settings hold for creating and upgrading. A
     // commit chooses its own `synchronous` later. On macOS a plain fsync stops
     // at the cache of the drive; elsewhere the fullfsync settings do nothing.
@@ -137,7 +141,8 @@ function loadSqlite(): Sqlite {
 
 /** Make an empty file that only its owner can read. False when there is one with something in it. */
 function create(file: string): boolean {
-  mkdirSync(dirname(file), { recursive: true })
+  // Windows refuses to make the root of a drive, `recursive` or not.
+  if (!existsSync(dirname(file))) mkdirSync(dirname(file), { recursive: true })
   try {
     closeSync(openSync(file, 'wx', 0o600))
     return true
@@ -167,11 +172,13 @@ function pragmas(db: DatabaseSync): Header {
  * What the file says it is, without leaving a mark on it: no lock, no recovery,
  * no files beside it.
  *
- * It must be SQLite that looks. Locks on POSIX belong to the process and go as
- * soon as it closes any descriptor of the file, so reading the first bytes with
- * `node:fs` would unlock a store this process has open. SQLite knows, and waits.
+ * On POSIX it must be SQLite that looks. Locks there belong to the process and
+ * go as soon as it closes any descriptor of the file, so reading the first bytes
+ * with `node:fs` would unlock a store this process has open. SQLite knows, and
+ * waits. On Windows a lock belongs to the handle that took it, and anybody can look.
  */
 function readHeader(sqlite: Sqlite, file: string): Header {
+  if (process.platform === 'win32') return readBytes(file)
   // `defensive` is on by default in later versions of Node, and would overrule
   // the pragma below. Earlier ones do not know the option.
   const options = { readOnly: true, defensive: false }
@@ -179,8 +186,10 @@ function readHeader(sqlite: Sqlite, file: string): Header {
   try {
     db = new sqlite.DatabaseSync(`${pathToFileURL(file).href}?immutable=1`, options)
   } catch {
-    // Node before 22.15 takes the URL for a file name.
-    db = new sqlite.DatabaseSync(file, options)
+    // Node before 22.15 takes the URL for a file name. So the bytes are read
+    // after all, but only when there is no lock to lose.
+    assertUnlocked(sqlite, file)
+    return readBytes(file)
   }
   try {
     // When a kill or a full disk cuts short the moving of the log into the file,
@@ -191,6 +200,39 @@ function readHeader(sqlite: Sqlite, file: string): Header {
   } finally {
     db.close()
   }
+}
+
+/**
+ * Fails when anybody has a lock on the file, this process included, and leaves no
+ * mark either way. In this locking mode a connection that may only read gives up
+ * on a file with a log before it touches the log, and any such failure will do:
+ * all that matters is whether it was a lock.
+ */
+function assertUnlocked(sqlite: Sqlite, file: string): void {
+  const db = new sqlite.DatabaseSync(file, { readOnly: true })
+  try {
+    db.exec('PRAGMA locking_mode = EXCLUSIVE')
+    pragmas(db)
+  } catch (error) {
+    if (isInUse(toStoreError(error, file))) throw error
+  } finally {
+    db.close()
+  }
+}
+
+/** https://www.sqlite.org/fileformat.html#the_database_header */
+function readBytes(file: string): Header {
+  const header = Buffer.alloc(100)
+  // Open for writing as well: `accessSync` does not ask Windows who may write, and
+  // SQLite would try for more than a second before it takes no for an answer.
+  const descriptor = openSync(file, 'r+')
+  try {
+    readSync(descriptor, header)
+  } finally {
+    closeSync(descriptor)
+  }
+  if (header.toString('latin1', 0, 16) !== 'SQLite format 3\0') throw notOurs(file)
+  return { application: header.readInt32BE(68), version: header.readInt32BE(60) }
 }
 
 function assertOurs({ application, version }: Header, file: string, supported: number): void {
@@ -264,6 +306,15 @@ const SQLITE_ERRORS: Readonly<Record<number, readonly [SessionStoreErrorCode, st
   18: ['SESSION_STORE_INVALID', 'cannot hold a value this large'],
 }
 
+const FILE_ERRORS: Readonly<Record<string, SessionStoreErrorCode>> = {
+  ENOSPC: 'SESSION_STORE_FULL',
+  // Windows: a program that shares the file with nobody, such as one making a copy.
+  EBUSY: 'SESSION_STORE_IN_USE',
+}
+
+export const isInUse = (error: unknown): boolean =>
+  error instanceof SessionStoreError && error.code === 'SESSION_STORE_IN_USE'
+
 /** Failures of SQLite and the file system as ours. Anything else is a bug and stays what it is. */
 export function toStoreError(error: unknown, file: string): unknown {
   if (error instanceof SessionStoreError || !(error instanceof Error)) return error
@@ -276,7 +327,7 @@ export function toStoreError(error: unknown, file: string): unknown {
   }
   if (code !== undefined && 'syscall' in error) {
     return new SessionStoreError(
-      code === 'ENOSPC' ? 'SESSION_STORE_FULL' : 'SESSION_STORE_NO_ACCESS',
+      FILE_ERRORS[code] ?? 'SESSION_STORE_NO_ACCESS',
       `"${file}" cannot be opened or created (${error.message}).`,
       { cause: error },
     )
