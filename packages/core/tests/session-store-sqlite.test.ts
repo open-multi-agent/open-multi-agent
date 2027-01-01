@@ -564,7 +564,8 @@ describe('only those who name a file need SQLite', () => {
     const [memory, onDisk] = await Promise.all([finish(run('memory')), finish(run('sqlite', file))])
     const items = [{ id: 1, at: expect.any(Number), kind: 'said', words: 'hello' }]
     expect(JSON.parse(memory.out)).toEqual({ items, sqlite: [] })
-    expect(memory.err).toBe('')
+    // Only what SQLite says: Node 26 also warns about how `tsx` hooks itself in.
+    expect(memory.err).not.toMatch(/sqlite|ExperimentalWarning/i)
     // The same question, where the answer is yes.
     expect(JSON.parse(onDisk.out)).toEqual({ items, sqlite: expect.arrayContaining([expect.stringMatching(/sqlite/)]) })
   }, 20_000)
