@@ -66,6 +66,59 @@ describe('what a tool is told', () => {
     expect(rounds).toEqual([said.id, said.id])
   })
 
+  it('another round for the first words after a stop or a failure, and the same one for everything else that goes on', async () => {
+    const rounds: number[] = []
+    // Works once after each thing that happens, and fails or waits in between.
+    const llm = await lab.model((_messages, n) => {
+      if (n === 1 || n === 5) return 'silence'
+      if (n === 3) return { status: 503 }
+      if (n === 8) return { status: 401 }
+      return n < 11 ? use(['work']) : answer('ok')
+    })
+    const oma = lab.program()
+    const chat = oma.openSession('a', agentFor(llm, {
+      customTools: [tool('work', (_input, { round }) => { rounds.push(round) })],
+    }))
+    const asked = (n: number) => until(`model call ${n}`, () => llm.requests.length === n)
+    await chat.say('one', { id: 'm-1' }) // 0 works, 1 waits
+    await asked(2)
+    await chat.stop()
+    await chat.goOn() // 2 works, 3 fails, 4 works again by itself, 5 waits
+    await asked(6)
+    await chat.stop()
+    await chat.say('one', { id: 'm-1' }) // 6 works, 7 works, 8 fails for good
+    expect((await atRest(chat)).doing).toBe('failed')
+    expect(rounds).toHaveLength(5)
+    await chat.say('two') // 9 works
+    await chat.say('three') // 10 works, 11 answers
+    await atRest(chat)
+    await oma.close()
+    const { history } = await stored(lab.file, 'a')
+    const [one, two] = history.filter(({ kind }) => kind === 'said').map(({ id }) => id)
+    expect(rounds).toEqual([one, one, one, one, one, two, two])
+  })
+
+  it('another round for words said after a stop, also when the program was started again since', async () => {
+    const rounds: number[] = []
+    const llm = await lab.model((_messages, n) => (n === 0 ? 'silence' : n < 3 ? use(['work']) : answer('ok')))
+    const agent = agentFor(llm, { customTools: [tool('work', (_input, { round }) => { rounds.push(round) })] })
+    const first = lab.program()
+    const chat = first.openSession('a', agent)
+    await chat.say('write the report')
+    await until('the model is asked', () => llm.requests.length === 1)
+    await chat.stop()
+    await first.close()
+    const second = lab.program()
+    const again = second.openSession('a', agent)
+    await again.say('never mind, how is the weather')
+    await atRest(again)
+    await second.close()
+    expect(llm.asked()[1]).toEqual(['user: write the report + never mind, how is the weather'])
+    const { history } = await stored(lab.file, 'a')
+    const weather = history.find(({ words }) => words === 'never mind, how is the weather')!
+    expect(rounds).toEqual([weather.id, weather.id])
+  })
+
   it('which call it is, even when an adapter hands out the same input twice', async () => {
     const input = {}
     const told: string[] = []

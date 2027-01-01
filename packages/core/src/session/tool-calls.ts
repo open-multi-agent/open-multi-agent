@@ -87,8 +87,11 @@ export class ToolCalls {
       return commitOf(call, `Tool "${name}" was stopped by the user before it began. Nothing was done.`, true)
     }
     const last = this.returned(index)?.record.output
-    return commitOf(call, `Tool "${name}" was stopped by the user before it was done. `
-      + `Part of its work may have been done.${last ? ` It ended with: ${last}` : ''}`, true)
+    const more = last ? ` It ended with: ${last}`
+      : typeof call.startedAt === 'number' && call.result === undefined
+        ? ' It did not stop when it was told to, so it may still be running.'
+        : ''
+    return commitOf(call, `Tool "${name}" was stopped by the user before it was done. Part of its work may have been done.${more}`, true)
   }
 
   entry(index: number, { result }: ToolCallCommitCheckpoint, stopped = false): NewEntry {

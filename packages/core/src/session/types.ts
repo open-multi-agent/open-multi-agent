@@ -31,7 +31,8 @@ export interface ToolContext extends ToolUseContext {
   readonly session: string
   /**
    * The entry of the history this round began with. A round goes from the first
-   * words to their answer; words put in on the way do not begin another.
+   * words to their answer. Words put in on the way do not begin another, but the
+   * first ones after a stop or a failure do.
    */
   readonly round: number
   /**
@@ -133,10 +134,10 @@ export interface Session {
   /** Only takes it down. The model sees it with the next words it is asked about. */
   note(words: Words, options?: SayOptions): Promise<void>
   /**
-   * Returns once the work at hand has come to rest, with the words the model has
-   * not seen. Tools are told and waited for, and a call that did not finish is
-   * never made again. It stays stopped, also after a restart, until somebody
-   * speaks or {@link goOn} is called.
+   * Returns once the work at hand has come to rest, with the words the model had
+   * not seen when it was called. Tools are told and waited for, but only for a few
+   * seconds, and a call that did not finish is never made again. It stays stopped,
+   * also after a restart, until somebody speaks or {@link goOn} is called.
    */
   stop(): Promise<readonly Said[]>
   /** Go on after a stop or a failure. */

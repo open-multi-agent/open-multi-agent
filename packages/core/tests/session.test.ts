@@ -127,8 +127,10 @@ describe('saying something', () => {
     await atRest(chat)
     expect(seen.told()).toEqual(['answer found it'])
     await oma.close()
-    expect(lines((await stored(lab.file, 'a')).history))
-      .toEqual(['said where is it', 'answer let me look', 'tool look: a key', 'answer found it'])
+    const { history } = await stored(lab.file, 'a')
+    expect(lines(history)).toEqual(['said where is it', 'answer let me look', 'tool look: a key', 'answer found it'])
+    // And what was said on the way can be told from the answer.
+    expect(history.filter(({ kind }) => kind === 'answer').map(({ detail }) => detail!['midway'])).toEqual([true, undefined])
   })
 
   it('is not disturbed by a listener that throws, and stops telling one that left', async () => {
@@ -458,6 +460,60 @@ describe('stopping', () => {
     expect(llm.requests).toHaveLength(2)
   })
 
+  it('does not wait for ever for a tool that does not listen, and does not want its result any more', async () => {
+    const held = gate()
+    const deaf = vi.fn(async () => { await held.passed; return 'too late' })
+    const llm = await model((_messages, n) => (n === 0 ? use(['deaf'], ['quick']) : answer('ok')))
+    const oma = lab.program({ stopWaitMs: 50 })
+    const chat = oma.openSession('a', agentFor(llm, { customTools: [tool('deaf', deaf), tool('quick', () => 'done')] }))
+    const seen = follow(chat)
+    await chat.say('go')
+    await until('the tool runs', () => deaf.mock.calls.length === 1)
+    await chat.say('and this', { id: 'm-2' })
+    expect(await chat.stop()).toEqual([{ id: 'm-2', words: 'and this' }])
+    expect(await chat.state()).toEqual({ doing: 'stopped', unread: [] })
+
+    await chat.say('something else')
+    await atRest(chat)
+    held.open()
+    await sleep(20)
+    await chat.say('thanks')
+    await atRest(chat)
+    expect(deaf).toHaveBeenCalledTimes(1)
+    const told = 'Tool "deaf" was stopped by the user before it was done. Part of its work may have been done. '
+      + 'It did not stop when it was told to, so it may still be running.'
+    expect(llm.asked().at(-1)).toEqual([
+      'user: go', 'assistant: <deaf> + <quick>', `user: [${told}] + [done] + something else`, 'assistant: ok', 'user: thanks',
+    ])
+    expect(seen.told()).toEqual(['answer ok', 'answer ok'])
+    await oma.close()
+    expect(lines((await stored(lab.file, 'a')).history)).toEqual([
+      'said go', 'tool quick: done', 'stopped', `tool deaf: ${told}`, 'said something else', 'answer ok', 'said thanks', 'answer ok',
+    ])
+  })
+
+  it('hands back only what was there when it was called, and not what is said again meanwhile', async () => {
+    const held = gate()
+    const work = vi.fn(async () => { await held.passed })
+    const llm = await model((_messages, n) => (n === 0 ? use(['work']) : answer('ok')))
+    const chat = program().openSession('a', agentFor(llm, { customTools: [tool('work', work)] }))
+    await chat.say('go')
+    await until('the tool runs', () => work.mock.calls.length === 1)
+    await chat.say('one', { id: 'm-1' })
+    await chat.say('two', { id: 'm-2' })
+    const stopping = chat.stop()
+    await sleep(10)
+    // Still there, because nobody has them yet.
+    expect((await chat.state()).unread.map(({ id }) => id)).toEqual(['m-1', 'm-2'])
+    await chat.say('three', { id: 'm-3' })
+    await chat.say('two', { id: 'm-2' })
+    held.open()
+    expect(await stopping).toEqual([{ id: 'm-1', words: 'one' }])
+    await atRest(chat)
+    expect(last(llm.requests[1]!.body.messages)).toBe('user: [done] + two + three')
+    expect(llm.requests).toHaveLength(2)
+  })
+
   it('keeps its order with words said at the same moment', async () => {
     const llm = await model((messages) => answer(`re: ${last(messages)}`))
     const chat = program().openSession('a', agentFor(llm))
@@ -475,7 +531,7 @@ describe('stopping', () => {
     const work = vi.fn(async () => { await held.passed })
     const llm = await model((_messages, n) => (n === 0 ? use(['work']) : answer('ok')))
     const agent = agentFor(llm, { customTools: [tool('work', work)] })
-    const first = lab.program({ closeWaitMs: 10 })
+    const first = lab.program({ stopWaitMs: 10 })
     await first.openSession('a', agent).say('go')
     await until('the tool runs', () => work.mock.calls.length === 1)
     await first.close()

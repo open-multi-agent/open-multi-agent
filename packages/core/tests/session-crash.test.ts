@@ -93,6 +93,48 @@ describe('killed on purpose', () => {
     expect(starts(at).map(({ input }) => input.n)).toEqual([1, 1, 1, 1, 1, 2, 2, 2, 2, 2])
   }, 60_000)
 
+  it('four times at a model call, and then in the tool it asked for: that is another step', async () => {
+    let kill: () => Promise<void>
+    const at = await place(async (messages, n) => {
+      if (n < 4) {
+        await kill()
+        return 'silence'
+      }
+      return resultsIn(messages) > 0 ? answer('made it') : use(['step', { n: 1, die: true }])
+    })
+    for (let i = 0; i < 8; i++) {
+      const program = await start(at, { deadly: true, started: (own) => { kill = own } })
+      if (i === 0) await program.call('say', 'go').catch(() => {})
+      await program.gone
+    }
+    expect(at.model.requests).toHaveLength(5)
+    expect(starts(at)).toHaveLength(4)
+    const last = await start(at)
+    expect((await atRest(last)).doing).toBe('idle')
+  }, 60_000)
+
+  it('while a stop waits for a tool: the words it was to hand back are still there', async () => {
+    const at = await place((messages) => (resultsIn(messages) === 0 ? use(['step', { n: 1, hang: true }]) : answer('ok')))
+    const first = await start(at)
+    await first.call('say', 'go')
+    await until('the tool runs', () => starts(at).length === 1)
+    await first.call('say', 'and this', { id: 'm-2', data: { files: [1] } })
+    first.call('stop').catch(() => {})
+    // Stored after the stop, and changes nothing.
+    await first.call('say', 'and this', { id: 'm-2', after: true })
+    await first.kill()
+
+    const second = await start(at)
+    const unread = [{ id: 'm-2', words: 'and this', data: { files: [1] } }]
+    expect(await second.call('state')).toEqual({ doing: 'stopped', unread })
+    expect(await second.call('stop')).toEqual(unread)
+    expect(await second.call('state')).toEqual({ doing: 'stopped', unread: [] })
+    await second.call('say', 'and this', { id: 'm-2' })
+    await atRest(second)
+    expect(starts(at)).toHaveLength(1)
+    expect(at.model.asked().at(-1)!.at(-1)).toMatch(/^user: \[.*may have been done\.\] \+ and this$/)
+  }, 30_000)
+
   it('and not before that can another program have the file', async () => {
     const at = await place(() => answer('ok'))
     const other = await start(at)
@@ -122,11 +164,12 @@ describe('killed on purpose', () => {
   it.each([[false], [true]])('while it is being stopped: the call is not made again (words in between: %s)', async (words) => {
     const at = await place((messages) => (resultsIn(messages) === 0 ? use(['step', { n: 1, hang: true }]) : answer('ok')))
     const first = await start(at)
-    await first.call('say', 'go')
+    await first.call('say', 'go', { id: 'm-1' })
     await until('the tool runs', () => starts(at).length === 1)
     first.call('stop').catch(() => {})
     if (words) await first.call('say', 'something else')
-    else await until('it is stored', async () => (await first.call('state')).unread.length === 0 && sleep(50, true))
+    // Stored after the stop, and changes nothing.
+    else await first.call('say', 'go', { id: 'm-1', after: true })
     await first.kill()
 
     const second = await start(at)

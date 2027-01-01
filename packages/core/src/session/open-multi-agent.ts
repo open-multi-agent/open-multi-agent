@@ -17,7 +17,7 @@ import { SessionError, type Session, type SessionAgent, type SessionOptions } fr
 const TIMING: SessionTiming = {
   idleTimeoutMs: 120_000,
   retryDelaysMs: RETRY_DELAYS_MS,
-  closeWaitMs: 5_000,
+  stopWaitMs: 5_000,
 }
 
 export interface OpenMultiAgentOptions {

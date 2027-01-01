@@ -10,7 +10,7 @@ import { InvalidMessageError, TokenBudgetExceededError } from '../errors.js'
 import { prepareAgentPromptInput } from '../agent/input.js'
 import { classifyRunFailure } from '../observability/status.js'
 import type { StructuredTraceError } from '../types.js'
-import { Attempt, wordsToTake, type AttemptHost, type CutReason, type Notes } from './attempt.js'
+import { Attempt, opens, wordsToTake, type AttemptHost, type CutReason, type Notes } from './attempt.js'
 import { decode, encode } from './encoding.js'
 import { LiveAgent, type AgentSource, type CurrentAgent } from './live-agent.js'
 import { Mirror, type Change, type ChangeOptions } from './mirror.js'
@@ -41,8 +41,8 @@ export interface SessionTiming {
   readonly idleTimeoutMs: number
   /** Waits before a failed model call is made again, and with their number, how often. */
   readonly retryDelaysMs: readonly number[]
-  /** How long `close()` waits for tools that were told to stop. */
-  readonly closeWaitMs: number
+  /** How long tools that were told to stop are waited for. */
+  readonly stopWaitMs: number
 }
 
 /** A step that took the program down this many times in a row is not tried again. */
@@ -95,6 +95,8 @@ export class LiveSession implements Session {
   /** The store failed, so the error itself could not be stored. */
   #broken = false
   #stops = 0
+  /** Numbers of the queued words that a `stop()` under way hands back. */
+  readonly #returning = new Set<number>()
   #shown: string | undefined
   /** `close()` was called, and then: it is done. */
   #closing = false
@@ -119,10 +121,19 @@ export class LiveSession implements Session {
     const item: NewEntry = { kind: 'said', ...lineOf(words, options) }
     const result = await this.#ask((kept) => ({
       ...(id !== undefined ? { claim: id } : {}),
-      enqueue: [{ ...item, after }],
+      enqueue: [{
+        ...item,
+        after,
+        // After a stop or a failure it is these words that tools work for.
+        ...(!after && this.#atRest(kept) ? { detail: { opens: true } } : {}),
+      }],
       ...(after ? {} : this.#awake(kept)),
     }), (stored) => {
-      if (!stored?.applied) return
+      if (!stored?.applied) {
+        // Said again after the stop, so they are wanted after all.
+        for (const { id: number, key } of this.#mirror.queue) if (key === id) this.#returning.delete(number)
+        return
+      }
       if (after) return this.#kick()
       if (this.#attempt?.cut('said')) this.#emit({ type: 'cut', why: 'said' })
       this.#goOnNow()
@@ -141,39 +152,43 @@ export class LiveSession implements Session {
   }
 
   async stop(): Promise<readonly Said[]> {
+    this.#assertOpen()
     this.#stops++
-    let unread: readonly StoredQueued[] = []
-    let atRest: Promise<unknown> | undefined
+    // So that words that come in meanwhile are answered after this, and do not hold it up.
+    this.#holds++
+    let numbers: readonly number[] = []
     try {
-      await this.#ask((kept) => {
-        unread = kept.queue.filter(({ kind, after }) => kind !== 'note' && !after)
-        return {
+      let atRest: Promise<void> | undefined
+      try {
+        await this.#ask((kept) => ({
           state: { stopped: true, error: null },
-          dequeue: unread.map(({ id }) => id),
-          // So that the same words can be said again.
-          release: unread.flatMap(({ key }) => key ?? []),
           entries: kept.state.stopped ? [] : [{ kind: 'stopped' }],
           ...stopCalls(kept),
-        }
-      }, () => {
-        this.#error = undefined
-        this.#broken = false
-        // Of what is going on now. Words that come in later do not hold this up.
-        atRest = this.#comeToRest()
-        this.#changed()
-      })
-    } catch (error) {
-      // It has to come to rest even if that cannot be stored.
-      await this.#halt('stopped')
-      throw error
+        }), () => {
+          this.#error = undefined
+          this.#broken = false
+          numbers = this.#mirror.queue.filter(({ kind, after }) => kind !== 'note' && !after).map(({ id }) => id)
+          for (const number of numbers) this.#returning.add(number)
+          atRest = this.#comeToRest()
+        })
+      } finally {
+        // Also when it could not be stored: it has to come to rest all the same.
+        await (atRest ?? this.#comeToRest())
+      }
+      return await this.#handBack(numbers)
+    } finally {
+      for (const number of numbers) this.#returning.delete(number)
+      this.#holds--
+      this.#kick()
     }
-    await atRest
-    return unread.map(asSaid)
   }
 
   async goOn(): Promise<void> {
     await this.#ask(
-      (kept) => this.#atRest(kept) ? this.#awake(kept) : undefined,
+      (kept) => this.#atRest(kept) ? {
+        ...this.#awake(kept),
+        ...(kept.state.error?.code === MAX_TURNS ? countAnew(kept) : {}),
+      } : undefined,
       () => this.#goOnNow(),
     )
   }
@@ -185,10 +200,11 @@ export class LiveSession implements Session {
       let atRest: Promise<unknown> | undefined
       await this.#ask(stopCalls, () => { atRest = this.#comeToRest() })
       await atRest
-      await this.#ask(() => ({
+      await this.#ask((kept) => ({
         // Unless somebody has stopped it in the meantime.
         state: { ...AWAKE, stopped: stops !== this.#stops },
-        entries: [{ kind: 'fresh' }],
+        // The calls go with the loop, so this is the last chance to say what became of them.
+        entries: [...(this.#settleCalls(kept)?.entries ?? []), { kind: 'fresh' }],
         context: { from: 0, items: [] },
         loop: null,
       }), () => {
@@ -247,13 +263,7 @@ export class LiveSession implements Session {
       this.#closed = true
       return
     }
-    const halting = this.#halt('closed')
-    let timer: NodeJS.Timeout | undefined
-    await Promise.race([
-      halting,
-      new Promise((resolve) => { timer = setTimeout(resolve, this.#timing.closeWaitMs) }),
-    ])
-    clearTimeout(timer)
+    await this.#inTime(this.#halt('closed'))
     try {
       await this.#mirror.commit(() => this.#mirror.exists ? {
         ...this.#settleCalls(this.#mirror),
@@ -281,7 +291,7 @@ export class LiveSession implements Session {
     const mirror = await Mirror.load(await this.#openStore(), this.#name)
     const { loop, state } = mirror
     if (loop) {
-      const first = await mirror.newest(({ detail }) => detail?.['opens'] === true)
+      const first = await mirror.newest(opens)
       this.#notes = { round: first?.id ?? 0, setup: loop.setup }
       if (loop.pendingToolCalls) this.#calls.expect(loop.pendingToolCalls, loop.callIds)
     } else if (mirror.context.length > 0) {
@@ -360,12 +370,25 @@ export class LiveSession implements Session {
 
   /** The change that makes it go on, if it is at rest. */
   #awake(kept: Mirror): Change {
-    if (!this.#atRest(kept)) return {}
-    const { loop, state } = kept
-    return {
-      state: AWAKE,
-      ...(loop && state.error?.code === MAX_TURNS ? { loop: { state: { ...loop, turns: 0 } } } : {}),
-    }
+    return this.#atRest(kept) ? { state: AWAKE } : {}
+  }
+
+  /**
+   * Take words off the queue and return them, last of all in a stop: until then
+   * nobody has them but the store. Those that were said again stay.
+   */
+  async #handBack(numbers: readonly number[]): Promise<readonly Said[]> {
+    if (numbers.length === 0) return []
+    let words: readonly StoredQueued[] = []
+    await this.#commit((kept) => {
+      words = kept.queue.filter(({ id }) => numbers.includes(id) && this.#returning.has(id))
+      return {
+        dequeue: words.map(({ id }) => id),
+        // So that the same words can be said again.
+        release: words.flatMap(({ key }) => key ?? []),
+      }
+    }, { flush: true })
+    return words.map(asSaid)
   }
 
   // -------------------------------------------------------------------------
@@ -417,6 +440,7 @@ export class LiveSession implements Session {
     this.#changed()
     try {
       await this.#commit((kept) => this.#settleCalls(kept))
+      await this.#commit((kept) => kept.queue.some(opens) ? countAnew(kept) : undefined)
       const outcome = await attempt.run()
       this.#attempt = undefined
       await this.#commit((kept) => this.#settleCalls(kept))
@@ -458,11 +482,30 @@ export class LiveSession implements Session {
     return this.#inHand
   }
 
-  /** The same when somebody stops it, who wants to see right away what became of the tools. */
+  /** True when it settles before nobody wants to wait any longer. */
+  async #inTime(halting: Promise<unknown> | undefined): Promise<boolean> {
+    let timer: NodeJS.Timeout | undefined
+    const late = new Promise<false>((resolve) => {
+      timer = setTimeout(() => resolve(false), this.#timing.stopWaitMs)
+    })
+    try {
+      return await Promise.race([Promise.resolve(halting).then(() => true), late])
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+
+  /** End what is going on because somebody stops it, and say what became of the tools. */
   async #comeToRest(): Promise<void> {
-    await this.#halt('stopped')
+    const attempt = this.#attempt
+    const halting = this.#halt('stopped')
+    if (!await this.#inTime(halting)) {
+      // A tool does not listen. It may go on for as long as it likes, but without us.
+      attempt?.leave()
+      await halting
+    }
     // The attempt has done this, unless there was none, as in a session just opened.
-    if (!this.#closed) await this.#commit((kept) => kept.loop?.stopping ? this.#settleCalls(kept) : undefined)
+    if (!this.#closed && !this.#broken) await this.#commit((kept) => kept.loop?.stopping ? this.#settleCalls(kept) : undefined)
   }
 
   /** It cannot go on by itself. */
@@ -577,7 +620,7 @@ export class LiveSession implements Session {
     if (!this.#atRest(mirror)) return
     const waiting = mirror.queue.some(({ key }) => key === id)
       || (mirror.loop !== undefined
-        && (await mirror.newest(({ key, detail }) => key === id || detail?.['opens'] === true))?.key === id)
+        && (await mirror.newest((entry) => entry.key === id || opens(entry)))?.key === id)
     if (waiting) await this.goOn()
   }
 }
@@ -615,6 +658,11 @@ function budgetOf({ maxTokenBudget = Infinity }: SessionOptions = {}): number {
 
 function total({ spent }: SessionState): number {
   return spent.input_tokens + spent.output_tokens
+}
+
+/** `maxTurns` counts from here. Only while no attempt is under way, which has a count of its own. */
+function countAnew({ loop }: Mirror): Change | undefined {
+  return loop && { loop: { state: { ...loop, turns: 0 } } }
 }
 
 /** From here on the calls under way are not to be made again, whatever happens before they return. */

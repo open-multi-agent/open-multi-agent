@@ -77,6 +77,9 @@ export class Attempt {
   #answered = false
   #idle = false
   readonly #controller = new AbortController()
+  /** Nobody waits for it any more. */
+  #left = false
+  #whenLeft: (() => void) | undefined
 
   constructor(private readonly host: AttemptHost) {}
 
@@ -88,12 +91,26 @@ export class Attempt {
     const asking = this.#asking
     if (why === 'said' && !asking) return false
     this.#asking = false
-    this.#cut = why
+    // Calls that were stopped stay so, whatever else ends the attempt.
+    if (this.#cut !== 'stopped') this.#cut = why
     this.#controller.abort()
     return asking
   }
 
-  async run(): Promise<Outcome> {
+  /** Do not wait for its tools any longer, and take nothing from it from now on. */
+  leave(): void {
+    this.#left = true
+    this.#whenLeft?.()
+  }
+
+  run(): Promise<Outcome> {
+    return Promise.race([
+      this.#toTheEnd(),
+      new Promise<Outcome>((resolve) => { this.#whenLeft = () => resolve({ kind: 'cut' }) }),
+    ])
+  }
+
+  async #toTheEnd(): Promise<Outcome> {
     if (this.#cut !== undefined) return { kind: 'cut' }
     let failed: Outcome
     try {
@@ -191,14 +208,14 @@ export class Attempt {
     }
     const { notes } = this.host
     const owed = notes.owed = notes.owed ? addUsage(notes.owed, usage) : usage
-    await this.host.commit(({ state }) => ({ state: { spent: addUsage(state.spent, owed) } }), {
+    await this.#commit(({ state }) => ({ state: { spent: addUsage(state.spent, owed) } }), {
       then: () => { notes.owed = undefined },
     })
   }
 
   /** Store how far the loop got, together with what that means for the history and the queue. */
   async #keep(reached: InFlightTaskCheckpoint): Promise<void> {
-    const { host, host: { notes } } = this
+    const { calls, notes, answered } = this.host
     const done = reached.phase === 'completed'
     // All thinking and no answer. The run says so itself, and the round stays open.
     if (done && reached.truncated && !reached.finalOutput?.trim()) return
@@ -206,28 +223,21 @@ export class Attempt {
     const response = reached.conversationMessages.at(-1)
     const text = done ? reached.finalOutput ?? '' : textOf(response)
     const setup = this.#agent!.setup
-    let opens = false
+    /** Where among the new entries a round begins, or -1. */
+    let first = -1
     let heard = false
-    await host.commit((kept) => {
-      const words = this.#taking.map((id) => {
-        const item = kept.queue.find((candidate) => candidate.id === id)
-        // By `stop()`, which has ended this attempt too.
-        if (item === undefined) throw new Error('The words were taken back.')
-        return item
-      })
-      opens = kept.loop === undefined
-      if (opens && words.length === 0) return undefined
+    await this.#commit((kept) => {
+      // The model is not going to see them, and whoever stopped it gets them back.
+      if (this.#taking.length > 0 && this.#cut === 'stopped') throw new Error('Stopped before the words were taken in.')
+      const words = kept.queue.filter(({ id }) => this.#taking.includes(id))
+      if (kept.loop === undefined && words.length === 0) return undefined
       heard = reached.turns > (kept.loop?.turns ?? 0)
 
-      const entries: NewEntry[] = []
-      for (const { kind, key, words: said, data, at } of words) {
-        // A note is in the history from the moment it was made.
-        if (kind === 'note') continue
-        entries.push({
-          kind, key, words: said, data, at,
-          ...(opens && entries.length === 0 ? { detail: { opens: true } } : {}),
-        })
-      }
+      // A note is in the history from the moment it was made.
+      const said = words.filter(({ kind }) => kind !== 'note')
+      first = kept.loop === undefined ? 0 : said.findIndex(opens)
+      const entries: NewEntry[] = said.map(({ kind, key, words, data, at }, i) =>
+        ({ kind, key, words, data, at, ...(i === first ? { detail: { opens: true } } : {}) }))
       if (heard && (done || text !== '')) {
         entries.push({
           kind: 'answer',
@@ -237,7 +247,7 @@ export class Attempt {
       }
       const before = kept.loop?.pendingToolCalls
       reached.pendingToolCalls?.forEach(({ commit }, i) => {
-        if (commit && !before?.[i]?.commit) entries.push(host.calls.entry(i, commit))
+        if (commit && !before?.[i]?.commit) entries.push(calls.entry(i, commit))
       })
 
       const progress = heard || entries.some(({ kind }) => kind === 'tool')
@@ -254,14 +264,22 @@ export class Attempt {
       then: (result) => {
         this.#taking = []
         if (!result?.applied) return
-        if (opens) notes.round = result.entries[0]!
+        if (first >= 0) notes.round = result.entries[first]!
         if (heard) notes.setup = setup
         if (!done) return
         this.#answered = true
         notes.lastRequest = reached.lastRequest
-        host.answered(text)
+        answered(text)
       },
     })
+  }
+
+  /** Once nobody waits for this attempt, what it still reports is not wanted. */
+  #commit(build: (kept: Mirror) => Change | undefined, options?: ChangeOptions): Promise<unknown> {
+    return this.host.commit((kept) => {
+      if (this.#left) throw new Error('This attempt was given up.')
+      return build(kept)
+    }, options)
   }
 
   #loopState(reached: InFlightTaskCheckpoint, before: LoopState | undefined, setup: string | undefined): LoopState {
@@ -287,6 +305,11 @@ export function wordsToTake({ queue, loop }: Mirror): readonly StoredQueued[] {
   const taken = loop !== undefined || now.length > 0 ? now : said
   if (loop === undefined && taken.length === 0) return []
   return queue.filter((item) => item.kind === 'note' || taken.includes(item))
+}
+
+/** A round begins here. */
+export function opens({ detail }: NewEntry): boolean {
+  return detail?.['opens'] === true
 }
 
 function blocks(words: StoredQueued['words']): readonly ContentBlock[] {

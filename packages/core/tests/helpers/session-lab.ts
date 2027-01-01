@@ -42,7 +42,7 @@ export function useLab(): Lab {
     },
     program(timing = {}) {
       const oma = new OpenMultiAgent(
-        { store: join(dir, 'oma.db') }, { retryDelaysMs: [10, 20, 30, 40], closeWaitMs: 300, ...timing },
+        { store: join(dir, 'oma.db') }, { retryDelaysMs: [10, 20, 30, 40], stopWaitMs: 300, ...timing },
       )
       programs.push(oma)
       return oma
