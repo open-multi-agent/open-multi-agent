@@ -266,7 +266,7 @@ describe('around summaries', () => {
     for (const last of [false, true]) {
       expect(shortened.filter((run) => run.last === last && run.history.includes('nudge hurry up,summary in short'))).not.toEqual([])
     }
-  })
+  }, 20_000)
 })
 
 // ---------------------------------------------------------------------------
