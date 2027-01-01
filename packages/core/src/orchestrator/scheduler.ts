@@ -10,7 +10,7 @@
  * - `dependency-first`   — Prioritise tasks on the critical path (most blocked dependents).
  * - `composite`          — Combine criticality, capability fit, and current load.
  *
- * The scheduler retains only a round-robin cursor between calls. All mutable
+ * The scheduler retains only its round-robin rotation between calls. All mutable
  * task state lives in the {@link TaskQueue} passed to
  * {@link Scheduler.autoAssign}.
  */
@@ -149,8 +149,13 @@ function criticalityByTask(targets: Task[], allTasks: Task[]): Map<string, numbe
  * ```
  */
 export class Scheduler {
-  /** Rolling cursor used by round-robin strategies and fallbacks. */
-  private roundRobinCursor = 0
+  /**
+   * Agent names in the order the rotation last picked them, oldest first. Used
+   * by round-robin strategies and fallbacks. A cursor into the eligible list
+   * would not work: that list differs per task, so an index means nothing for
+   * the next one.
+   */
+  private readonly rotation = new Set<string>()
 
   /**
    * @param strategy - The scheduling algorithm to apply. Defaults to
@@ -190,8 +195,9 @@ export class Scheduler {
    * already assigned are preserved unchanged.
    *
    * The method is deterministic except where a strategy uses the shared
-   * round-robin cursor: the `round-robin` strategy and zero-score fallback in
-   * `capability-match` advance it across successive calls.
+   * round-robin rotation: the `round-robin` and `dependency-first` strategies
+   * and the zero-score fallback in `capability-match` advance it across
+   * successive calls.
    *
    * @param tasks  - Snapshot of all tasks in the current run (any status).
    * @param agents - Available agent configurations.
@@ -307,8 +313,8 @@ export class Scheduler {
   /**
    * Round-robin: assign tasks to agents in order, cycling back to the start.
    *
-   * The cursor advances with every call so that repeated calls with the same
-   * task set continue distributing work — rather than always starting from
+   * The rotation carries over between calls so that repeated calls with the
+   * same task set continue distributing work — rather than always starting from
    * agent[0].
    */
   private scheduleRoundRobin(
@@ -317,10 +323,8 @@ export class Scheduler {
   ): Map<string, string> {
     const result = new Map<string, string>()
     for (const task of unassigned) {
-      const eligible = this.eligibleAgents(task, agents)
-      const agent = eligible[this.roundRobinCursor % eligible.length]!
+      const agent = this.nextInRotation(this.eligibleAgents(task, agents))
       result.set(task.id, agent.name)
-      this.roundRobinCursor = (this.roundRobinCursor + 1) % eligible.length
     }
     return result
   }
@@ -377,8 +381,8 @@ export class Scheduler {
    * overlap. The highest-scoring eligible agent wins.
    *
    * The highest positive score wins; positive-score ties preserve agent roster
-   * order. When every agent scores zero for a task, that task consumes the
-   * shared round-robin cursor instead.
+   * order. When every agent scores zero for a task, that task takes the next
+   * agent in the shared round-robin rotation instead.
    */
   private scheduleCapabilityMatch(
     unassigned: Task[],
@@ -411,8 +415,7 @@ export class Scheduler {
       }
 
       if (bestScore === 0) {
-        bestAgent = eligibleAgents[this.roundRobinCursor % eligibleAgents.length]!
-        this.roundRobinCursor = (this.roundRobinCursor + 1) % eligibleAgents.length
+        bestAgent = this.nextInRotation(eligibleAgents)
       }
 
       result.set(task.id, bestAgent.name)
@@ -441,17 +444,10 @@ export class Scheduler {
       (criticality.get(b.id) ?? 0) - (criticality.get(a.id) ?? 0))
 
     const result = new Map<string, string>()
-    let cursor = this.roundRobinCursor
-
     for (const task of ranked) {
-      const eligible = this.eligibleAgents(task, agents)
-      const agent = eligible[cursor % eligible.length]!
+      const agent = this.nextInRotation(this.eligibleAgents(task, agents))
       result.set(task.id, agent.name)
-      cursor = (cursor + 1) % eligible.length
     }
-
-    // Advance the shared cursor for consistency with round-robin.
-    this.roundRobinCursor = cursor
 
     return result
   }
@@ -512,6 +508,23 @@ export class Scheduler {
     }
 
     return result
+  }
+
+  /**
+   * Pick the eligible agent the rotation has gone longest without picking, and
+   * move it to the back. Agents never picked come first, in roster order, so
+   * with every agent eligible this cycles through the roster.
+   */
+  private nextInRotation(eligible: AgentConfig[]): AgentConfig {
+    let next = eligible.find((agent) => !this.rotation.has(agent.name))
+    if (!next) {
+      const order = [...this.rotation]
+      next = eligible.reduce((oldest, agent) =>
+        order.indexOf(agent.name) < order.indexOf(oldest.name) ? agent : oldest)
+    }
+    this.rotation.delete(next.name)
+    this.rotation.add(next.name)
+    return next
   }
 
   private eligibleAgents(task: Task, agents: AgentConfig[]): AgentConfig[] {

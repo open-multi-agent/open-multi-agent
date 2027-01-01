@@ -69,6 +69,13 @@
   restored after its approval (`APPROVAL_STALE_DECISION`), so a run that used
   both dispatch and tool approvals never finished. See
   [docs/durable-approvals.md](docs/durable-approvals.md#rejection-and-recovery-semantics).
+- The `round-robin`, `dependency-first` (default), and `capability-match`
+  scheduling strategies keep rotating agents when some tasks have `requires`.
+  Before, a task that only one agent could run restarted the rotation, so a plan
+  that mixed such tasks with ordinary ones could leave an agent idle for the
+  whole run. Plans in which every agent can run every task are assigned as
+  before. See
+  [docs/task-scheduling.md](docs/task-scheduling.md#assignment-strategies).
 
 ### Compatibility
 

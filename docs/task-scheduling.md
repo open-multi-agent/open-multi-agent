@@ -122,8 +122,11 @@ Before any task is dispatched, the complete plan is validated against explicit
 task requirements. Every scheduling strategy filters to eligible agents first;
 the configured strategy only ranks or rotates within that eligible set.
 `dependency-first` and `composite` order the current ready set by downstream
-criticality, `round-robin` retains its cursor, and `least-busy` reads current
-`in_progress` load.
+criticality, and `least-busy` reads current `in_progress` load. `round-robin`,
+`dependency-first`, and the zero-score fallback of `capability-match` take the
+eligible agent they have gone longest without picking, in roster order at first,
+so a task that only one agent can run does not restart the rotation for the
+others.
 
 Agents may declare `description`, `capabilities`, `costTier`, and
 `latencyClass`; none is inferred when omitted. Explicit `runTasks()` specs and
