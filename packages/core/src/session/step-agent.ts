@@ -170,6 +170,8 @@ export async function askAgent(
     loopHooks: {
       idleTimeoutMs,
       strictCheckpoints: true,
+      // What there is to do, and what the steps before it came to.
+      keepFirstMessage: true,
       maxRetries: 0,
       ...(config.fetch !== undefined || !unseen ? { fetch: send } : {}),
       beforeModelCall: async () => {

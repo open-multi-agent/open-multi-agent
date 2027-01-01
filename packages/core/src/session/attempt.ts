@@ -111,6 +111,8 @@ export class Attempt {
   #complete = false
   /** What the next checkpoint holds: queued words, by their numbers, and what the program wanted to be said. */
   #taking: Taking = { words: [] }
+  /** And what a model has made of the older part of the conversation, which that checkpoint does without. */
+  #summary: NewEntry | undefined
   /** The agent behind the model call under way. */
   #agent: CurrentAgent | undefined
   #cut: CutReason | undefined
@@ -235,6 +237,16 @@ export class Attempt {
         maxRetries: 0,
         onDelta: (delta) => this.#receive(delta),
         onModelUsage: (usage) => this.#spend(usage),
+        onModelCall: ({ purpose }) => {
+          // Another call follows a summary, and is in time for words that come in now.
+          if (purpose === 'summary') this.#asking = false
+        },
+        onCompaction: ({ summary, replaced }) => {
+          // Without one nobody has written anything that is not in the history already.
+          if (summary === undefined) return
+          this.host.heard()
+          this.#summary = { kind: 'summary', words: summary, detail: { replaced } }
+        },
         beforeModelCall: async ({ turn }) => {
           // Asking the program takes a while too, and may be what changes the agent.
           if (mirror.loop?.review?.due && await this.#review()) first = undefined
@@ -442,6 +454,7 @@ export class Attempt {
         }
         if (!asks) entries.push(answer)
       }
+      if (this.#summary) entries.push(this.#summary)
       const before = kept.loop?.pendingToolCalls
       const newAsks: NewAsk[] = []
       reached.pendingToolCalls?.forEach(({ commit }, i) => {
@@ -457,7 +470,7 @@ export class Attempt {
         : unwanted ? [...reached.conversationMessages, { role: 'user' as const, content: unwanted.map(({ call }) => refused(call)) }]
           : reached.conversationMessages
 
-      const progress = heard || entries.some(({ kind }) => kind === 'tool')
+      const progress = heard || entries.some(({ kind }) => kind === 'tool' || kind === 'summary')
       return {
         dequeue: taking,
         entries,
@@ -478,6 +491,7 @@ export class Attempt {
       flush: asking || reached.pendingToolCalls?.some(({ commit }) => commit) === false,
       first: (result) => {
         this.#taking = { words: [] }
+        this.#summary = undefined
         if (!result?.applied) return
         if (first >= 0) notes.round = result.entries[first]!
         if (!heard) return

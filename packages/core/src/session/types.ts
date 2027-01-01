@@ -376,6 +376,16 @@ export type Entry =
   | EntryOf<'ask'> & { readonly ask: Ask }
   /** Told to the model: what came of an ask. A round can begin with it. */
   | EntryOf<'report'> & { readonly words: string; readonly askId: string; readonly opens?: true }
+  /**
+   * The conversation had become too long, so from here on the model is told this
+   * instead of the oldest part of it. The history still has that part. Only with
+   * a `contextStrategy` that lets a model write summaries.
+   */
+  | EntryOf<'summary'> & {
+      readonly words: string
+      /** How many messages it stands for, apart from the summary before it, which it replaces. */
+      readonly replaced: number
+    }
   /** Stopped by a person. */
   | EntryOf<'stopped'>
   /** From here on the model knows nothing of what came before, see {@link Session.startOver}. */
@@ -435,9 +445,9 @@ export type SessionEvent =
 export interface Session {
   /**
    * Returns when the words are stored, not when they are answered. Work under way
-   * takes them in before its next model call, and a call that is being waited for
-   * is made again with them. They also set a session going that was stopped or
-   * had failed.
+   * takes them in before its next model call, and an answer that is being waited
+   * for is asked for again with them. They also set a session going that was
+   * stopped or had failed.
    *
    * With `after` they wait for the work at hand to be done, are not handed back
    * by {@link stop}, and do not set a session going that was stopped or had failed.

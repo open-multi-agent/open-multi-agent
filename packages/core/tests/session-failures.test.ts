@@ -56,6 +56,12 @@ describe('which failures pass', () => {
     expect(wait({ 'retry-after': new Date(Date.now() + 5_000).toUTCString() })).toBeGreaterThan(3_000)
     expect(wait({ 'retry-after': 'soon' })).toBeLessThanOrEqual(1_200)
     expect(wait({ 'retry-after': '90' }, 3)).toBeUndefined()
+    // No time at all would use up every try at once.
+    const past = new Date(Date.now() - 5_000).toUTCString()
+    for (const [name, none] of [['retry-after', '0'], ['retry-after-ms', '0'], ['retry-after', past]] as const) {
+      expect(wait({ [name]: none }, 2)).toBeGreaterThanOrEqual(2_000)
+    }
+    expect(wait({ 'retry-after-ms': '0', 'retry-after': '3' })).toBe(3_000)
   })
 })
 

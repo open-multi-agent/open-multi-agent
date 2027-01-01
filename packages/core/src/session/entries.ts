@@ -6,7 +6,7 @@ import type { StoredAsk, StoredEntry } from './store.js'
 import type { Ask, Entry } from './types.js'
 
 /** What of the `detail` is for others too. The rest is only of use to the engine. */
-const SHOWN = new Set(['opens', 'midway', 'cut', 'callId', 'tool', 'input', 'ok', 'stopped', 'unsure', 'askId'])
+const SHOWN = new Set(['opens', 'midway', 'cut', 'callId', 'tool', 'input', 'ok', 'stopped', 'unsure', 'askId', 'replaced'])
 
 /** `ask`: the one that the entry is about, if it is about one. */
 export function asEntry({ id, at, kind, key, words, data, detail = {} }: StoredEntry, ask?: StoredAsk): Entry {

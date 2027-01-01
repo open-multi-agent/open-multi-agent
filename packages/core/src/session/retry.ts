@@ -52,10 +52,13 @@ function httpStatus(error: Error): number | undefined {
   return typeof found === 'number' && Number.isFinite(found) ? found : undefined
 }
 
-/** What the provider asked for with its refusal, in milliseconds. */
+/**
+ * What the provider asked for with its refusal, in milliseconds. No time at all
+ * counts as not asked: all tries would be gone before anything could pass.
+ */
 function askedToWait(error: Error): number | undefined {
   const { headers } = error as { headers?: unknown }
   if (!(headers instanceof Headers)) return undefined
   const exact = Number.parseFloat(headers.get('retry-after-ms') ?? '')
-  return exact >= 0 ? exact : parseRetryAfter(headers.get('retry-after'))
+  return (exact > 0 ? exact : parseRetryAfter(headers.get('retry-after'))) || undefined
 }
