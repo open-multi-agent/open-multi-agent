@@ -305,7 +305,7 @@ describe('sessions that have started one another', () => {
     held.open()
     await atRest(job)
     await sleep(20)
-    await atRest(again)
+    expect(await atRest(again)).toMatchObject({ doing: 'idle', unread: [] })
     expect(await lines(again)).toEqual(['report (main/a, done) heard 1', 'answer heard 1'])
     await oma.close()
   })
