@@ -100,6 +100,20 @@ And then:
     expect(result[0]!.name).toBe('file_write')
   })
 
+  it.each([
+    ['bare', (call: string) => call],
+    ['fenced', (call: string) => `\`\`\`json\n${call}\n\`\`\``],
+  ])('keeps code fences inside the arguments of a %s tool call', (_label, wrap) => {
+    const input = {
+      path: '/tmp/README.md',
+      content: '# App\n\n```bash\nnpm start\n```\n\n```json\n{"port": 1}\n```\n',
+    }
+    const text = wrap(JSON.stringify({ name: 'file_write', arguments: input }))
+    const result = extractToolCallsFromText(text, TOOLS)
+    expect(result).toHaveLength(1)
+    expect(result[0]!.input).toEqual(input)
+  })
+
   // -------------------------------------------------------------------------
   // Hermes format
   // -------------------------------------------------------------------------
