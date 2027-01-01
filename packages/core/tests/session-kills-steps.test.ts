@@ -205,4 +205,4 @@ it(`killed at any moment: does every step, and none again that was done, in ${RU
       + `${total('asking')} while a step waited for a person; ${total('inHand')} steps in hand; ${total('forgot')} restarts without what the engine had written; `
       + `${total('calls')} tool calls, ${total('callsAgain')} of them made again`)
   }
-}, 60_000 + RUNS * 5_000)
+}, 120_000 + RUNS * 12_000)

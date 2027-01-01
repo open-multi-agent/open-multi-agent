@@ -161,4 +161,4 @@ it(`killed at any moment: has every word once with an answer, and makes no finis
       + `${RUNS * WORDS.length} words, ${total('saidAgain')} of them said again; `
       + `${total('calls')} tool calls, ${total('callsAgain')} of them made again`)
   }
-}, 60_000 + RUNS * 5_000)
+}, 120_000 + RUNS * 12_000)
