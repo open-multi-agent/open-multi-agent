@@ -260,6 +260,39 @@ describe('reference structure scorers', () => {
     })
   })
 
+  it('compares traced tasks separately even when one worker produced both outputs', async () => {
+    const trace = storedRun([
+      span('task-1', 'task', { attributes: { 'oma.task.id': 't1', 'oma.agent.name': 'worker' } }),
+      span('task-2', 'task', { attributes: { 'oma.task.id': 't2', 'oma.agent.name': 'worker' } }),
+    ])
+    const result = {
+      ...teamResult({ worker: 'same answer\n\n---\n\nsame answer' }),
+      taskResults: new Map([
+        ['t1', agentResult('same answer')],
+        ['t2', agentResult('same answer')],
+        ['untraced', agentResult('unrelated material')],
+      ]),
+    }
+    expect(await duplicateWorkScorer().score(context({ trace, result }))).toMatchObject({
+      score: 0,
+      details: { applicable: true, compared_pairs: 1, duplicate_pairs: 1 },
+    })
+  })
+
+  it('does not compare a resumed task with itself', async () => {
+    const trace = storedRun([
+      span('attempt-1', 'task', { attributes: { 'oma.task.id': 't1' } }),
+      span('attempt-2', 'task', { attributes: { 'oma.task.id': 't1' } }),
+    ])
+    const result = {
+      ...teamResult({ worker: 'answer' }),
+      taskResults: new Map([['t1', agentResult('answer')]]),
+    }
+    expect(await duplicateWorkScorer().score(context({ trace, result }))).toMatchObject({
+      details: { applicable: false, compared_pairs: 0 },
+    })
+  })
+
   it('penalizes duplicate task outputs from a traced Team run', async () => {
     const trace = storedRun([
       span('task-1', 'task', { attributes: { 'oma.task.id': 't1', 'oma.agent.name': 'a' } }),

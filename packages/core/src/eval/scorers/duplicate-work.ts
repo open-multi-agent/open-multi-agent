@@ -16,15 +16,15 @@ function teamResult(result: Parameters<Scorer['score']>[0]['result']): TeamRunRe
   return result !== undefined && 'agentResults' in result ? result : undefined
 }
 
-function taskOutput(result: TeamRunResult, span: MaterializedSpan): string | undefined {
-  const taskId = stringAttribute(span, 'oma.task.id')
-  if (taskId === undefined) return undefined
+function taskOutput(result: TeamRunResult, taskId: string, span: MaterializedSpan): string | undefined {
+  if (result.taskResults !== undefined) return result.taskResults.get(taskId)?.output.trim()
+
+  // Older results can carry individual outputs under agent:taskId keys.
   const agent = stringAttribute(span, 'oma.agent.name')
   const exact = agent === undefined ? undefined : result.agentResults.get(`${agent}:${taskId}`)
   const matched = exact ?? [...result.agentResults.entries()]
     .find(([key]) => key.endsWith(`:${taskId}`))?.[1]
-  const output = matched?.output.trim()
-  return output ? output : undefined
+  return matched?.output.trim()
 }
 
 function shingles(value: string): Set<string> {
@@ -47,7 +47,11 @@ function similarity(left: string, right: string): number {
   return intersection / (a.size + b.size - intersection)
 }
 
-/** Score pairwise task-output uniqueness with zero-dependency character shingles. */
+/**
+ * Score pairwise task-output uniqueness with character shingles. Each traced
+ * task contributes its final output once, even if it was resumed or shared a
+ * worker with another task. Results without taskResults use agent:taskId keys.
+ */
 export function duplicateWorkScorer(options: DuplicateWorkScorerOptions = {}): Scorer {
   const threshold = options.threshold ?? 0.8
   if (!Number.isFinite(threshold) || threshold < 0 || threshold > 1) {
@@ -56,7 +60,7 @@ export function duplicateWorkScorer(options: DuplicateWorkScorerOptions = {}): S
 
   return defineScorer({
     name: 'duplicate_work',
-    version: '1',
+    version: '2',
     score(context) {
       const result = teamResult(context.result)
       if (context.trace === undefined || result === undefined) {
@@ -73,12 +77,16 @@ export function duplicateWorkScorer(options: DuplicateWorkScorerOptions = {}): S
         }
       }
 
-      const outputs = context.trace.spans
-        .filter((span) => span.kind === 'task')
-        .flatMap((span) => {
-          const output = taskOutput(result, span)
-          return output === undefined ? [] : [output]
-        })
+      // A resumed task can have spans in several attempts but only one final output.
+      const byTask = new Map<string, string>()
+      for (const span of context.trace.spans) {
+        if (span.kind !== 'task') continue
+        const taskId = stringAttribute(span, 'oma.task.id')
+        if (taskId === undefined || byTask.has(taskId)) continue
+        const output = taskOutput(result, taskId, span)
+        if (output) byTask.set(taskId, output)
+      }
+      const outputs = [...byTask.values()]
       let pairs = 0
       let duplicates = 0
       let maxSimilarity = 0
