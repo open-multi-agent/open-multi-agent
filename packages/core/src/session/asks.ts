@@ -431,7 +431,7 @@ function outcomeData(outcome: Outcome | undefined): { readonly data?: unknown } 
 }
 
 /** Enough of a plan to tell it from others: the model may have handed it in long ago. */
-function excerpt(plan: Plan): string {
+export function excerpt(plan: Plan): string {
   const text = JSON.stringify(plan)
   // Not in the middle of a character, which providers would not take.
   return text.length <= 200 ? text : `${text.slice(0, 200).replace(/[\ud800-\udbff]$/, '')}…`

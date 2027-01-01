@@ -153,6 +153,39 @@ export function runSessionStoreContractSuite(
       expect(await names({ unfinished: true, parent: 'main' })).toEqual([])
     })
 
+    it('lists all that are related by one having started the other, whoever of them is named', async () => {
+      await store.commit([
+        { session: 'main' }, { session: 'other' }, { session: 'a', parent: 'main' }, { session: 'x', parent: 'other' },
+        { session: 'b', parent: 'main', state: { stopped: true } }, { session: 'a of a', parent: 'a', enqueue: [said('go')] },
+      ])
+      await store.commit([{ session: 'last', parent: 'a of a' }, { session: 'alone' }])
+      const names = async (filter: Parameters<SessionStore['sessions']>[0]): Promise<string[]> =>
+        (await store.sessions(filter)).map((record) => record.name)
+      for (const family of ['main', 'a', 'b', 'a of a', 'last']) {
+        expect(await names({ family }), family).toEqual(['main', 'a', 'b', 'a of a', 'last'])
+      }
+      expect(await names({ family: 'x' })).toEqual(['other', 'x'])
+      expect(await names({ family: 'alone' })).toEqual(['alone'])
+      expect(await names({ family: 'nobody' })).toEqual([])
+      expect(await names({ family: 'last', parent: 'main' })).toEqual(['a', 'b'])
+      expect(await names({ family: 'b', unfinished: true })).toEqual(['a of a'])
+      expect(await store.sessions({ family: 'alone' })).toEqual([(await store.load('alone'))!.record])
+    })
+
+    it('keeps what a session may spend until that is changed, or lifted', async () => {
+      await store.commit([{ session: 'a', state: { budget: 5_000 } }])
+      await store.commit([{ session: 'a', state: { crashes: 1 } }])
+      expect((await store.load('a'))!.record).toMatchObject({ budget: 5_000, crashes: 1 })
+      await store.commit([{ session: 'a', state: { budget: 0.5 } }])
+      expect((await store.sessions())[0]!.budget).toBe(0.5)
+      for (const budget of [0, -1, Number.NaN, Number.POSITIVE_INFINITY]) {
+        await expect(store.commit([{ session: 'a', state: { budget } }])).rejects.toMatchObject({ code: 'SESSION_STORE_INVALID' })
+      }
+      expect((await store.load('a'))!.record.budget).toBe(0.5)
+      await store.commit([{ session: 'a', state: { budget: null } }])
+      expect((await store.load('a'))!.record).not.toHaveProperty('budget')
+    })
+
     // -----------------------------------------------------------------------
     // One commit
     // -----------------------------------------------------------------------
@@ -694,7 +727,7 @@ export function runSessionStoreContractSuite(
           {
             session: AWKWARD[2]!,
             claim: 'm-1',
-            state: { stopped: true, crashes: 2, spent: { input_tokens: 7, output_tokens: 8 } },
+            state: { stopped: true, crashes: 2, spent: { input_tokens: 7, output_tokens: 8 }, budget: 9 },
             entries: [{ kind: 'said', words: [PICTURE], data: { a: 1 }, step: 's' }, said(LONG)],
             enqueue: [{ kind: 'said', words: 'x', after: true }],
             context: { from: 0, items: [text('user', LONG)] },

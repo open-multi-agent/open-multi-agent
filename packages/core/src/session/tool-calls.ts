@@ -4,6 +4,7 @@
  */
 
 import { randomUUID } from 'node:crypto'
+import { once } from 'node:events'
 import { ToolExecutor, type ToolExecutorExecutionOptions, type ToolExecutorOptions } from '../tool/executor.js'
 import type { ToolRegistry } from '../tool/framework.js'
 import { copyToolResultContent, modelOutputFromToolResult, toolResultText } from '../tool/result.js'
@@ -23,7 +24,9 @@ import type { AnyTool, Asks, HandedIn } from './asks.js'
 import { asData, copy } from './encoding.js'
 import type { Mirror } from './mirror.js'
 import type { LoopState, NewAsk, NewEntry } from './store.js'
-import type { Decision, PendingCall, SessionEvent, ToolContext } from './types.js'
+import {
+  SessionError, type Decision, type PendingCall, type Session, type SessionEvent, type SessionToolCall, type ToolContext,
+} from './types.js'
 
 interface Call {
   readonly id: string
@@ -57,7 +60,7 @@ interface Call {
 }
 
 /** What a session tells a tool beyond what every tool is told. */
-export type About = Pick<ToolContext, 'session' | 'round' | 'callId' | 'progress'>
+export type About = Pick<ToolContext, 'session' | 'round' | 'callId' | 'progress' | 'start'>
 
 /** What the calls of a session need from it. */
 export interface ToolCallsHost {
@@ -67,6 +70,23 @@ export interface ToolCallsHost {
   about(): Pick<About, 'session' | 'round'>
   /** A tool has said how far it is. */
   reported(progress: Omit<SessionEvent & { type: 'progress' }, 'type'>): void
+  readonly start: Session['start']
+}
+
+/** How a call starts a session in the background: under its own id, and not after it has been told to stop. */
+export function starter(start: Session['start'], callId: string, abortSignal?: AbortSignal): Session['start'] {
+  return async (name, words, options) => {
+    abortSignal?.throwIfAborted()
+    try {
+      return await start(name, words, { ...options, id: options?.id ?? callId })
+    } catch (error) {
+      // It is closing, and the call will be told to stop in a moment. If it failed
+      // before that, this would pass for its result, and it would not be made again.
+      const closing = error instanceof SessionError && error.code === 'SESSION_CLOSED'
+      if (closing && abortSignal?.aborted === false) await once(abortSignal, 'abort')
+      throw error
+    }
+  }
 }
 
 /**
@@ -77,6 +97,11 @@ export class ToolCalls {
   #calls: readonly Call[] = []
 
   constructor(private readonly host: ToolCallsHost) {}
+
+  /** The name of the session. */
+  get session(): string {
+    return this.host.about().session
+  }
 
   /** Somebody can be asked to agree to a call. */
   get canAsk(): boolean {
@@ -231,7 +256,7 @@ export class ToolCalls {
       if (call.result !== undefined || call.cutOff !== undefined || abortSignal?.aborted) return
       this.host.reported({ callId: call.id, tool: call.block.name, text })
     }
-    return { ...this.host.about(), callId: call.id, progress }
+    return { ...this.host.about(), callId: call.id, progress, start: starter(this.host.start, call.id, abortSignal) }
   }
 }
 
@@ -277,7 +302,7 @@ function commitOf(
 export interface ToolOwner {
   credentials(): Readonly<Record<string, string>> | undefined
   tool(name: string): AnyTool
-  decide(call: ToolCallContext): Decision | Promise<Decision>
+  decide(call: SessionToolCall): Decision | Promise<Decision>
 }
 
 /** Runs the tools of a session: tells each which call it is, and remembers what came of it. */
@@ -316,7 +341,9 @@ export class SessionToolExecutor extends ToolExecutor {
 
   /** The engine only takes yes or no, and a reason. What else there is to it stays with the call. */
   async #decide(call: Call, asked: ToolCallContext): Promise<ToolCallDecision> {
-    const decision = await this.owner.decide({ ...asked, ...(this.calls.canAsk ? { canSuspend: true } : {}) })
+    const decision = await this.owner.decide({
+      ...asked, session: this.calls.session, ...(this.calls.canAsk ? { canSuspend: true } : {}),
+    })
     if (decision?.action === 'deny' || decision?.action === 'suspend') call.decided = decision
     // The engine says what is wrong with a reason that is none.
     if (decision?.action !== 'suspend' || (decision.reason !== undefined && typeof decision.reason !== 'string')) return decision

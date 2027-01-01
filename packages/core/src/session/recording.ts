@@ -29,27 +29,30 @@ import { SessionError } from './types.js'
 /** A journal for one session, or how to get the one for the session of this full name. */
 export type JournalSource = RunJournalConfig | ((session: string) => RunJournalConfig | undefined)
 
-/** The sessions that have a journal, for as long as they are open. */
-const holders = new WeakMap<RunJournal, string>()
+/** The sessions that have a journal, for as long as they are open. One that is opened again has another object. */
+const holders = new WeakMap<RunJournal, { readonly session: string }>()
 
 /** What is still being written to a journal, which whoever reads it next has to wait for. */
 const writing = new WeakMap<RunJournal, Promise<unknown>>()
 
-/** The journal of this session. No other can have it before this one has let it go. */
-export function takeJournal(source: JournalSource | undefined, session: string): ResolvedRunJournal | undefined {
-  const resolved = resolveRunJournal(typeof source === 'function' ? source(session) : source, undefined)
-  if (!resolved) return undefined
-  const holder = holders.get(resolved.journal) ?? session
-  if (holder !== session) {
-    throw new SessionError('SESSION_JOURNAL_TAKEN', `Session "${holder}" writes to this journal, and a journal holds only one. `
-      + 'Pass a function that returns another journal for each name.')
-  }
-  holders.set(resolved.journal, session)
-  return resolved
+export interface TakenJournal extends ResolvedRunJournal {
+  letGo(): void
 }
 
-export function letGo({ journal }: ResolvedRunJournal, session: string): void {
-  if (holders.get(journal) === session) holders.delete(journal)
+/** The journal of this session. No other can have it before this one has let it go. */
+export function takeJournal(source: JournalSource | undefined, session: string): TakenJournal | undefined {
+  const resolved = resolveRunJournal(typeof source === 'function' ? source(session) : source, undefined)
+  if (!resolved) return undefined
+  const { journal } = resolved
+  const holder = { session }
+  const before = holders.get(journal) ?? holder
+  if (before.session !== session) {
+    throw new SessionError('SESSION_JOURNAL_TAKEN', `Session "${before.session}" writes to this journal, and a journal holds only one. `
+      + 'Pass a function that returns another journal for each name.')
+  }
+  holders.set(journal, holder)
+  // It may have been opened again before it was down.
+  return { ...resolved, letGo: () => { if (holders.get(journal) === holder) holders.delete(journal) } }
 }
 
 // ---------------------------------------------------------------------------

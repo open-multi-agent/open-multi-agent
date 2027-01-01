@@ -35,7 +35,8 @@ export const FORMATS: readonly ((db: DatabaseSync) => void)[] = [
       closed_cleanly INTEGER NOT NULL,
       crashes INTEGER NOT NULL,
       error TEXT,
-      spent TEXT NOT NULL
+      spent TEXT NOT NULL,
+      budget REAL
     ) STRICT;
     CREATE INDEX session_parent ON session(parent);
 

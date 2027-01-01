@@ -74,7 +74,7 @@ describe('killed while the program is asked', () => {
     expect(turn!.calls.map(({ turn: of, tool, ok }) => [of, tool, ok]).sort()).toEqual([[1, 'work', true], [2, 'nothing', false], [2, 'work', true]])
     // Read back from the file, and the same to the last letter.
     expect(again).toEqual(turn)
-    expect(last).toEqual({ turns: 3, text: 'finished', truncated: false, calls: turn!.calls })
+    expect(last).toEqual({ session: 'main', turns: 3, text: 'finished', truncated: false, calls: turn!.calls })
     expect(asked(at)).toHaveLength(4)
     expect(worked(at)).toEqual([1, 2])
     expect(at.model.requests).toHaveLength(3)
@@ -94,7 +94,7 @@ describe('killed while the program is asked', () => {
     await second.reply()
     await isAnswered(second)
     expect(await second.history()).toEqual(['said count', 'answer one, two'])
-    expect(asked(at)).toEqual(Array(2).fill({ turns: 1, text: 'one, two', calls: [], truncated: true }))
+    expect(asked(at)).toEqual(Array(2).fill({ session: 'main', turns: 1, text: 'one, two', calls: [], truncated: true }))
     expect(at.model.requests).toHaveLength(1)
     // And what had been told before is not told again.
     expect(first.events.filter(({ event }) => event === 'entry')).toHaveLength(1)

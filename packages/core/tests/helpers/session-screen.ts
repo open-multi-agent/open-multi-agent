@@ -84,8 +84,8 @@ export class Screen {
   readonly events: SessionEvent[] = []
   /** Where the pieces did not add up to what the state or the history says. */
   readonly disagreed: string[] = []
-  /** What was there of an answer when it was last cut. */
-  #cut = ''
+  /** What was there of an answer when it was last cut. Undefined when that was before the window was opened. */
+  #cut: string | undefined
   /** Opened in the middle of what is told in one go, and did not hear how that began. */
   #late = true
   /** The last answer of a round that the history has, until the session says that the round is over. */
@@ -147,7 +147,7 @@ export class Screen {
       // It is written before an answer is asked for, and never in the middle of one.
       if (entry.kind === 'summary') this.#compare('history', '', this.draft)
       if (entry.kind !== 'answer') return
-      if (!this.#late) this.#compare('history', entry.words, entry.cut ? this.#cut : this.draft)
+      if (!this.#late) this.#compare('history', entry.words, entry.cut ? this.#cut ?? (this.draft || entry.words) : this.draft)
       this.draft = ''
       if (!entry.cut && !entry.midway) this.last = entry.words
     }
@@ -185,12 +185,17 @@ export function told(events: readonly SessionEvent[]): string[] {
   })
 }
 
-/** `said hello`, `answer hi`, `answer (midway) let me look`, `answer (cut) let me`, `tool look: a key`, `ask send: waiting`, `stopped`. */
+/**
+ * `said hello`, `answer hi`, `answer (midway) let me look`, `answer (cut) let me`, `tool look: a key`, `ask send: waiting`,
+ * `report (main/prices, done) all good`, `stopped`.
+ */
 export function line(entry: Entry): string {
   switch (entry.kind) {
     case 'tool': return `tool ${entry.tool}: ${typeof entry.words === 'string' ? entry.words : '[more than text]'}`
     case 'answer': return `answer ${entry.midway ? '(midway) ' : ''}${entry.cut ? '(cut) ' : ''}${entry.words}`
     case 'ask': return `ask ${entry.ask.tool}: ${entry.ask.state}`
+    case 'report': return `report ${entry.from === undefined ? '' : `(${[
+      entry.from, ...(entry.ok === undefined ? [] : [entry.ok ? 'done' : 'not done'])].join(', ')}) `}${entry.words}`
     case 'stopped': case 'fresh': return entry.kind
     default: return `${entry.kind} ${typeof entry.words === 'string' ? entry.words : '[more than text]'}`
   }

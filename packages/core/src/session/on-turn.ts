@@ -6,7 +6,7 @@
 import type { LLMMessage } from '../types.js'
 import { copy } from './encoding.js'
 import { asEntry } from './entries.js'
-import type { LoopState, Review, StoredEntry } from './store.js'
+import type { LoopState, NewEntry, Review, StoredEntry } from './store.js'
 import type { ToolEntry, Turn } from './types.js'
 
 export type TurnCall = Turn['calls'][number]
@@ -20,11 +20,13 @@ export interface Reply {
 
 /** The last answer, worked out from what is stored, so that it is the same after a restart. */
 export function turnOf(
+  session: string,
   { phase, review, answer, truncated = false }: LoopState,
   context: readonly LLMMessage[],
   calls: readonly TurnCall[],
 ): Turn {
   return {
+    session,
     turns: review?.turn ?? 0,
     // Once its tools are done, their results are the last message.
     text: phase === 'completed' ? String(answer?.words ?? '') : textOf(context.at(-2)),
@@ -79,8 +81,27 @@ export function textOf(message: LLMMessage | undefined): string {
 }
 
 /** Turns are counted from these entries on. */
-function countsAnew({ kind, detail }: StoredEntry): boolean {
-  return kind === 'said' || kind === 'halt' || detail?.['opens'] === true
+function countsAnew(entry: StoredEntry): boolean {
+  return entry.kind === 'said' || entry.kind === 'halt' || (entry.detail?.['opens'] === true && !fromBackground(entry))
+}
+
+/**
+ * It comes from a session in the background, and that is nobody. One that reports,
+ * is given more to do, and reports again could go on like that for ever, with
+ * nobody watching.
+ */
+export function fromBackground({ detail }: NewEntry): boolean {
+  return detail?.['from'] !== undefined
+}
+
+/** The number of the last turn, from a history that is read from its newest entry back. */
+export async function lastTurn(back: AsyncIterable<StoredEntry>): Promise<number> {
+  for await (const entry of back) {
+    if (countsAnew(entry)) break
+    const turn = entry.detail?.['turn'] as number | undefined
+    if (turn !== undefined) return turn
+  }
+  return 0
 }
 
 function asCall(entry: StoredEntry): TurnCall {
