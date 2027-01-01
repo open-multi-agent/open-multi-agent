@@ -1,3 +1,5 @@
+import { getEventListeners } from 'node:events'
+
 import { describe, expect, it, vi } from 'vitest'
 
 import {
@@ -342,6 +344,53 @@ describe('runTeam execution routing', () => {
       status: 'timeout',
     })
     await sink.shutdown({ timeoutMs: 500 })
+  })
+
+  it('leaves no unhandled rejection when a Router with a timeout throws synchronously', async () => {
+    const unhandled: unknown[] = []
+    const onUnhandled = (reason: unknown) => { unhandled.push(reason) }
+    process.on('unhandledRejection', onUnhandled)
+    try {
+      let deadline: AbortSignal | undefined
+      const result = await run('Say hello', {
+        executionRouter: {
+          version: 'throwing-v1',
+          decide: (context) => {
+            deadline = context.abortSignal
+            throw new Error('router unavailable')
+          },
+        },
+        executionRouting: { timeoutMs: 20 },
+      })
+
+      expect(result.routingDecision).toMatchObject({
+        status: 'fallback',
+        requestedRouterVersion: 'throwing-v1',
+        fallbackCode: 'router-error',
+      })
+
+      await vi.waitFor(() => expect(deadline?.aborted).toBe(true))
+      await new Promise((resolve) => setImmediate(resolve))
+      expect(unhandled).toEqual([])
+    } finally {
+      process.off('unhandledRejection', onUnhandled)
+    }
+  })
+
+  it('releases the caller listener when a Router with a timeout throws synchronously', async () => {
+    const caller = new AbortController()
+
+    const result = await run('Say hello', {
+      abortSignal: caller.signal,
+      executionRouter: {
+        version: 'throwing-v1',
+        decide: () => { throw new Error('router unavailable') },
+      },
+      executionRouting: { timeoutMs: 10_000 },
+    })
+
+    expect(result.routingDecision).toMatchObject({ fallbackCode: 'router-error' })
+    expect(getEventListeners(caller.signal, 'abort')).toHaveLength(0)
   })
 
   it('bypasses routers and marks an explicit mode as an override', async () => {

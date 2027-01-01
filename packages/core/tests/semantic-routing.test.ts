@@ -1,3 +1,4 @@
+import { getEventListeners } from 'node:events'
 import { fileURLToPath } from 'node:url'
 
 import { describe, expect, it, vi } from 'vitest'
@@ -577,6 +578,19 @@ describe('hybrid runTeam routing', () => {
       },
     })
     await expect(failing.run()).rejects.toBeInstanceOf(RoutingTimeoutError)
+  })
+
+  it('releases the caller listener when a profiler with a timeout throws synchronously', async () => {
+    const caller = new AbortController()
+    const fixture = createRun({
+      version: 'throwing-profiler-v1',
+      profile: () => { throw new Error('profiler unavailable') },
+    }, {}, { executionRouting: { timeoutMs: 10_000 } })
+
+    const result = await fixture.run('Say hello', { abortSignal: caller.signal })
+
+    expect(result.semanticRoutingAssessment).toMatchObject({ fallbackCode: 'profiler-error' })
+    expect(getEventListeners(caller.signal, 'abort')).toHaveLength(0)
   })
 
   it('requires governance before any model or tool-capable agent call', async () => {
