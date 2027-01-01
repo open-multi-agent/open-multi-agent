@@ -148,12 +148,19 @@ export type Lineage = NonNullable<InFlightTaskCheckpoint['conversationLineage']>
 /**
  * {@link InFlightTaskCheckpoint} without the arrays that grow with the work.
  * Those are stored item by item, so that one more step writes one more step
- * instead of the whole conversation again.
+ * instead of the whole conversation again. The rest is what a session adds.
  */
 export type LoopState = Omit<
   InFlightTaskCheckpoint,
   'conversationMessages' | 'conversationLineage' | 'messages' | 'toolCalls'
->
+> & {
+  /** Our own ids for `pendingToolCalls`, by position. */
+  readonly callIds?: readonly string[]
+  /** The pending calls without a result were told to stop, and are not to be made again. */
+  readonly stopping?: boolean
+  /** Digest of the model, prompt, and tools behind the last answer in the context. */
+  readonly setup?: string
+}
 
 export interface LoopChange {
   readonly state: LoopState
