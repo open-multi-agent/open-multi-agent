@@ -38,6 +38,7 @@ import {
   type AnswerOptions,
   type Ask,
   type HistoryPage,
+  type Plan,
   type Said,
   type SayOptions,
   type Session,
@@ -90,11 +91,22 @@ export class LiveSession implements Session {
     acts: () => this.#mirror.acts,
     commit: (build, options) => this.#store(() => withReport(build()), { ...options, then: () => this.#kick() }),
     tool: (name) => this.#agents.tool(name),
-    carryOut: async (tool, ask, abortSignal) =>
-      outcomeOf(await this.#agents.carryOut(tool, copy(ask.plan, 'plan'), this.#about(ask, abortSignal), abortSignal)),
+    carryOut: async (tool, ask, abortSignal) => outcomeOf(await this.#forAsk(ask, abortSignal, (plan, about) =>
+      this.#agents.carryOut(tool, plan, about, abortSignal))),
     lookBack: async (tool, ask, abortSignal) => {
-      const found = await this.#agents.lookBack(tool, copy(ask.plan, 'plan'), this.#about(ask, abortSignal), abortSignal)
+      const found = await this.#forAsk(ask, abortSignal, (plan, about) => this.#agents.lookBack(tool, plan, about, abortSignal))
       return found?.done ? { done: true, outcome: outcomeOf(found.result) } : found
+    },
+    cannotGoOn: async (thrown) => {
+      const error = asError(thrown)
+      const { errorInfo } = classifyRunFailure(error, { kind: 'callback' })
+      await this.#store((kept) => this.#atRest(kept) ? undefined : { state: { error: errorInfo } }, {
+        then: (result) => {
+          if (result !== undefined) this.#failed(error)
+          // It stays stopped, but somebody has to hear of it.
+          else if (this.#mirror.state.stopped) this.#emit({ type: 'error', error })
+        },
+      }).catch(() => {})
     },
   }, this.#acts)
   readonly #calls = new ToolCalls({
@@ -231,6 +243,7 @@ export class LiveSession implements Session {
           },
           then: () => {
             if (loop?.answer) this.#answered(loop.answer.words as string, loop.lastRequest)
+            void this.#asks.resume()
           },
         })
       } finally {
@@ -282,6 +295,7 @@ export class LiveSession implements Session {
         },
         then: () => {
           if (waiting) this.#answered(waiting.words as string)
+          void this.#asks.resume()
         },
       })
     } finally {
@@ -655,7 +669,8 @@ export class LiveSession implements Session {
     let pushed = false
     await this.#commit((kept) => {
       pushed = this.#pushed
-      return pushed || kept.state.stopped ? undefined : { state: { error: info } }
+      // An ask may have said so already, for the same reason.
+      return pushed || kept.state.stopped || kept.state.error ? undefined : { state: { error: info } }
     }, {
       then: (result) => {
         if (result !== undefined) this.#failed(error)
@@ -730,15 +745,18 @@ export class LiveSession implements Session {
     }
   }
 
-  #about({ id, tool, round }: StoredAsk, abortSignal: AbortSignal): About {
-    return {
-      session: this.#name,
-      round,
-      callId: id,
-      progress: (text) => {
-        const over = abortSignal.aborted || this.#mirror.asks.get(id)?.state !== 'doing'
-        if (!over) this.#emit({ type: 'progress', callId: id, tool, text })
-      },
+  /** Call the tool of an ask, with a copy of the plan. Until it returns, it can tell how far it is. */
+  async #forAsk<T>(
+    { id, tool, plan, round }: StoredAsk, abortSignal: AbortSignal, call: (plan: Plan, about: About) => Promise<T>,
+  ): Promise<T> {
+    let returned = false
+    const progress = (text: string): void => {
+      if (!returned && !abortSignal.aborted) this.#emit({ type: 'progress', callId: id, tool, text })
+    }
+    try {
+      return await call(copy(plan, 'plan'), { session: this.#name, round, callId: id, progress })
+    } finally {
+      returned = true
     }
   }
 

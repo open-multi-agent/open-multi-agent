@@ -9,7 +9,7 @@
 
 import type { LLMMessage } from '../types.js'
 import type { Act } from './acts.js'
-import { INITIAL_STATE, OPEN_STATES, decode } from './encoding.js'
+import { INITIAL_STATE, OPEN_STATES, copy, decode } from './encoding.js'
 import type {
   CommitResult,
   EntryPage,
@@ -116,9 +116,10 @@ export class Mirror {
     return this.store.entries(this.name, page)
   }
 
-  /** An ask of this session, whatever became of it. */
+  /** An ask of this session, whatever became of it. It is a copy, like all that comes from the store. */
   async ask(id: string): Promise<StoredAsk | undefined> {
-    return this.asks.get(id) ?? this.store.ask(id)
+    const open = this.asks.get(id)
+    return open ? copy(open, 'ask') : this.store.ask(id)
   }
 
   /** All of them, or the open ones, newest first. */

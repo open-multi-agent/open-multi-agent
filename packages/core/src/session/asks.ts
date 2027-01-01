@@ -86,6 +86,8 @@ export interface AsksHost {
   carryOut(tool: AnyTool, ask: StoredAsk, abortSignal: AbortSignal): Promise<Outcome>
   /** Calls `lookBack`. An error means that it cannot tell, so this never rejects. */
   lookBack(tool: AnyTool, ask: StoredAsk, abortSignal: AbortSignal): Promise<Found | undefined>
+  /** Some are left as they are, because `tool` has thrown this. They are gone on with once the session is. Never rejects. */
+  cannotGoOn(error: unknown): Promise<void>
 }
 
 /** What becomes of a call that was to be handed in. */
@@ -105,9 +107,14 @@ interface Ending {
   readonly never?: string
 }
 
+interface Busy {
+  readonly controller: AbortController
+  readonly done: Promise<void>
+}
+
 export class Asks {
   /** Those that are being done, or looked into, by this program. */
-  readonly #busy = new Map<string, { readonly controller: AbortController; readonly done: Promise<void> }>()
+  readonly #busy = new Map<string, Busy>()
   /** How some ended, which could not be stored. */
   readonly #unsaved = new Map<string, Ending>()
   #left = false
@@ -210,9 +217,11 @@ export class Asks {
    */
   async resume(): Promise<void> {
     await this.#saveRest()
-    await Promise.all([...this.host.asks().values()]
+    const left = [...this.host.asks().values()]
       .filter(({ id, state }) => state === 'doing' && !this.#busy.has(id) && !this.#unsaved.has(id))
-      .map((ask) => this.#goOnWith(ask)))
+    const results = await Promise.allSettled(left.map((ask) => this.#goOnWith(ask)))
+    const failed = results.find((result) => result.status === 'rejected')
+    if (failed) await this.host.cannotGoOn(failed.reason)
   }
 
   /** Settles when nothing is being done. */
@@ -234,20 +243,27 @@ export class Asks {
   }
 
   async #saveRest(): Promise<void> {
-    for (const [id, ending] of [...this.#unsaved]) await this.#end(id, ending)
+    for (const [id, ending] of [...this.#unsaved]) {
+      // Unless somebody else has by now.
+      if (this.#unsaved.get(id) === ending) await this.#end(id, ending)
+    }
   }
 
   #keepBusy(id: string, work: (abortSignal: AbortSignal) => Promise<void>): void {
     if (this.#left) return
     const controller = new AbortController()
-    const done = work(controller.signal).finally(() => this.#busy.delete(id))
-    this.#busy.set(id, { controller, done })
+    const done = work(controller.signal).finally(() => {
+      // Somebody may have agreed once more by now, and then it is not this one any more.
+      if (this.#busy.get(id) === busy) this.#busy.delete(id)
+    })
+    const busy: Busy = { controller, done }
+    this.#busy.set(id, busy)
   }
 
-  /** The tool as it is now. Throws unless it would do what was agreed to. */
+  /** The tool as it is now. Throws `SESSION_ASK_STALE` unless it would do what was agreed to, and whatever the program does when it has no agent. */
   #toolFor(ask: StoredAsk): AnyTool {
+    const tool = this.host.tool(ask.tool)
     try {
-      const tool = this.host.tool(ask.tool)
       if (tool === undefined) throw new Error(`there is no tool "${ask.tool}" any more.`)
       checkTool(tool, ask)
       return tool
@@ -294,7 +310,8 @@ export class Asks {
     try {
       if (!toldToStop(ask)) tool = this.#toolFor(ask)
     } catch (error) {
-      why = (error as Error).message
+      if (!(error instanceof SessionError && error.code === 'SESSION_ASK_STALE')) throw error
+      why = error.message
     }
     if (tool === undefined) return this.#end(id, maybeDone ? {} : { never: why })
     const use = tool
@@ -311,16 +328,19 @@ export class Asks {
   async #end(id: string, ending: Ending): Promise<void> {
     if (this.#left) return
     this.#unsaved.set(id, ending)
+    const unsaved = (): boolean => this.#unsaved.get(id) === ending
     try {
       await this.host.commit(() => {
         const ask = this.host.asks().get(id)
-        return ask?.state === 'doing' ? ended(ask, ending) : undefined
+        return ask && unsaved() ? ended(ask, ending) : undefined
+      }, {
+        // In this very moment, because right after it somebody may agree once more.
+        first: () => { if (unsaved()) this.#unsaved.delete(id) },
       })
     } catch {
       // Whoever stores it has told about that, and this is not forgotten.
       return
     }
-    this.#unsaved.delete(id)
     this.acts.flushSoon()
   }
 }
@@ -373,9 +393,8 @@ function ended(ask: StoredAsk, { outcome, never }: Ending): AsksChange {
   }
   if (outcome) {
     const { ok, ...result } = outcome
-    return end(
-      ok ? 'done' : 'failed', `A person agreed, ${ok ? 'and it was done' : 'but it failed'}.`, true, result, `It returned: ${textOf(outcome)}`,
-    )
+    const story = `A person agreed, ${ok ? 'and it was done' : 'but it failed'}.${toldToStop(ask) ? ' It was told to stop, but not in time.' : ''}`
+    return end(ok ? 'done' : 'failed', story, true, result, `It returned: ${textOf(outcome)}`)
   }
   if (never !== undefined) {
     const words = `A person agreed, but nothing was done: ${never}`
@@ -384,12 +403,21 @@ function ended(ask: StoredAsk, { outcome, never }: Ending): AsksChange {
   return end('unsure', `${CUT_OFF}, and it is not known whether it was. A person is asked to find out. Do not submit it again.`, false)
 }
 
-/** The change, and what the model is told of it. `last` is what the tool said, which can be anything, like the note of a person. */
+/** Whose words a note is. */
+const SAID: Readonly<Record<Answer['kind'], string>> = {
+  approved: 'The person who agreed said',
+  rejected: 'The person who rejected it said',
+  cancelled: 'The person who called it off said',
+  'already done': 'The person who found out said',
+}
+
+/** The change, and what the model is told of it. `last` is what the tool said, which can be anything, like the notes of people. */
 function told(ask: StoredAsk, change: AskChange, story: string, wakes: boolean, last?: string): AsksChange {
-  const { note } = change.answer ?? ask.answers.at(-1) ?? {}
+  // What somebody said before they agreed once more has been told.
+  const answers = change.answer ? [change.answer] : ask.answers.slice(ask.answers.map(({ kind }) => kind).lastIndexOf('approved'))
   const words = [
     `Ask ${ask.id}, "${ask.tool}" with ${excerpt(ask.plan)}. ${story}`,
-    ...(note ? [`They said: ${note}`] : []),
+    ...answers.flatMap(({ kind, note }) => note ? `${SAID[kind]}: ${note}` : []),
     ...(last !== undefined ? [last] : []),
   ].join('\n')
   return { asks: [change], report: { ask: ask.id, words, wakes } }

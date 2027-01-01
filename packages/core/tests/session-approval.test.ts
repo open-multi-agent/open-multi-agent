@@ -8,14 +8,15 @@
 import { setTimeout as sleep } from 'node:timers/promises'
 import { describe, expect, it, vi } from 'vitest'
 import { z } from 'zod'
+import { systemRun } from '../src/session/acts.js'
 import { MemorySessionStore } from '../src/session/memory-store.js'
 import { OpenMultiAgent, type OpenMultiAgentOptions } from '../src/session/open-multi-agent.js'
 import type { SessionTiming } from '../src/session/session.js'
 import { SessionStoreError, type SessionChange } from '../src/session/store.js'
-import type { Ask, Decision, Entry, Session, SessionEvent, Tool, ToolContext } from '../src/session/types.js'
-import { agentFor, answer, atRest, follow, shape, tool, until, use, type Answer, type Model } from './helpers/session-kit.js'
+import type { Ask, Decision, Entry, Session, SessionAgent, SessionEvent, Tool, ToolContext } from '../src/session/types.js'
+import { agentFor, answer, atRest, follow, shape, tool, until, use, type Answer, type Followed, type Model } from './helpers/session-kit.js'
 import { gate, useLab } from './helpers/session-lab.js'
-import { line, told, whole } from './helpers/session-screen.js'
+import { line, scripted, told, whole } from './helpers/session-screen.js'
 
 const lab = useLab()
 
@@ -98,7 +99,7 @@ describe('a call that somebody has to agree to', () => {
     expect((await oma.asks()).items).toEqual([])
     expect((await oma.asks({ all: true })).items).toEqual([done])
 
-    const report = `Ask ${ask.id}, "send" with {"to":"lin"}. A person agreed, and it was done.\nThey said: Go ahead.\nIt returned: sent`
+    const report = `Ask ${ask.id}, "send" with {"to":"lin"}. A person agreed, and it was done.\nThe person who agreed said: Go ahead.\nIt returned: sent`
     expect(asked(llm).at(-1)).toBe(`user: ${report}`)
     expect(seen.told()).toEqual(['answer I have asked', 'answer fine', 'answer it is out'])
     expect(seen.did()).toEqual(['idle', 'working', 'waiting', 'working', 'waiting', 'working', 'idle'])
@@ -166,6 +167,27 @@ describe('a call that somebody has to agree to', () => {
     expect((await oma.asks({ all: true })).items[0]!.result).toEqual({ at: expect.any(Number), words: 'sent both', data: { ok: 1 } })
     expect(asked(llm).at(-1)).toBe(`user: Ask ${ask.id}, "send" with ${JSON.stringify(plan)}. A person agreed, and it was done.\nIt returned: sent both`)
     expect((await whole(chat))[1]).toMatchObject({ kind: 'tool', input: { to: 'lin' } })
+  })
+
+  it('is done by that plan also when somebody has changed what they were shown', async () => {
+    const plan = { to: ['lin'] }
+    const llm = await model(use(['send', { to: 'lin' }]))
+    const carried: unknown[] = []
+    const send = tool('send', () => 'never', { carryOut: async (given) => { carried.push(given); return { data: 'sent' } } })
+    const shown: Ask[] = []
+    const oma = lab.program({}, { onAsk: (ask) => shown.push(ask) })
+    const chat = oma.openSession('a', agentFor(llm, { customTools: [send], onToolCall: suspend({ plan }) }))
+    chat.on((event) => { if (event.type === 'entry' && event.entry.kind === 'ask') shown.push(event.entry.ask) })
+    await chat.say('write to lin')
+    await atRest(chat)
+    shown.push(...(await whole(chat)).flatMap((entry) => entry.kind === 'ask' ? entry.ask : []), ...(await oma.asks()).items)
+    expect(shown).toHaveLength(4)
+    plan.to.push('wu')
+    for (const ask of shown) (ask.plan['to'] as string[]).push('everybody')
+    await oma.approve(shown[0]!.id)
+    await atRest(chat)
+    expect(carried).toEqual([{ to: ['lin'] }])
+    expect(asked(llm).at(-1)).toContain('with {"to":["lin"]}. A person agreed')
   })
 
   it('is handed in once, however often the model wants it', async () => {
@@ -310,7 +332,7 @@ describe('an answer', () => {
     expect(await oma.reject(id, { by: { id: 'u-1' }, note: 'Only on Friday.' })).toBe(true)
     await atRest(chat)
     expect(sent).toEqual([])
-    expect(asked(llm).at(-1)).toBe(`user: Ask ${id}, "send" with {"to":"lin"}. A person rejected it. Nothing was done.\nThey said: Only on Friday.`)
+    expect(asked(llm).at(-1)).toBe(`user: Ask ${id}, "send" with {"to":"lin"}. A person rejected it. Nothing was done.\nThe person who rejected it said: Only on Friday.`)
     expect((await oma.asks({ all: true })).items[0]).toMatchObject({ state: 'refused', answers: [{ kind: 'rejected', by: { id: 'u-1' }, note: 'Only on Friday.' }] })
   })
 
@@ -356,9 +378,33 @@ describe('an answer', () => {
     const [story, last] = ['It was stopped while it was being done, so part of it may have been done.', 'It ended with: left at page 3']
     expect(heard.map(({ state }) => state)).toEqual(['doing', 'doing', 'cancelled'])
     expect(heard.at(-1)).toMatchObject({ answers: [{ kind: 'approved' }, { kind: 'cancelled', note: 'Wait!' }], result: { words: `${story} ${last}` } })
-    expect((await lines(chat)).at(-1)).toBe(`report Ask ${id}, "send" with {"to":"lin"}. ${story}\nThey said: Wait!\n${last}`)
+    expect((await lines(chat)).at(-1)).toBe(`report Ask ${id}, "send" with {"to":"lin"}. ${story}\nThe person who called it off said: Wait!\n${last}`)
     expect(seen.events.filter(({ type }) => type === 'progress')).toEqual([{ type: 'progress', callId: id, tool: 'send', text: 'half way' }])
     expect([llm.requests.length, (await chat.state()).doing]).toEqual([2, 'idle'])
+  })
+
+  it('lets nobody hear how far it is once its tool has returned', async () => {
+    const llm = await model(use(['send', { to: 'lin' }]))
+    const store = new LastingStore()
+    const commit = store.commit.bind(store)
+    const held = gate()
+    store.commit = async (changes) => {
+      if (changes.some(({ asks = [] }) => asks.some(({ state }) => state === 'done'))) await held.passed
+      return commit(changes)
+    }
+    const { sent, send } = post({}, ({ progress }) => progress('half way'))
+    const { oma } = office({}, { store })
+    const chat = oma.openSession('a', agentFor(llm, { customTools: [send], onToolCall: suspend() }))
+    const seen = follow(chat)
+    await chat.say('write to lin')
+    await atRest(chat)
+    await oma.approve((await only(oma)).id)
+    await until('it is being stored', () => sent.length === 1)
+    await sleep(5)
+    sent[0]!.context.progress('too late')
+    held.open()
+    await atRest(chat)
+    expect(seen.events.flatMap((event) => event.type === 'progress' ? event.text : [])).toEqual(['half way'])
   })
 
   it('is told of when it was a yes and it failed, and the session goes on', async () => {
@@ -742,12 +788,140 @@ describe('after a restart', () => {
       expect(await second.oma.alreadyDone(id, { by: { id: 'u-1' }, note: words })).toBe(true)
       await atRest(again)
       expect(second.heard.at(-1)).toMatchObject({ state: 'done', answers: [{ kind: 'approved' }, { kind: 'already done', by: { id: 'u-1' } }] })
-      expect(asked(llm).at(-1)).toMatch(/it is not known whether it was\..*but a person has found out that it was done\.\nThey said: It was not known$/s)
+      expect(asked(llm).at(-1)).toMatch(/it is not known whether it was\..*but a person has found out that it was done\.\nThe person who found out said: It was not known$/s)
       return
     }
     await atRest(again)
     expect(asked(llm).at(-1)).toContain(words)
     expect(second.heard[0]!.result!.words).toContain(words)
+  })
+})
+
+describe('what somebody agreed to, when the agent cannot be had for a moment', () => {
+  const ills: Readonly<Record<string, () => SessionAgent>> = {
+    'no agent today': () => { throw new Error('no agent today') },
+    'Agent "helper" has no model.': () => ({ name: 'helper' }) as SessionAgent,
+  }
+  const errors = (seen: Followed): string[] => seen.events.flatMap((event) => event.type === 'error' ? event.error.message : [])
+
+  /** As a program leaves it that dies right after the yes, `stopped` by then or not, and another one that has no agent. */
+  async function without(ill: string, stopped: boolean, words?: string) {
+    const llm = await model(use(['send', { to: 'lin' }]))
+    const store = new LastingStore()
+    const { sent, send } = post()
+    const agent = agentFor(llm, { customTools: [send], onToolCall: suspend() })
+    const first = office({}, { store })
+    const chat = first.oma.openSession('a', agent)
+    await chat.say('write to lin')
+    await atRest(chat)
+    const { id } = await only(first.oma)
+    await first.oma.close()
+    await store.commit([{
+      session: 'a', state: { stopped }, asks: [{ id, state: 'doing', answer: { kind: 'approved', at: 1 } }],
+      acts: [{ id, begun: false, tries: 1, system: systemRun() }],
+      ...(words === undefined ? {} : { enqueue: [{ kind: 'said' as const, words }] }),
+    }])
+    const now: { ill: string | undefined } = { ill }
+    const second = office({}, { store })
+    const again = second.oma.openSession('a', () => now.ill === undefined ? agent : ills[now.ill]!())
+    const seen = follow(again)
+    await again.state()
+    return { now, sent, chat: again, seen, heard: second.heard }
+  }
+
+  it.each(Object.keys(ills).flatMap((ill) => [
+    [ill, 'nothing else to do', undefined], [ill, 'words to answer', 'and now?'],
+  ] as const))('waits until somebody says to go on: %s, and %s', async (ill, _what, words) => {
+    const { now, sent, chat, seen, heard } = await without(ill, false, words)
+    expect(await atRest(chat)).toMatchObject({ doing: 'failed', error: { message: ill } })
+    await chat.goOn()
+    expect(await atRest(chat)).toMatchObject({ doing: 'failed', error: { message: ill } })
+    await sleep(5)
+    // Each time once, however much there is that cannot go on.
+    expect([errors(seen), heard, sent]).toEqual([[ill, ill], [], []])
+    now.ill = undefined
+    await chat.goOn()
+    await until('it is done', () => heard.at(-1)?.state === 'done')
+    expect(sent).toHaveLength(1)
+  })
+
+  it('waits for the same in one that is stopped, which is told and stays so', async () => {
+    const { now, sent, chat, seen, heard } = await without('no agent today', true)
+    expect((await chat.state()).doing).toBe('stopped')
+    expect([errors(seen), heard, sent]).toEqual([['no agent today'], [], []])
+    now.ill = undefined
+    await chat.stop()
+    await until('it is done', () => heard.at(-1)?.state === 'done')
+    expect([sent.length, (await chat.state()).doing]).toEqual([1, 'stopped'])
+  })
+})
+
+describe('a yes at any moment around a look that cannot tell', () => {
+  /** One that has just counted, `later` microtasks after the tool was asked to look. Nothing when it came too early. */
+  async function yes(later: number) {
+    const store = new LastingStore()
+    const states: string[] = []
+    const options = { store, onAsk: ({ state }: Ask) => void states.push(state) }
+    const called: ToolContext[] = []
+    const ends = gate()
+    let answer: Promise<boolean> | undefined
+    const agent = {
+      name: 'helper', model: 'scripted-1',
+      adapter: scripted(async function* (_n, messages) {
+        yield 'ok'
+        return messages.length === 1 ? { calls: [['send', { to: 'lin' }]] as const } : {}
+      }),
+      onToolCall: suspend(),
+      customTools: [tool('send', async (_input, context) => {
+        // The first is left behind by its program.
+        if (called.push(context) === 1) return new Promise(() => {})
+        await ends.passed
+        return context.abortSignal!.aborted ? { data: 'left at page 3', isError: true } : 'sent'
+      }, {
+        lookBack: async (_given, { callId }) => {
+          // Whoever asks again would hear that it was not done, and do it now.
+          if (answer) return { done: false }
+          answer = (async () => {
+            for (let i = 0; i < later; i++) await Promise.resolve()
+            return oma.approve(callId)
+          })()
+          return undefined
+        },
+      })],
+    }
+    const first = new OpenMultiAgent(options, { stopWaitMs: 1 })
+    const chat = first.openSession('a', agent)
+    await chat.say('write to lin')
+    await atRest(chat)
+    await first.approve((await only(first)).id)
+    await first.close()
+    const oma = new OpenMultiAgent(options)
+    const again = oma.openSession('a', agent)
+    await again.state()
+    await until('the tool was asked', () => answer !== undefined)
+    if (await answer) return { oma, chat: again, called, ends, states }
+    await oma.close()
+    return undefined
+  }
+
+  it.each(['goes on', 'is called off', 'is waited for'])('is done once, and %s', async (what) => {
+    let counted = 0
+    for (let later = 0; later < 30; later++) {
+      const one = await yes(later)
+      if (one === undefined) continue
+      const { oma, chat, called, ends, states } = one
+      counted++
+      if (what === 'goes on') await chat.goOn()
+      if (what === 'is called off') expect(await oma.cancel(called[0]!.callId)).toBe(true)
+      const closing = what === 'is waited for' ? oma.close() : undefined
+      await sleep(0)
+      ends.open()
+      await until('it has ended', () => !['doing', 'unsure'].includes(states.at(-1)!))
+      expect([later, called.length, states.slice(-3)]).toEqual([later, 2, what === 'is called off' ? ['doing', 'doing', 'cancelled'] : ['unsure', 'doing', 'done']])
+      if (what === 'is called off') expect((await oma.asks({ all: true })).items[0]!.result!.words, `${later} later`).toContain('left at page 3')
+      await (closing ?? oma.close())
+    }
+    expect(counted).toBeGreaterThan(10)
   })
 })
 
@@ -954,10 +1128,14 @@ describe('when the store fails', () => {
     }
   }
 
-  it.each<[string, (change: SessionChange) => boolean, number]>([
+  const ways: Readonly<Record<string, (chat: Session) => Promise<unknown>>> = {
+    goOn: (chat) => chat.goOn(), say: (chat) => chat.say('and now?'), startOver: (chat) => chat.startOver(), stop: (chat) => chat.stop(),
+  }
+  const failing: readonly (readonly [string, (change: SessionChange) => boolean, number])[] = [
     ['before it has begun, it is done', ({ acts = [] }) => acts.some(({ begun }) => begun), 0],
     ['after it was done, that is stored', ({ asks = [] }) => asks.some(({ state }) => state === 'done'), 1],
-  ])('%s as soon as somebody says to go on', async (_what, full, before) => {
+  ]
+  it.each(failing.flatMap(([what, ...rest]) => Object.keys(ways).map((way) => [what, way, ...rest] as const)))('%s as soon as somebody calls %s()', async (_what, way, full, before) => {
     const llm = await model(use(['send', { to: 'lin' }]))
     const { sent, send } = post()
     const store = new Full()
@@ -973,8 +1151,9 @@ describe('when the store fails', () => {
     expect(seen.told().at(-1)).toBe('error SESSION_STORE_FULL')
     expect([sent.length, (await only(oma)).state]).toEqual([before, 'doing'])
     store.full = () => false
-    await chat.goOn()
-    expect((await atRest(chat)).doing).toBe('idle')
+    await ways[way]!(chat)
+    await until('it has ended', async () => (await oma.asks()).items.length === 0)
+    expect((await atRest(chat)).doing).toBe(way === 'stop' ? 'stopped' : 'idle')
     expect(sent).toHaveLength(1)
     expect((await oma.asks({ all: true })).items).toMatchObject([{ id, state: 'done', answers: [{ kind: 'approved' }] }])
   })

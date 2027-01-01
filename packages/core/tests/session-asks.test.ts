@@ -146,6 +146,10 @@ class Program implements AsksHost {
     return this.ways.look?.(this.world, abortSignal)
   }
 
+  async cannotGoOn(error: unknown): Promise<void> {
+    this.log.push(`cannot go on: ${(error as Error).message}`)
+  }
+
   /** One step further, unless this is where it dies. Nothing happens in a dead program. */
   async moment(): Promise<void> {
     if (++this.moments === this.ways.stoppedAt) void this.answer('cancelled')
@@ -396,7 +400,7 @@ describe('after a yes', () => {
     expect(world.written.asks.get('a')).toMatchObject({ state: 'done', result: { at: expect.any(Number), words: 'sent' } })
     expect(world.written.reports).toEqual([{
       ask: 'a', wakes: true,
-      words: 'Ask a, "send" with {"to":"a"}. A person agreed, and it was done.\nThey said: Go ahead.\nIt returned: sent',
+      words: 'Ask a, "send" with {"to":"a"}. A person agreed, and it was done.\nThe person who agreed said: Go ahead.\nIt returned: sent',
     }])
     expect(world.written.acts.size).toBe(0)
   })
@@ -472,15 +476,20 @@ describe('what is being done', () => {
       answers: [{ kind: 'approved' }, { kind: 'cancelled', note: 'Wait!' }],
       result: { words: 'It was stopped while it was being done, so part of it may have been done. It ended with: broke off', data: { part: 1 } },
     })
-    expect(world.written.reports).toMatchObject([{ wakes: false, words: expect.stringMatching(/may have been done\.\nThey said: Wait!\nIt ended with: broke off$/) }])
+    expect(world.written.reports).toMatchObject([{ wakes: false, words: expect.stringMatching(/may have been done\.\nThe person who called it off said: Wait!\nIt ended with: broke off$/) }])
   })
 
-  it('is done when it was done before it could stop', async () => {
+  it('is done when it was done before it could stop, and the model hears who said what', async () => {
     const world = new World()
-    const program = await underWay(world, { act: slow(SENT) })
-    await program.answer('cancelled')
+    const program = new Program(world, { act: slow(SENT) })
+    await program.handIn()
+    await program.answer('approved', { note: 'Up to 500.' })
+    while (!program.log.includes('sends a')) await Promise.resolve()
+    await program.answer('cancelled', { note: 'Wrong account!' })
     await settled(program)
     expect(world.written.asks.get('a')).toMatchObject({ state: 'done', result: { words: 'sent' } })
+    expect(world.written.reports.at(-1)!.words).toBe('Ask a, "send" with {"to":"a"}. A person agreed, and it was done. It was told to stop, but not in time.\n'
+      + 'The person who agreed said: Up to 500.\nThe person who called it off said: Wrong account!\nIt returned: sent')
   })
 
   it('is not done a second time by whoever goes on with what nobody is doing', async () => {
@@ -646,6 +655,23 @@ describe('after a crash', () => {
     await settled(program)
     expect(not.written.asks.get('a')).toMatchObject({ state: 'done', answers: [{ by: { id: 'lin' } }, { by: { id: 'wu' } }] })
     expect(not.sent).toEqual(['a'])
+  })
+
+  it('not knowing is stored once, however many want to go on, so it does not undo a yes right behind it', async () => {
+    const world = await leftBehind(false)
+    const letter = gate()
+    const program = new Program(world, { act: async () => { await letter.passed; return SENT } })
+    program.full = () => true
+    await program.asksOf.resume()
+    program.full = () => false
+    // One waits for the store behind the other.
+    const all = [program.asksOf.resume(), program.answer('approved'), program.asksOf.resume()] as const
+    expect(await all[1]).toBe(true)
+    await Promise.all(all)
+    expect(world.state()).toBe('doing')
+    letter.open()
+    await settled(program)
+    expect([world.state(), world.written.reports.length]).toEqual(['done', 2])
   })
 
   it.each([['rejected', 'refused', true], ['cancelled', 'cancelled', false]] as const)(
