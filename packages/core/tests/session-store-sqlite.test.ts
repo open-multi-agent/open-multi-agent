@@ -697,6 +697,25 @@ describe('files of other versions, and of others', () => {
     expect(await words(store)).toEqual(['x'])
     await store.close()
   })
+
+  it('and what somebody was asked, or has answered', async () => {
+    const connection = intercept()
+    const store = await SqliteSessionStore.open(file)
+    await store.commit([{
+      session: 'a',
+      newAsks: [{ id: '1', tool: 'send', plan: { to: 'lin' }, round: 1, own: false, at: 5 }],
+      asks: [{ id: '1', state: 'doing', answer: { kind: 'approved', at: 6, by: { id: 'u-1' } } }],
+    }])
+    const before = await store.ask('1')
+    for (const column of ['number', 'id', 'session', 'at', 'about']) {
+      expect(() => connection().exec(`UPDATE ask SET ${column} = ${column}`), column).toThrow('what somebody was asked never changes')
+    }
+    expect(() => connection().exec('DELETE FROM ask')).toThrow('what somebody was asked stays on record')
+    expect(() => connection().exec("UPDATE ask_answer SET who = NULL")).toThrow('answers are only ever added to')
+    expect(() => connection().exec('DELETE FROM ask_answer')).toThrow('answers are only ever added to')
+    expect(await store.ask('1')).toEqual(before)
+    await store.close()
+  })
 })
 
 describe('only those who name a file need SQLite', () => {

@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, expect } from 'vitest'
-import { OpenMultiAgent } from '../../src/session/open-multi-agent.js'
+import { OpenMultiAgent, type OpenMultiAgentOptions } from '../../src/session/open-multi-agent.js'
 import type { SessionTiming } from '../../src/session/session.js'
 import { outOfTurn, startModel, type Model } from './session-kit.js'
 
@@ -12,7 +12,7 @@ export interface Lab {
   readonly file: string
   model(...script: Parameters<typeof startModel>): Promise<Model>
   /** A program with the file of this test open, in a hurry. Close it to play a restart. */
-  program(timing?: Partial<SessionTiming>): OpenMultiAgent
+  program(timing?: Partial<SessionTiming>, options?: OpenMultiAgentOptions): OpenMultiAgent
 }
 
 export function useLab(): Lab {
@@ -40,9 +40,9 @@ export function useLab(): Lab {
       models.push(model)
       return model
     },
-    program(timing = {}) {
+    program(timing = {}, options = {}) {
       const oma = new OpenMultiAgent(
-        { store: join(dir, 'oma.db') }, { retryDelaysMs: [10, 20, 30, 40], stopWaitMs: 300, ...timing },
+        { store: join(dir, 'oma.db'), ...options }, { retryDelaysMs: [10, 20, 30, 40], stopWaitMs: 300, ...timing },
       )
       programs.push(oma)
       return oma

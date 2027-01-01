@@ -30,7 +30,7 @@ const work = tool('work', async ({ n, ms = 0 }, { callId }) => {
   say({ work: n, callId }, record)
   await sleep(Number(ms))
   return `did ${String(n)}`
-})
+}, { repeatable: true })
 const agent = agentFor({ origin }, { customTools: [work] })
 
 const oma = new OpenMultiAgent({ store: file }, { retryDelaysMs: [5, 10, 20, 40] })

@@ -138,7 +138,8 @@ describe('what a tool is told', () => {
       },
     }
     const chat = new OpenMultiAgent().openSession({
-      name: 'helper', model: 'm', adapter, customTools: [tool('work', (_input, { callId }) => void told.push(callId))],
+      name: 'helper', model: 'm', adapter, onToolCall: () => ({ action: 'allow' }),
+      customTools: [tool('work', (_input, { callId }) => void told.push(callId))],
     })
     await chat.say('go')
     await atRest(chat)

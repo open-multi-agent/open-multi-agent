@@ -1,8 +1,9 @@
 /**
  * Sessions to which anything may happen at any moment: people talk, stop, and
  * start over, the program replies what it likes to `onTurn` and may not reply at
- * all, model calls fail, the store is slow or full, and the session is opened
- * again. Whatever comes of it has to fit together.
+ * all, calls need somebody to agree, who answers anything at any time, model calls
+ * fail, the store is slow or full, and the session is opened again. Whatever comes
+ * of it has to fit together.
  */
 
 import { setTimeout as sleep } from 'node:timers/promises'
@@ -10,10 +11,10 @@ import { expect, it } from 'vitest'
 import { MemorySessionStore } from '../src/session/memory-store.js'
 import { OpenMultiAgent } from '../src/session/open-multi-agent.js'
 import { SessionStoreError } from '../src/session/store.js'
-import type { AfterTurn, Entry, Session, State, Turn } from '../src/session/types.js'
+import type { AfterTurn, Ask, AskState, Decision, Entry, Session, State, Tool, Turn } from '../src/session/types.js'
 import type { LLMMessage } from '../src/types.js'
 import { textOf, tool, until } from './helpers/session-kit.js'
-import { line, Screen, scripted, whole } from './helpers/session-screen.js'
+import { flaws, line, Screen, scripted, whole } from './helpers/session-screen.js'
 import { history } from './helpers/session-store-kit.js'
 
 // OMA_SESSION_RUNS=2000 npx vitest run tests/session-random.test.ts
@@ -34,19 +35,6 @@ class Store extends MemorySessionStore {
   override async close(): Promise<void> {}
 }
 
-/** What a provider would not take about a conversation. */
-function flaws(messages: readonly LLMMessage[]): string[] {
-  return messages.flatMap(({ role, content }, i) => {
-    const wanted = (messages[i - 1]?.content ?? []).flatMap((block) => block.type === 'tool_use' ? block.id : [])
-    const given = content.flatMap((block) => block.type === 'tool_result' ? block.tool_use_id : [])
-    return [
-      ...(role !== (i % 2 === 0 ? 'user' : 'assistant') ? [`message ${i} is out of turn`] : []),
-      ...(content.length === 0 ? [`message ${i} is empty`] : []),
-      ...(String(wanted) !== String(given) ? [`message ${i} has results for ${given.join()} and not for ${wanted.join()}`] : []),
-    ]
-  })
-}
-
 /** Tools that ran although the program had asked for a last answer. */
 function ranAfterTheLast(history: readonly Entry[]): string[] {
   let last = false
@@ -59,14 +47,42 @@ function ranAfterTheLast(history: readonly Entry[]): string[] {
 
 /** What the program should have been told of the tools, worked out from the history. */
 function callsIn(history: readonly Entry[]): string[] {
-  const since = history.slice(history.findLastIndex(({ kind }) => kind === 'said' || kind === 'halt') + 1)
+  const since = history.slice(history.findLastIndex((entry) => entry.kind === 'said' || entry.kind === 'halt' || (entry.kind === 'report' && entry.opens)) + 1)
   return since.flatMap((entry) => entry.kind === 'tool' ? entry.callId : [])
 }
+
+/** Where an ask can get to from where it was. */
+const NEXT: Readonly<Record<AskState, readonly AskState[]>> = {
+  waiting: ['doing', 'refused', 'cancelled'],
+  // When it is told to stop, it is still being done.
+  doing: ['doing', 'done', 'failed', 'cancelled', 'unsure'],
+  unsure: ['doing', 'done', 'refused', 'cancelled'],
+  done: [], failed: [], refused: [], cancelled: [],
+}
+const open = ({ state }: Ask): boolean => NEXT[state].length > 0
+/** What the model is told of an ask without being disturbed: with the next words, as of a note. */
+const QUIET = /It was (withdrawn|stopped|told to stop)|it is not known whether it was/
+
+/** What the tool says about itself, and what can be said of it for that. `did` has the calls that did what they were to do. */
+const KINDS: readonly { readonly more: (did: readonly string[]) => Partial<Tool>; readonly once: boolean; readonly certain: boolean }[] = [
+  { more: () => ({}), once: true, certain: false },
+  { more: () => ({ repeatable: true }), once: false, certain: true },
+  {
+    more: (did) => ({ lookBack: async (_given, { callId }) => did.includes(callId) ? { done: true, result: { data: 'done' } } : { done: false } }),
+    once: true, certain: true,
+  },
+]
 
 async function oneRun(): Promise<void> {
   const store = new Store()
   const problems: string[] = []
   let [words, calm] = [0, false]
+  const { more, once: onlyOnce, certain } = pick(KINDS)
+  const did: string[] = []
+  const times = (id: string): number => did.filter((one) => one === id).length
+  /** As the program has been told of them, and how many answers it was told had counted. */
+  const asks = new Map<string, Ask>()
+  const counted = new Map<string, number>()
   const agent = {
     name: 'helper',
     model: 'scripted-1',
@@ -80,11 +96,16 @@ async function oneRun(): Promise<void> {
       if (chance(calm ? 0.9 : 0.4)) return {}
       return chance(0.1) ? { stop: 'max_tokens' } : { calls: [['work', { n }], ['work', { n }]] }
     }),
-    customTools: [tool('work', async (_input, { progress, abortSignal }) => {
+    customTools: [tool('work', async (_input, { callId, progress, abortSignal }) => {
       progress('half')
-      await aMoment()
-      return abortSignal!.aborted && chance(0.5) ? { data: 'interrupted', isError: true } : 'done'
-    })],
+      // At times longer than the program waits for it when it closes.
+      await aMoment(chance(0.2) ? 40 : 4)
+      // One that says what it did must not do it once nobody waits for it any more.
+      if (abortSignal!.aborted && (certain || chance(0.5))) return { data: 'interrupted', isError: true }
+      did.push(callId)
+      return 'done'
+    }, more(did))],
+    onToolCall: (): Decision => ({ action: calm ? 'allow' : pick(['allow', 'allow', 'suspend', 'suspend', 'deny']) }),
   }
   const reply = async (chat: Session, { turns, calls }: Turn): Promise<AfterTurn> => {
     // Nothing is added to the calls while the program is asked.
@@ -103,7 +124,15 @@ async function oneRun(): Promise<void> {
   }
 
   for (let life = 0; life < 3; life++) {
-    const oma = new OpenMultiAgent({ store }, { retryDelaysMs: [1, 2], stopWaitMs: pick([1, 50]) })
+    const windows: Screen[] = []
+    const opening: Screen[] = []
+    const onAsk = (ask: Ask): void => {
+      const before = asks.get(ask.id)
+      if (before ? !NEXT[before.state].includes(ask.state) : ask.state !== 'waiting') problems.push(`an ask that was ${String(before?.state)} is ${ask.state}`)
+      asks.set(ask.id, ask)
+      for (const window of opening) window.asked(ask)
+    }
+    const oma = new OpenMultiAgent({ store, onAsk }, { retryDelaysMs: [1, 2], stopWaitMs: pick([1, 50]) })
     const chat: Session = oma.openSession('a', agent, { onTurn: (turn) => reply(chat, turn) })
     const pending: Promise<unknown>[] = []
     const act = (does: () => Promise<unknown>): void => {
@@ -112,8 +141,20 @@ async function oneRun(): Promise<void> {
       }))
     }
 
-    const windows = [await Screen.open(chat)]
-    const openWindow = (): Promise<unknown> => Screen.open(chat).then((window) => windows.push(window))
+    const openWindow = async (): Promise<void> => {
+      const window = new Screen()
+      // It hears of asks from the start, like of everything else.
+      opening.push(window)
+      await window.open(chat)
+      windows.push(window)
+    }
+    const respond = async (to: readonly Ask[]): Promise<void> => {
+      if (to.length === 0) return
+      const { id } = pick(to)
+      const answer = pick([oma.approve, oma.approve, oma.reject, oma.cancel, oma.alreadyDone])
+      if (await answer.call(oma, id)) counted.set(id, (counted.get(id) ?? 0) + 1)
+    }
+    await openWindow()
     store.failing = pick([0, 0, 0.02])
     chat.on((event) => {
       // Some do not wait a moment.
@@ -133,8 +174,10 @@ async function oneRun(): Promise<void> {
     for (let i = 0; i < 12; i++) {
       act(pick([
         () => chat.say(`w${words++}`), () => chat.say(`w${words++}`), () => chat.say(`w${words++}`), () => chat.say(`w${words++}`, { after: true }),
-        () => chat.note(`n${words++}`), () => chat.stop(), () => chat.goOn(), () => chat.goOn(), () => chat.startOver(),
-        openWindow,
+        () => chat.note(`n${words++}`), () => chat.stop(), () => chat.goOn(), () => chat.goOn(), () => chat.startOver(), openWindow,
+        // To one that is open, or was a moment ago.
+        () => oma.asks().then(({ items }) => respond(items)), () => respond([...asks.values()]),
+        () => oma.asks().then(({ items }) => Promise.all([respond(items), respond(items)])),
       ]))
       if (chance(0.7)) await aMoment(8)
     }
@@ -145,9 +188,11 @@ async function oneRun(): Promise<void> {
       await until('everything is answered', async () => {
         const { doing, unread } = await chat.state()
         if (doing === 'failed' || doing === 'stopped') await chat.goOn()
+        await respond([...asks.values()].filter(open))
         return doing === 'idle' && unread.length === 0
       })
       const shown = await whole(chat)
+      expect((await oma.asks({ all: true })).items).toEqual([...asks.values()].reverse())
       for (const window of windows) expect(window.history()).toEqual(shown)
       problems.push(...ranAfterTheLast(shown).map((text) => `ran after the last answer: ${text}`))
     }
@@ -166,12 +211,37 @@ async function oneRun(): Promise<void> {
     }
   }
 
-  // The model has been told what the history says since it last started over, in that order.
+  // What was done was done once, and what nobody agreed to was not.
   const all = await history(store, 'a')
+  for (const { kind, detail = {} } of all) {
+    const [id, ok, unsure] = [detail['callId'] as string, detail['ok'], detail['unsure']]
+    if (kind !== 'tool' || detail['askId'] !== undefined) continue
+    if (onlyOnce && times(id) > 1) problems.push(`a call was made ${times(id)} times`)
+    if (ok && times(id) === 0) problems.push('a call that was not made has a result')
+    if (unsure && certain) problems.push('nobody knows about a call, and it could have been known')
+  }
+  for (const { id, state, answers } of asks.values()) {
+    const agreed = answers.filter(({ kind }) => kind === 'approved').length
+    const said = `an ask that is ${state} after ${answers.map(({ kind }) => kind).join()}`
+    if (open(asks.get(id)!)) problems.push(`${said} is still open`)
+    if (answers.length !== (counted.get(id) ?? 0)) problems.push(`${said} got ${String(counted.get(id))} answers`)
+    if (agreed === 0 && times(id) > 0) problems.push(`${said} was done all the same`)
+    if (onlyOnce && times(id) > agreed) problems.push(`${said} was done ${times(id)} times`)
+    if (state === 'done' && answers.at(-1)!.kind !== 'already done' && times(id) === 0) problems.push(`${said} was not done`)
+    const about = all.filter(({ detail }) => detail?.['askId'] === id)
+    const reports = about.filter(({ kind, words: told }) => kind === 'report' && !textOf(told).includes('it is not known whether'))
+    if (reports.length !== 1) problems.push(`${said} was told of ${reports.length} times`)
+    if (about.filter(({ kind }) => kind === 'ask').length !== 1) problems.push(`${said} is not in the history once`)
+  }
+  const { asks: left, acts } = (await store.load('a'))!
+  if (left.length + acts.length > 0) problems.push(`${left.length} asks and ${acts.length} acts are left`)
+
+  // The model has been told what the history says since it last started over, in that order.
   const since = all.slice(all.findLastIndex(({ kind }) => kind === 'fresh') + 1)
-  const notes = new Set(all.flatMap((entry) => entry.kind === 'note' ? textOf(entry.words) : []))
-  const told = since.flatMap(({ kind, words: said, detail }) =>
-    ['said', 'nudge', 'answer'].includes(kind) && !detail?.['cut'] ? textOf(said).trim() || [] : [])
+  const quiet = (entry: (typeof all)[number]): boolean => entry.kind === 'note' || (entry.kind === 'report' && QUIET.test(textOf(entry.words)))
+  const notes = new Set(all.flatMap((entry) => quiet(entry) ? textOf(entry.words) : []))
+  const told = since.flatMap((entry) =>
+    ['said', 'nudge', 'answer', 'report'].includes(entry.kind) && !quiet(entry) && !entry.detail?.['cut'] ? textOf(entry.words).trim() || [] : [])
   const { context = [] } = await store.load('a') ?? {}
   const shown = context.flatMap(({ content }) => content.flatMap((block) => block.type === 'text' ? block.text.trim() : []))
     .filter((text) => !notes.has(text))

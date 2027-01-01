@@ -20,7 +20,7 @@ import { addUsage } from '../utils/usage.js'
 import type { CurrentAgent, LiveAgent } from './live-agent.js'
 import type { Change, Mirror } from './mirror.js'
 import { readCalls, readReply, reviewAfter, textOf, turnOf, type Reply, type TurnCall } from './on-turn.js'
-import type { CommitResult, LoopState, NewEntry, Review, StoredQueued } from './store.js'
+import type { CommitResult, LoopState, NewAsk, NewEntry, Review, StoredQueued } from './store.js'
 import { refused, type ToolCalls } from './tool-calls.js'
 import { SessionError, type SessionEvent, type SessionOptions } from './types.js'
 
@@ -63,6 +63,8 @@ export interface AttemptHost {
   /** It has failed. Whatever was said while it was asked does not change that. */
   onTurnFailed(): void
   commit(build: (kept: Mirror) => Change | undefined, options?: CommitOptions): Promise<CommitResult | undefined>
+  /** Store what is known of calls that did not end the usual way. */
+  settleCalls(): Promise<unknown>
   /** Why a model call must not be made, if so. `turn` counts those of this round. */
   refuse(turn: number, agent: CurrentAgent): Error | undefined
   /** A piece of an answer arrived. */
@@ -169,6 +171,9 @@ export class Attempt {
     const { mirror } = this.host
     let failed: Outcome = { kind: 'cut' }
     try {
+      await this.#findOut()
+      await this.host.settleCalls()
+      if (this.#cut !== undefined) return { kind: 'cut' }
       // Unless the model was done already when the last attempt ended.
       if (mirror.loop?.phase !== 'completed') {
         const { error, output, errorInfo } = await this.#run()
@@ -190,6 +195,13 @@ export class Attempt {
     return this.#refused !== undefined ? failedHere(this.#refused) : failed
   }
 
+  /** Ask the tools about calls that a program which has died since may have made. */
+  async #findOut(): Promise<void> {
+    const { mirror: { loop }, calls, agents } = this.host
+    const { signal } = this.#controller
+    if (loop) await calls.findOut(loop, signal, (tool, input, about) => agents.becameOf(tool, input, about, signal))
+  }
+
   async #run(): Promise<AgentRunResult> {
     const { name, mirror, notes, agents, calls, idleTimeoutMs } = this.host
     // The loop notices another agent when it changes from one to the other, so it
@@ -202,7 +214,7 @@ export class Attempt {
       context = releaseThinking(context)
     }
 
-    const { callIds, stopping: _stopping, setup: _setup, review: _review, ...state } = mirror.loop ?? this.#newRound()
+    const { callIds, stopping: _stopping, setup: _setup, lost: _lost, review: _review, ...state } = mirror.loop ?? this.#newRound()
     if (state.pendingToolCalls) {
       calls.expect(state.pendingToolCalls, callIds)
       // Running the tools takes a while, and the agent may be another one after it.
@@ -339,7 +351,7 @@ export class Attempt {
         },
         state: {
           ...(error ? { error: classifyRunFailure(error, { kind: config ? 'provider' : 'callback' }).errorInfo } : {}),
-          ...(kept.state.crashes > 0 ? { crashes: 0 } : {}),
+          ...(kept.state.crashes > 0 && (ends || rest.lost === undefined) ? { crashes: 0 } : {}),
         },
       }
     }, {
@@ -383,6 +395,9 @@ export class Attempt {
     const nothing = done && reached.truncated === true && !reached.finalOutput?.trim()
     /** Calls that it wants although this was to be its last answer. */
     const unwanted = last ? reached.pendingToolCalls : undefined
+    /** Something is handed in, which somebody can see as soon as it is stored. */
+    const asking = reached.pendingToolCalls?.some(({ commit }, i) =>
+      commit && !mirror.loop?.pendingToolCalls?.[i]?.commit && calls.newAsk(i)) === true
     const text = done ? reached.finalOutput ?? '' : textOf(reached.conversationMessages.at(-1))
     const setup = this.#agent!.setup
     /** The round is over with this. */
@@ -409,9 +424,12 @@ export class Attempt {
 
       // A note is in the history from the moment it was made.
       const said = words.filter(({ kind }) => kind !== 'note')
-      first = kept.loop === undefined ? 0 : said.findIndex(opens)
-      const entries: NewEntry[] = said.map(({ kind, key, words, data, at }, i) =>
-        ({ kind, key, words, data, at, ...(i === first ? { detail: { opens: true } } : {}) }))
+      // What came of an ask only begins a round when nobody has said anything.
+      first = kept.loop === undefined ? Math.max(0, said.findIndex(({ kind }) => kind === 'said')) : said.findIndex(opens)
+      const entries: NewEntry[] = said.map(({ kind, key, words, data, at, detail }, i) => ({
+        kind, key, words, data, at,
+        ...(i === first ? { detail: { ...detail, opens: true } } : kind === 'report' ? { detail } : {}),
+      }))
       // Never in front of words that begin a round.
       if (nudge) entries.unshift({ kind: 'nudge', ...nudge })
 
@@ -425,23 +443,35 @@ export class Attempt {
         if (!asks) entries.push(answer)
       }
       const before = kept.loop?.pendingToolCalls
+      const newAsks: NewAsk[] = []
       reached.pendingToolCalls?.forEach(({ commit }, i) => {
-        if (commit && !before?.[i]?.commit) entries.push(calls.entry(i, commit, { turn: kept.loop?.review?.turn }))
+        if (!commit || before?.[i]?.commit) return
+        entries.push(calls.entry(i, commit, { turn: kept.loop?.review?.turn }))
+        const ask = calls.newAsk(i)
+        if (ask === undefined) return
+        newAsks.push(ask)
+        entries.push({ kind: 'ask', detail: { askId: ask.id } })
       })
       const messages = done ? withoutSilence(reached.conversationMessages)
         // Providers want a result for each call. For everybody else there was none.
         : unwanted ? [...reached.conversationMessages, { role: 'user' as const, content: unwanted.map(({ call }) => refused(call)) }]
           : reached.conversationMessages
 
-      const progress = heard || entries.some(({ kind }) => kind === 'tool')
+      // One of these has taken the program down. Asking for it once more is no progress,
+      // or it could go on like that for ever, and each time is paid for.
+      const returned = entries.flatMap(({ kind, detail }) => kind === 'tool' ? detail!['tool'] as string : [])
+      const lost = (kept.loop?.lost ?? []).filter((name) => !returned.includes(name))
+      const progress = ends || (lost.length === 0 && (heard || returned.length > 0))
       return {
         dequeue: taking,
         entries,
+        newAsks,
         ...(progress && kept.state.crashes > 0 ? { state: { crashes: 0 } } : {}),
         ...difference(kept.context, messages),
         loop: ends ? null : {
           state: {
             ...this.#loopState(reached, kept.loop, heard ? setup : notes.setup),
+            ...(lost.length > 0 ? { lost } : {}),
             review: reviewAfter(kept.loop?.review, { said: said.length > 0, nudged: nudge !== undefined, heard }),
             ...(asks ? { answer } : {}),
           },
@@ -449,7 +479,7 @@ export class Attempt {
       }
     }, {
       // Before tools run: what they do cannot be taken back, so neither may this.
-      flush: reached.pendingToolCalls?.some(({ commit }) => commit) === false,
+      flush: asking || reached.pendingToolCalls?.some(({ commit }) => commit) === false,
       first: (result) => {
         this.#taking = { words: [] }
         if (!result?.applied) return
@@ -492,12 +522,14 @@ export class Attempt {
 
 /**
  * The queued words that go into the next model call. Those that wait for the work
- * at hand begin a round of their own, once nobody has said anything else.
+ * at hand begin a round of their own, once nobody has said anything else. But what
+ * came of an ask goes along with whatever somebody says, who may just have asked
+ * about it.
  */
 export function wordsToTake({ queue, loop }: Mirror): readonly StoredQueued[] {
   const said = queue.filter(({ kind }) => kind !== 'note')
-  const now = said.filter(({ after }) => !after)
-  const taken = loop !== undefined || now.length > 0 ? now : said
+  const taken = said.some(({ after }) => !after) ? said.filter(({ kind, after }) => !after || kind === 'report')
+    : loop === undefined ? said : []
   if (loop === undefined && taken.length === 0) return []
   return queue.filter((item) => item.kind === 'note' || taken.includes(item))
 }
