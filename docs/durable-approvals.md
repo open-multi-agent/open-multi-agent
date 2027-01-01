@@ -262,11 +262,17 @@ An integrator therefore supplies three things:
 
 - Tool-call suspension is supported only inside checkpointed built-in LLM
   workers reached through `runTeam`, `runTasks`, or `runFromPlan`. Standalone
-  `runAgent`, the automatic `runTeam` simple-goal short circuit, agents reached
+  `runAgent`, the `runTeam` simple-goal short circuit, agents reached
   through `delegate_to_agent`, process backends, and ACP backends do not expose
   resumable private tool-loop state; a `suspend` tool decision fails closed
   there. A gate can check `context.canSuspend` first. Orchestration-level plan,
   round, and dispatch gates still apply around eligible external-backend tasks.
+- With a checkpoint, `onPlanReady`, `onTaskDispatch`, or `onApproval`, `runTeam`
+  does not take the short circuit because a goal is short, so these gates work
+  for every goal. `mode: 'single'`, a degraded `preferred` declaration, or your
+  own `executionRouter` can still select it, and then only `onToolCall` is
+  called and it cannot suspend. See
+  [the simple-goal short circuit](coordinator.md#the-simple-goal-short-circuit).
 - An approval binds the serialized request data, not deployed code or live
   agent configuration. Changing an adapter, prompt, tool implementation, or
   schema is an application deployment boundary. Pin a deployment while a run

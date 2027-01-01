@@ -182,12 +182,12 @@ function fallbackReason(error: unknown): string {
 /**
  * Resolve a custom decision without allowing router failures to fail the run.
  * Invalid routers, thrown errors, and rejected promises all fall back to the
- * built-in deterministic policy with an explicit reason.
+ * given built-in policy with an explicit reason.
  */
 export async function resolveExecutionRouting(
   router: ExecutionRouter,
   context: RoutingContext,
-  fallback: DeterministicRouter,
+  fallback: { decide(context: RoutingContext): RoutingDecision },
   options: {
     readonly timeoutMs?: number
     readonly failurePolicy?: RoutingFailurePolicy

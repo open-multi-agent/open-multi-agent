@@ -388,6 +388,12 @@ Per-run snapshot/restore over `MemoryStore`. What it does *not* yet do:
 - **Suspendable tool gates require the built-in LLM runner.** Standalone agents,
   the simple-goal short circuit, and external backends fail closed on a tool
   `suspend` decision because they have no resumable private tool-loop state.
+- **The single-agent path of `runTeam` is not checkpointed.** With a checkpoint
+  enabled, `runTeam` does not take the simple-goal short circuit because a goal
+  is short. It still does when `mode: 'single'`, a degraded `preferred`
+  declaration, or your own `executionRouter` selects it, and then it saves
+  nothing. See
+  [the simple-goal short circuit](coordinator.md#the-simple-goal-short-circuit).
 - **Only runner tool results have per-call commit records.** Application hooks,
   custom context-strategy callbacks, and an LLM request interrupted before a
   response may run again from the last safe boundary.

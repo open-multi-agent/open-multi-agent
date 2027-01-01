@@ -69,6 +69,14 @@
   restored after its approval (`APPROVAL_STALE_DECISION`), so a run that used
   both dispatch and tool approvals never finished. See
   [docs/durable-approvals.md](docs/durable-approvals.md#rejection-and-recovery-semantics).
+- `runTeam()` no longer ignores a checkpoint, `runStore`, `onPlanReady`,
+  `onTaskDispatch`, or `onApproval` when the goal is short. Before, a goal that
+  looked simple went straight to one agent, a path that saves no checkpoint,
+  takes no lease, and calls none of those callbacks. A tool call that
+  `onToolCall` wanted to suspend was refused instead, nobody was asked, and the
+  run still reported success. Such a run now always gets a coordinator plan, and
+  `routingDecision` says why with `source: 'policy'`. See
+  [docs/coordinator.md](docs/coordinator.md#the-simple-goal-short-circuit).
 
 ### Compatibility
 
@@ -78,6 +86,18 @@
   or `verifyJudges` again. Checkpoints written by 1.28.1 and earlier do not
   record `verify`: they restore as before, and are verified only if you pass the
   tasks.
+- A `runTeam()` call with a short goal and a checkpoint, `runStore`,
+  `onPlanReady`, `onTaskDispatch`, or `onApproval`, set on the call or on the
+  orchestrator, now makes two more model calls: one to plan and one to write the
+  final answer. Both use the coordinator's provider and model, which are the
+  orchestrator's defaults unless you set `coordinator`, so that provider now
+  needs credentials and receives the goal. The result has the shape of any other
+  team run, without the `short-circuit` task. `checkpoint: true` also needs
+  shared memory, a `store`, a `key`, or a `runId`, and throws without one, as it
+  already did for longer goals. To keep one agent and no extra calls, pass
+  `mode: 'single'`; as before, those features then do not apply. An explicit
+  `mode`, declared governance, and a valid `executionRouter` decision are not
+  affected, and neither is a run that only sets `onToolCall`.
 
 ### Changed
 

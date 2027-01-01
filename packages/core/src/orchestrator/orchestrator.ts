@@ -179,6 +179,7 @@ import {
   isLeafTask,
 } from './agent-config.js'
 import { selectBestAgent } from './short-circuit.js'
+import { createTaskQueuePolicy, enabledCheckpointOptions } from './task-queue-policy.js'
 import {
   buildRoutingContext,
   DeterministicRouter,
@@ -1209,6 +1210,11 @@ export class OpenMultiAgent {
    * 6. The coordinator synthesises a final answer from all task outputs.
    * 7. A {@link TeamRunResult} is returned.
    *
+   * A short, single-action goal goes straight to one agent instead. That path
+   * has no task queue, so the goal heuristic does not choose it when the run
+   * has a checkpoint, a run store, `onPlanReady`, `onTaskDispatch`, or
+   * `onApproval`. Pass `mode: 'single'` to use it anyway, without those.
+   *
    * @param team - A team created via {@link createTeam} (or `new Team(...)`).
    * @param goal - High-level natural-language goal for the team.
    */
@@ -1306,15 +1312,22 @@ export class OpenMultiAgent {
       budgets,
       options?.abortSignal,
     )
+    const customRouterSelected = options?.executionRouter !== undefined
+      || this.hasConfiguredCustomExecutionRouter
+    // Stands in for the built-in goal heuristic, also as the fallback of a
+    // custom router. A valid custom decision still wins.
+    const taskQueuePolicy = createTaskQueuePolicy(this.config, options)
     let routerDecision: ExecutionRoutingDecision | undefined
     try {
       routerDecision = explicitMode === undefined
         && !options?.planOnly
         && !preferredBudgetDegraded
         ? await resolveExecutionRouting(
-            options?.executionRouter ?? this.config.executionRouter,
+            customRouterSelected
+              ? options?.executionRouter ?? this.config.executionRouter
+              : taskQueuePolicy ?? this.config.executionRouter,
             routingContext,
-            new DeterministicRouter(),
+            taskQueuePolicy ?? new DeterministicRouter(),
             {
               timeoutMs: executionRouting.timeoutMs,
               failurePolicy: executionRouting.failurePolicy,
@@ -1326,12 +1339,11 @@ export class OpenMultiAgent {
       throw error
     }
     let semanticProfileRun: SemanticProfileRun | undefined
-    const customRouterSelected = options?.executionRouter !== undefined
-      || this.hasConfiguredCustomExecutionRouter
+    const builtInDecision = !customRouterSelected || routerDecision?.status === 'fallback'
     const shouldProfile = executionRouting.strategy === 'hybrid'
       && routerDecision?.mode === 'single'
       && !options?.abortSignal?.aborted
-      && (!customRouterSelected || routerDecision.status === 'fallback')
+      && builtInDecision
     if (shouldProfile) {
       const deterministicSingleDecision = routerDecision!
       const effectiveAgents = agentConfigs.map((agentConfig) =>
@@ -1393,6 +1405,20 @@ export class OpenMultiAgent {
               mode: 'team',
               reasons: ['planOnly policy requires coordinator planning without task execution.'],
             }
+          : taskQueuePolicy !== undefined && builtInDecision
+            ? {
+                source: 'policy',
+                mode: 'team',
+                reasons: routerDecision!.reasons,
+                // Only when a custom router failed first.
+                ...(routerDecision!.status === 'fallback'
+                  ? {
+                      status: 'fallback',
+                      requestedRouterVersion: routerDecision!.requestedRouterVersion,
+                      fallbackCode: routerDecision!.fallbackCode,
+                    }
+                  : {}),
+              }
           : {
               source: 'router',
               mode: routerDecision!.mode,
@@ -1563,7 +1589,9 @@ export class OpenMultiAgent {
     // Short-circuit: skip coordinator for simple, single-action goals.
     //
     // When the router selects Single, dispatching to one agent is faster and cheaper
-    // than spinning up a coordinator for decomposition + synthesis.
+    // than spinning up a coordinator for decomposition + synthesis. This path has no
+    // task queue: no checkpoint, no run lease, and no approval callbacks. The
+    // built-in heuristic therefore does not choose it for a run that uses those.
     //
     // The best-matching agent is selected via keyword affinity scoring
     // (same algorithm as the `capability-match` scheduler strategy).
@@ -3481,9 +3509,8 @@ export class OpenMultiAgent {
     mode: CheckpointSnapshot['mode'],
     goal?: string,
   ): ActiveCheckpoint | undefined {
-    if (config === undefined || config === false) return undefined
-    const options = config === true ? {} : config
-    if (options.enabled === false) return undefined
+    const options = enabledCheckpointOptions(config)
+    if (!options) return undefined
 
     // The instance-level fallback store is shared across every run on this
     // orchestrator, so concurrent runs would overwrite each other at the

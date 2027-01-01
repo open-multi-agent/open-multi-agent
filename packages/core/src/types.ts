@@ -1947,9 +1947,10 @@ export interface RunTeamOptions extends RunTasksOptions {
   /**
    * Application-selected execution mode for this invocation.
    *
-   * `'single'` always uses the existing best-agent path. `'team'` forces the
-   * existing coordinator-generated team path and bypasses the simple-goal
-   * short circuit.
+   * `'single'` always uses the existing best-agent path, which saves no
+   * checkpoint, takes no run lease, and calls no approval callback except
+   * `onToolCall`. `'team'` forces the existing coordinator-generated team path
+   * and bypasses the simple-goal short circuit.
    *
    * This application choice takes precedence over {@link governanceIntent}.
    * If the selected mode fails a declared `required` floor, execution is kept
@@ -1964,9 +1965,11 @@ export interface RunTeamOptions extends RunTasksOptions {
    *
    * Precedence is: explicit {@link mode} > declared governance policy
    * (`governanceIntent` / `preferredUnderBudget`) > this router > the
-   * orchestrator's router (the built-in deterministic router by default).
-   * Routers run only for automatic, non-`planOnly` topology selection and
-   * never override the first two layers.
+   * orchestrator's router > the built-in policy. The built-in policy selects
+   * Team for a run with a checkpoint, a run store, `onPlanReady`,
+   * `onTaskDispatch`, or `onApproval`, and otherwise asks the deterministic
+   * router. Routers run only for automatic, non-`planOnly` topology selection
+   * and never override the first two layers.
    */
   readonly executionRouter?: ExecutionRouter
   /** Per-run override for hybrid semantic execution routing. */
@@ -2564,7 +2567,8 @@ export interface OrchestratorConfig {
    * a later decision. A thrown callback is treated as an abort.
    *
    * Only invoked by `runTeam()`. `runAgent()` and `runTasks()` are
-   * unaffected. The `TeamRunResult` returned on abort still reflects the
+   * unaffected. Configuring it keeps the built-in goal heuristic from choosing
+   * the single-agent path, which has no plan. The `TeamRunResult` returned on abort still reflects the
    * coordinator's decomposition tokens.
    *
    * **Note:** Do not mutate the {@link Task} objects passed to this
