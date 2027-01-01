@@ -5,8 +5,9 @@
  * process, is in `session-approval-crash.test.ts`.
  */
 
+import { setTimeout as sleep } from 'node:timers/promises'
 import { expect, it } from 'vitest'
-import { answer, outOfTurn, resultsIn, stored, until, use, type WireMessage } from './helpers/session-kit.js'
+import { answer, outOfTurn, stored, until, use, type WireMessage } from './helpers/session-kit.js'
 import { place, start, starts, type Program } from './helpers/session-program.js'
 
 // OMA_SESSION_RUNS=200 npx vitest run tests/session-kills-approval.test.ts
@@ -34,10 +35,9 @@ async function oneRun(name: string): Promise<Tally> {
   }
   const at = await place((messages) => {
     moment()
-    const last = messages.at(-1) as WireMessage
-    const words = last.content.flatMap(({ text = '' }) => WORDS.includes(text) ? text : [])
-    return resultsIn([last]) > 0 || words.length === 0 ? answer('noted')
-      : use(...words.flatMap((to) => [['ask for it', { to }], ['send', { to }]] as const))
+    // Those said while tools were running come in one message with their results.
+    const words = (messages.at(-1) as WireMessage).content.flatMap(({ text = '' }) => WORDS.includes(text) ? text : [])
+    return words.length === 0 ? answer('noted') : use(...words.flatMap((to) => [['ask for it', { to }], ['send', { to }]] as const))
   }, name)
   const sent = (id: string): number => starts(at).filter(({ callId }) => callId === id).length
 
@@ -50,6 +50,8 @@ async function oneRun(name: string): Promise<Tally> {
       await child.call('say', words, { id: words })
       said.add(words)
       moment()
+      // Some are said before the model has answered the last ones, and some while tools are running.
+      await sleep(Math.random() * 40)
     }
     await until('everything is done', async () => {
       const { items } = await child.call('asks')
