@@ -114,6 +114,8 @@ export class Screen {
     if (event.type === 'entry') {
       const { entry } = event
       this.entries.set(entry.id, entry)
+      // It is written before an answer is asked for, and never in the middle of one.
+      if (entry.kind === 'summary') this.#compare('history', '', this.draft)
       if (entry.kind !== 'answer') return
       if (!this.#late) this.#compare('history', entry.words, entry.cut ? this.#cut : this.draft)
       this.draft = ''

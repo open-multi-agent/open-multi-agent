@@ -119,7 +119,8 @@ describe('an answer while it is written', () => {
     const costs = events.filter(({ type }) => type === 'usage').length
     expect(costs).toBeGreaterThan(3)
     expect(told(events).filter((text) => text.startsWith('answer'))).toHaveLength(3)
-    expect(told(events).join()).not.toContain('IN SHORT')
+    // It is in the history, and no answer.
+    expect(told(events).filter((text) => text.includes('IN SHORT'))).toEqual(['entry summary IN SHORT'])
   })
 
   it('writes nothing and tells no state, however many pieces there are', async () => {
