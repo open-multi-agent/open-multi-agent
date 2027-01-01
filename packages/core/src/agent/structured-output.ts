@@ -275,14 +275,15 @@ const PRIMITIVE_TYPES = new Set(['string', 'number', 'integer', 'boolean', 'null
 class UnsupportedSchemaError extends Error {}
 
 type Decoder = (value: unknown) => unknown
+type Matcher = (value: unknown) => boolean
 const identity: Decoder = (value) => value
 
 interface StrictNode {
   readonly schema: Record<string, unknown>
+  readonly matches: Matcher
   readonly decode: Decoder
   readonly acceptsNull: boolean
   readonly isObject: boolean
-  readonly keys?: ReadonlySet<string>
 }
 
 /**
@@ -339,6 +340,17 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
 }
 
+function matchesPrimitiveType(type: string, value: unknown): boolean {
+  switch (type) {
+    case 'null': return value === null
+    case 'string': return typeof value === 'string'
+    case 'boolean': return typeof value === 'boolean'
+    case 'number': return typeof value === 'number' && Number.isFinite(value)
+    case 'integer': return typeof value === 'number' && Number.isInteger(value)
+    default: return false
+  }
+}
+
 function toStrictNode(node: unknown, path: string): StrictNode {
   if (!isPlainObject(node)) throw new UnsupportedSchemaError(`${path}: not a schema object`)
   const out: Record<string, unknown> = {}
@@ -363,32 +375,25 @@ function toStrictNode(node: unknown, path: string): StrictNode {
       schema: out,
       acceptsNull: options.some((option) => option.acceptsNull),
       isObject: false,
+      matches: (value) => options.some((option) => option.matches(value)),
       decode: (value) => {
-        if (Array.isArray(value)) {
-          const branch = options.find((option) => option.schema.type === 'array')
-          return branch ? branch.decode(value) : value
-        }
-        if (isPlainObject(value)) {
-          const keys = Object.keys(value)
-          const branch = options.find((option) => option.isObject
-            && option.keys!.size === keys.length
-            && keys.every((key) => option.keys!.has(key)))
-          return branch ? branch.decode(value) : value
-        }
-        return value
+        const branch = options.find((option) => option.matches(value))
+        return branch ? branch.decode(value) : value
       },
     }
   }
 
   if ('const' in node) {
     const value = node.const
-    if (value === null) return { schema: { ...out, type: 'null' }, acceptsNull: true, isObject: false, decode: identity }
+    if (value === null) {
+      return { schema: { ...out, type: 'null' }, acceptsNull: true, isObject: false, matches: (v) => v === null, decode: identity }
+    }
     const type = typeof value === 'string' ? 'string'
       : typeof value === 'number' ? 'number'
       : typeof value === 'boolean' ? 'boolean'
       : undefined
     if (type === undefined) throw new UnsupportedSchemaError(`${path}: non-primitive "const" is not supported`)
-    return { schema: { ...out, type, enum: [value] }, acceptsNull: false, isObject: false, decode: identity }
+    return { schema: { ...out, type, enum: [value] }, acceptsNull: false, isObject: false, matches: (v) => v === value, decode: identity }
   }
 
   if (Array.isArray(node.enum)) {
@@ -399,7 +404,14 @@ function toStrictNode(node: unknown, path: string): StrictNode {
     if (typeof node.type === 'string') out.type = node.type
     else if (valueTypes.size === 1) out.type = [...valueTypes][0]
     out.enum = [...node.enum]
-    return { schema: out, acceptsNull: node.enum.includes(null), isObject: false, decode: identity }
+    const allowed = new Set<unknown>(node.enum)
+    return {
+      schema: out,
+      acceptsNull: node.enum.includes(null),
+      isObject: false,
+      matches: (value) => allowed.has(value),
+      decode: identity,
+    }
   }
 
   const types = typeof node.type === 'string' ? [node.type]
@@ -416,11 +428,11 @@ function toStrictNode(node: unknown, path: string): StrictNode {
     const properties = isPlainObject(node.properties) ? node.properties : {}
     const required = new Set(Array.isArray(node.required) ? node.required as string[] : [])
     const outProperties: Record<string, unknown> = {}
-    const decoders = new Map<string, Decoder>()
+    const children = new Map<string, StrictNode>()
     const dropNull = new Set<string>()
     for (const [key, child] of Object.entries(properties)) {
       const strict = toStrictNode(child, `${path}.${key}`)
-      decoders.set(key, strict.decode)
+      children.set(key, strict)
       if (required.has(key) || strict.acceptsNull) {
         outProperties[key] = strict.schema
       } else {
@@ -436,14 +448,27 @@ function toStrictNode(node: unknown, path: string): StrictNode {
       schema: acceptsNull ? withNull(out) : out,
       acceptsNull,
       isObject: !acceptsNull,
-      keys: new Set(Object.keys(outProperties)),
+      matches: (value) => {
+        if (value === null) return acceptsNull
+        if (!isPlainObject(value)) return false
+        const keys = Object.keys(value)
+        if (keys.length !== children.size) return false
+        for (const key of keys) {
+          const child = children.get(key)
+          if (child === undefined) return false
+          const item = value[key]
+          if (item === null && dropNull.has(key)) continue
+          if (!child.matches(item)) return false
+        }
+        return true
+      },
       decode: (value) => {
         if (!isPlainObject(value)) return value
         const decoded: Record<string, unknown> = {}
         for (const [key, item] of Object.entries(value)) {
           if (item === null && dropNull.has(key)) continue
-          const decode = decoders.get(key)
-          decoded[key] = decode ? decode(item) : item
+          const child = children.get(key)
+          decoded[key] = child ? child.decode(item) : item
         }
         return decoded
       },
@@ -459,6 +484,10 @@ function toStrictNode(node: unknown, path: string): StrictNode {
       schema: acceptsNull ? withNull(out) : out,
       acceptsNull,
       isObject: false,
+      matches: (value) => {
+        if (value === null) return acceptsNull
+        return Array.isArray(value) && value.every(items.matches)
+      },
       decode: (value) => Array.isArray(value) ? value.map(items.decode) : value,
     }
   }
@@ -468,7 +497,13 @@ function toStrictNode(node: unknown, path: string): StrictNode {
   }
   out.type = node.type
   if (typeof node.format === 'string' && STRICT_STRING_FORMATS.has(node.format)) out.format = node.format
-  return { schema: out, acceptsNull, isObject: false, decode: identity }
+  return {
+    schema: out,
+    acceptsNull,
+    isObject: false,
+    matches: (value) => types.some((type) => matchesPrimitiveType(type, value)),
+    decode: identity,
+  }
 }
 
 /** Add `null` to a strict schema, for a property the model may leave empty. */

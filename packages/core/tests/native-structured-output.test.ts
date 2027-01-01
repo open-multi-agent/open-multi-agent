@@ -204,6 +204,99 @@ describe('buildNativeOutputPlan', () => {
     expect(task.properties.verify.anyOf.at(-1)).toEqual({ type: 'null' })
     expect(task.properties.requires.anyOf[0].additionalProperties).toBe(false)
   })
+
+  it('decodes discriminated unions whose branches share the same keys', () => {
+    const schema = z.discriminatedUnion('kind', [
+      z.object({ kind: z.literal('a'), note: z.string().nullable() }),
+      z.object({ kind: z.literal('b'), note: z.string().optional() }),
+    ])
+    const built = buildNativeOutputPlan(schema)
+    if (!built.ok) throw new Error(built.reason)
+
+    const decodedA = built.plan.decode({ value: { kind: 'a', note: null } })
+    expect(decodedA).toEqual({ kind: 'a', note: null })
+    expect(schema.parse(decodedA)).toEqual({ kind: 'a', note: null })
+
+    const decodedB = built.plan.decode({ value: { kind: 'b', note: null } })
+    expect(decodedB).toEqual({ kind: 'b' })
+    expect(schema.parse(decodedB)).toEqual({ kind: 'b' })
+  })
+
+  it('decodes nullable object and array branches inside a union', () => {
+    const objUnion = z.union([
+      z.object({ name: z.string(), nick: z.string().optional() }).nullable(),
+      z.string(),
+    ])
+    const builtObj = buildNativeOutputPlan(objUnion)
+    if (!builtObj.ok) throw new Error(builtObj.reason)
+
+    const decodedObj = builtObj.plan.decode({ value: { name: 'Ada', nick: null } })
+    expect(decodedObj).toEqual({ name: 'Ada' })
+    expect(objUnion.parse(decodedObj)).toEqual({ name: 'Ada' })
+    expect(builtObj.plan.decode({ value: null })).toBeNull()
+
+    const arrUnion = z.union([
+      z.array(z.object({ id: z.string(), note: z.string().optional() })).nullable(),
+      z.string(),
+    ])
+    const builtArr = buildNativeOutputPlan(arrUnion)
+    if (!builtArr.ok) throw new Error(builtArr.reason)
+
+    const decodedArr = builtArr.plan.decode({ value: [{ id: '1', note: null }] })
+    expect(decodedArr).toEqual([{ id: '1' }])
+    expect(arrUnion.parse(decodedArr)).toEqual([{ id: '1' }])
+    expect(builtArr.plan.decode({ value: [] })).toEqual([])
+    expect(builtArr.plan.decode({ value: null })).toBeNull()
+  })
+
+  it('picks the matching array branch when a union has multiple array options', () => {
+    const schema = z.union([
+      z.array(z.string()),
+      z.array(z.object({ id: z.string(), note: z.string().optional() })),
+    ])
+    const built = buildNativeOutputPlan(schema)
+    if (!built.ok) throw new Error(built.reason)
+
+    const decoded = built.plan.decode({ value: [{ id: '1', note: null }] })
+    expect(decoded).toEqual([{ id: '1' }])
+    expect(schema.parse(decoded)).toEqual([{ id: '1' }])
+    expect(built.plan.decode({ value: ['x', 'y'] })).toEqual(['x', 'y'])
+  })
+
+  it('decodes objects and arrays inside nested unions', () => {
+    const schema = z.union([
+      z.union([
+        z.object({ id: z.string(), note: z.string().optional() }),
+        z.array(z.object({ tag: z.string(), color: z.string().optional() })),
+      ]),
+      z.number(),
+    ])
+    const built = buildNativeOutputPlan(schema)
+    if (!built.ok) throw new Error(built.reason)
+
+    const decodedObj = built.plan.decode({ value: { id: '1', note: null } })
+    expect(decodedObj).toEqual({ id: '1' })
+    expect(schema.parse(decodedObj)).toEqual({ id: '1' })
+
+    const decodedArr = built.plan.decode({ value: [{ tag: 'a', color: null }] })
+    expect(decodedArr).toEqual([{ tag: 'a' }])
+    expect(schema.parse(decodedArr)).toEqual([{ tag: 'a' }])
+    expect(built.plan.decode({ value: 42 })).toBe(42)
+  })
+
+  it('leaves unmatched union values unchanged for schema validation to reject', () => {
+    const schema = z.discriminatedUnion('kind', [
+      z.object({ kind: z.literal('a'), note: z.string().optional() }),
+      z.object({ kind: z.literal('b'), count: z.number().optional() }),
+    ])
+    const built = buildNativeOutputPlan(schema)
+    if (!built.ok) throw new Error(built.reason)
+
+    const unmatched = { kind: 'c', note: null }
+    expect(built.plan.decode({ value: unmatched })).toEqual(unmatched)
+    expect(built.plan.decode({ value: {} })).toEqual({})
+    expect(built.plan.decode({ value: null })).toBeNull()
+  })
 })
 
 // ---------------------------------------------------------------------------
@@ -357,6 +450,20 @@ describe('Agent outputSchemaMode', () => {
     expect(systemText(body)).toBe('Extract the person.\n' + buildStructuredOutputInstruction(personSchema))
     expect(result.success).toBe(true)
     expect(result.structured).toEqual({ name: 'Ada', spouse: null })
+  })
+
+  it('auto mode: decodes a discriminated union reply through the matching branch', async () => {
+    const unionSchema = z.discriminatedUnion('kind', [
+      z.object({ kind: z.literal('a'), note: z.string().nullable() }),
+      z.object({ kind: z.literal('b'), note: z.string().optional() }),
+    ])
+    mockCreate.mockResolvedValue(completion('{"value":{"kind":"b","note":null}}'))
+    const agent = buildAgent({ outputSchema: unionSchema, outputSchemaMode: 'auto' })
+    const result = await agent.run('Return variant b without a note.')
+
+    expect(mockCreate).toHaveBeenCalledTimes(1)
+    expect(result.success).toBe(true)
+    expect(result.structured).toEqual({ kind: 'b' })
   })
 
   it('auto mode: a validation failure asks again, still with the response format', async () => {
