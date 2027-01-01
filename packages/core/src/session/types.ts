@@ -346,7 +346,7 @@ export interface ToolEntry extends EntryOf<'tool'> {
   readonly ok: boolean
   /** Somebody stopped it. `words` has what is known about how far it got. */
   readonly stopped?: true
-  /** It waits for somebody, as the ask of this id. */
+  /** It was not made but handed in, as the ask of this id. */
   readonly askId?: string
   /** The program died while it was being done, and nobody knows how far it got. */
   readonly unsure?: true
