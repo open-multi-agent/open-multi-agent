@@ -1,0 +1,578 @@
+/**
+ * Behavioral contract for `SessionStore` implementations.
+ *
+ * The store is internal, so unlike the other contract suites this one imports
+ * from `src/session/` rather than from the public barrel. What a store owes
+ * across processes (locking, surviving a kill, upgrading) is not here: it
+ * depends on the backend, and for SQLite is in `session-store-sqlite.test.ts`.
+ */
+
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import type { NewEntry, SessionChange, SessionStore } from '../../src/session/store.js'
+import type { InFlightTaskCheckpoint, LLMMessage } from '../../src/types.js'
+import { applied, history } from './session-store-kit.js'
+
+export interface SessionStoreContractOptions {
+  /** Close `store` and open what it kept again. Only for stores that outlive the process. */
+  readonly reopen?: (store: SessionStore) => Promise<SessionStore>
+}
+
+/** Strings that break quoting, C strings, UTF-8, or objects used as maps. */
+export const AWKWARD = [
+  '',
+  ' ',
+  `it's "quoted" \\ ; DROP TABLE session; --`,
+  'line\nbreak\r\n\ttab',
+  '👩‍👩‍👧 合同 é',
+  'before\0after',
+  '\0',
+  'lone \ud83d surrogate',
+  'lone \ud83e surrogate',
+  '__proto__',
+  'constructor',
+  '%_*?',
+]
+
+const LONG = '合同 contract 📄\n'.repeat(4_700).slice(0, 60_000)
+
+const PICTURE = {
+  type: 'image',
+  source: { type: 'base64', media_type: 'image/png', data: 'iVBORw0KGgo'.repeat(500) },
+} as const
+
+const text = (role: 'user' | 'assistant', words: string): LLMMessage =>
+  ({ role, content: [{ type: 'text', text: words }] })
+
+const said = (words: string): NewEntry => ({ kind: 'said', words })
+
+export function runSessionStoreContractSuite(
+  name: string,
+  createStore: () => Promise<SessionStore>,
+  options: SessionStoreContractOptions = {},
+): void {
+  describe(`${name} SessionStore contract`, () => {
+    let store: SessionStore
+
+    beforeEach(async () => {
+      store = await createStore()
+    })
+
+    afterEach(async () => {
+      await store.close()
+    })
+
+    /** Everything the store will say about these sessions. */
+    const everything = async (...sessions: string[]): Promise<unknown> => ({
+      sessions: await store.sessions(),
+      each: await Promise.all(sessions.map(async (session) => ({
+        session: await store.load(session),
+        entries: await history(store, session),
+      }))),
+    })
+
+    // -----------------------------------------------------------------------
+    // Sessions
+    // -----------------------------------------------------------------------
+
+    it('knows nothing about a session nobody has written to', async () => {
+      expect(await store.load('nobody')).toBeUndefined()
+      expect(await store.entries('nobody')).toEqual({ items: [] })
+      expect(await store.receipt('nobody', 'id')).toBeUndefined()
+      expect(await store.sessions()).toEqual([])
+      expect(await store.sessions({ parent: 'nobody' })).toEqual([])
+    })
+
+    it('creates a session with the first change to it, and overwrites only what a change names', async () => {
+      const before = Date.now()
+      await store.commit([{ session: 'a' }])
+      const { record } = (await store.load('a'))!
+      expect(record).toEqual({
+        name: 'a',
+        createdAt: expect.any(Number),
+        stopped: false,
+        closedCleanly: false,
+        crashes: 0,
+        spent: { input_tokens: 0, output_tokens: 0 },
+      })
+      expect(record.createdAt).toBeGreaterThanOrEqual(before)
+      expect(record.createdAt).toBeLessThanOrEqual(Date.now())
+
+      const error = { kind: 'provider', message: 'overloaded\0', httpStatus: 529 } as const
+      const spent = { input_tokens: 1_200, output_tokens: 80, cache_read_input_tokens: 900 }
+      await store.commit([{ session: 'a', state: { stopped: true, crashes: 3, error, spent } }])
+      await store.commit([{ session: 'a', state: { closedCleanly: true } }])
+      expect((await store.load('a'))!.record)
+        .toEqual({ ...record, stopped: true, closedCleanly: true, crashes: 3, error, spent })
+
+      await store.commit([{ session: 'a', state: { stopped: false, error: null } }])
+      expect((await store.load('a'))!.record)
+        .toEqual({ ...record, closedCleanly: true, crashes: 3, spent })
+    })
+
+    it('remembers who started a session, for good', async () => {
+      await store.commit([{ session: 'main' }, { session: 'job', parent: 'main' }])
+      await store.commit([{ session: 'job', parent: 'main', state: { crashes: 1 } }])
+      expect((await store.load('job'))!.record).toMatchObject({ parent: 'main', crashes: 1 })
+      expect((await store.load('main'))!.record).not.toHaveProperty('parent')
+
+      const invalid = { code: 'SESSION_STORE_INVALID' }
+      await expect(store.commit([{ session: 'job', parent: 'other' }])).rejects.toMatchObject(invalid)
+      await expect(store.commit([{ session: 'main', parent: 'job' }])).rejects.toMatchObject(invalid)
+      await expect(store.commit([{ session: 'new', parent: 'nobody' }])).rejects.toMatchObject(invalid)
+      await expect(store.commit([{ session: 'new', parent: 'new' }])).rejects.toMatchObject(invalid)
+      expect(await store.load('new')).toBeUndefined()
+    })
+
+    it('lists sessions by who started them and by whether work is left', async () => {
+      const state = { taskId: 't', assignee: 'a', phase: 'awaiting_model', turns: 0, tokenUsage: { input_tokens: 0, output_tokens: 0 } } as const
+      const { queued } = applied(await store.commit([
+        { session: 'main', entries: [said('hello')] },
+        { session: 'working', parent: 'main', loop: { state } },
+        { session: 'spoken to', parent: 'main', enqueue: [{ kind: 'said', words: 'go' }] },
+        { session: 'only noted', enqueue: [{ kind: 'note', words: 'by the way' }] },
+        { session: 'stopped', state: { stopped: true }, loop: { state } },
+      ]))
+      const names = async (filter?: Parameters<SessionStore['sessions']>[0]): Promise<string[]> =>
+        (await store.sessions(filter)).map((record) => record.name)
+
+      expect(await names()).toEqual(['main', 'working', 'spoken to', 'only noted', 'stopped'])
+      expect(await names({ unfinished: true })).toEqual(['working', 'spoken to', 'stopped'])
+      expect(await names({ parent: 'main' })).toEqual(['working', 'spoken to'])
+
+      await store.commit([
+        { session: 'working', loop: null },
+        { session: 'spoken to', dequeue: [queued[0]!] },
+      ])
+      expect(await names({ unfinished: true })).toEqual(['stopped'])
+      expect(await names({ unfinished: true, parent: 'main' })).toEqual([])
+    })
+
+    // -----------------------------------------------------------------------
+    // One commit
+    // -----------------------------------------------------------------------
+
+    it('stores all of a commit or none of it, whatever is wrong and wherever', async () => {
+      const state = { taskId: 't', assignee: 'a', phase: 'awaiting_model', turns: 1, tokenUsage: { input_tokens: 5, output_tokens: 5 } } as const
+      const first = applied(await store.commit([
+        {
+          session: 'a',
+          claim: 'id-1',
+          state: { crashes: 1 },
+          entries: [said('one')],
+          enqueue: [said('waiting')],
+          context: { from: 0, items: [text('user', 'one'), text('assistant', 'two')] },
+          loop: { state, messages: { from: 0, items: [text('assistant', 'two')] } },
+        },
+        { session: 'b', parent: 'a', entries: [said('of b')], enqueue: [said('of b')] },
+      ]))
+      const before = await everything('a', 'b')
+
+      const good: SessionChange = {
+        session: 'a',
+        claim: 'id-2',
+        release: ['id-1'],
+        state: { stopped: true, crashes: 9 },
+        dequeue: [first.queued[0]!],
+        enqueue: [said('more')],
+        entries: [said('two'), said('three')],
+        context: { from: 1, items: [] },
+        loop: null,
+      }
+      const bad: Record<string, SessionChange> = {
+        'a number that is not on the queue': { session: 'a', dequeue: [999] },
+        'a number on the queue of another session': { session: 'a', dequeue: [first.queued[1]!] },
+        'the same number twice': { session: 'b', dequeue: [first.queued[1]!, first.queued[1]!] },
+        'a gap in the context': { session: 'a', context: { from: 7, items: [text('user', 'x')] } },
+        'a parent that is not there': { session: 'c', parent: 'nobody' },
+        'an id claimed twice': { session: 'a', claim: 'id-2' },
+        'a result for an id nobody claimed': { session: 'b', results: [{ key: 'x', result: 1 }] },
+        'the release of an id nobody claimed': { session: 'b', release: ['x'] },
+        'data that JSON cannot hold': { session: 'b', entries: [{ kind: 'note', data: new Map() }] },
+        'a count that is not a number': { session: 'b', state: { crashes: Number.NaN } },
+        'a time that is not a whole number': { session: 'b', entries: [{ kind: 'note', at: 1.5 }] },
+      }
+      for (const [what, change] of Object.entries(bad)) {
+        for (const changes of [[good, { session: 'new' }, change], [change, good]]) {
+          await expect(store.commit(changes), what)
+            .rejects.toMatchObject({ name: 'SessionStoreError', code: 'SESSION_STORE_INVALID' })
+          expect(await everything('a', 'b'), what).toEqual(before)
+        }
+      }
+
+      // A commit that failed has not used up any numbers that were seen, and the store goes on.
+      const next = applied(await store.commit([good]))
+      expect(Math.min(...next.entries)).toBeGreaterThan(Math.max(...first.entries))
+      expect((await history(store, 'a')).map((entry) => entry.words)).toEqual(['one', 'two', 'three'])
+      const after = (await store.load('a'))!
+      expect(after).toMatchObject({ record: { stopped: true, crashes: 9 }, context: [text('user', 'one')] })
+      expect(after.queue.map((item) => item.words)).toEqual(['more'])
+      expect(after).not.toHaveProperty('loop')
+    })
+
+    it('keeps commits made at the same time whole and in order', async () => {
+      const results = await Promise.all(Array.from({ length: 30 }, (_, i) =>
+        store.commit([{ session: i % 2 ? 'odd' : 'even', entries: [said(`${i}a`), said(`${i}b`)] }])))
+      const numbers = results.flatMap((result) => applied(result).entries)
+      expect(numbers).toEqual([...new Set(numbers)].sort((x, y) => x - y))
+      expect((await history(store, 'odd')).map((entry) => entry.words))
+        .toEqual(Array.from({ length: 30 }, (_, i) => i).filter((i) => i % 2).flatMap((i) => [`${i}a`, `${i}b`]))
+    })
+
+    // -----------------------------------------------------------------------
+    // History
+    // -----------------------------------------------------------------------
+
+    it('gives every kind of entry back as it came', async () => {
+      const entries: NewEntry[] = [
+        { kind: 'said', at: 1_700_000_000_000, key: 'm-17', words: [{ type: 'text', text: 'look' }, PICTURE], data: { files: ['a.pdf'] } },
+        { kind: 'note', words: 'the template changed', data: null },
+        { kind: 'answer', words: '' },
+        {
+          kind: 'tool',
+          step: 'changes',
+          words: [
+            { type: 'text', text: 'for the model' },
+            { type: 'file', filename: 'q.pdf', source: { type: 'base64', media_type: 'application/pdf', data: 'JVBERi0=' } },
+          ],
+          data: { forTheScreen: [1, 2.5, -3e-7, true, null, { deep: [[], {}] }] },
+          detail: { tool: 'read', input: { path: 'q.pdf' }, callId: 'c-1', isError: false },
+        },
+        { kind: 'ask' },
+        { kind: 'summary', words: LONG },
+        { kind: 'fresh' },
+        { kind: 'stopped', data: false },
+      ]
+      const before = Date.now()
+      const { entries: numbers } = applied(await store.commit([{ session: 'a', entries }]))
+      const stored = await history(store, 'a')
+      expect(stored).toEqual(entries.map((entry, i) => ({ at: expect.any(Number), ...entry, id: numbers[i] })))
+      expect(stored[0]!.at).toBe(1_700_000_000_000)
+      expect(stored[1]!.at).toBeGreaterThanOrEqual(before)
+      expect(stored[2]).not.toHaveProperty('step')
+      expect(stored[2]).not.toHaveProperty('data')
+      expect(stored[5]!.words).toHaveLength(60_000)
+    })
+
+    it('pages back from the newest entry without missing or repeating one', async () => {
+      const mine: number[] = []
+      for (let i = 0; i < 25; i++) {
+        const result = applied(await store.commit([
+          { session: 'mine', entries: [said(`${i}`)] },
+          { session: 'other', entries: [said('not mine')] },
+        ]))
+        mine.push(result.entries[0]!)
+      }
+      expect(mine).toEqual([...new Set(mine)].sort((x, y) => x - y))
+
+      const newest = await store.entries('mine', { limit: 4 })
+      expect(newest.items.map((entry) => entry.id)).toEqual(mine.slice(-4).reverse())
+      // What is added in the meantime does not move the pages behind it.
+      await store.commit([{ session: 'mine', entries: [said('later')] }])
+      const seen = [...newest.items]
+      for (let { earlier } = newest; earlier !== undefined;) {
+        const page = await store.entries('mine', { before: earlier, limit: 4 })
+        expect(page.items.length).toBeGreaterThan(0)
+        seen.push(...page.items)
+        earlier = page.earlier
+      }
+      expect(seen.map((entry) => entry.id)).toEqual([...mine].reverse())
+      expect(seen.map((entry) => entry.words)).toEqual(mine.map((_, i) => `${i}`).reverse())
+
+      const whole = await store.entries('mine', { limit: 26 })
+      expect(whole.items).toHaveLength(26)
+      expect(whole).not.toHaveProperty('earlier')
+      expect(await store.entries('mine', { before: mine[0]! })).toEqual({ items: [] })
+      for (const page of [{ limit: 0 }, { limit: -1 }, { limit: 1.5 }, { before: Number.NaN }]) {
+        await expect(store.entries('mine', page)).rejects.toMatchObject({ code: 'SESSION_STORE_INVALID' })
+      }
+    })
+
+    it('gives 100 entries at a time unless told otherwise', async () => {
+      await store.commit([{ session: 'a', entries: Array.from({ length: 101 }, (_, i) => said(`${i}`)) }])
+      const page = await store.entries('a')
+      expect(page.items.map((entry) => entry.words)).toEqual(Array.from({ length: 100 }, (_, i) => `${100 - i}`))
+      const last = await store.entries('a', { before: page.earlier! })
+      expect(last.items.map((entry) => entry.words)).toEqual(['0'])
+      expect(last).not.toHaveProperty('earlier')
+    })
+
+    // -----------------------------------------------------------------------
+    // Ids of the caller
+    // -----------------------------------------------------------------------
+
+    it('takes an id once in each session, and does nothing the second time', async () => {
+      await store.commit([{ session: 'a', claim: 'm-1', enqueue: [said('once')] }])
+      const before = await everything('a', 'b')
+
+      const again = await store.commit([
+        { session: 'b', enqueue: [said('goes with it')] },
+        { session: 'a', claim: 'm-1', enqueue: [said('twice')], state: { stopped: true } },
+      ], { flush: true })
+      expect(again).toEqual({ applied: false, receipt: { session: 'a', key: 'm-1', at: expect.any(Number) } })
+      expect(await everything('a', 'b')).toEqual(before)
+
+      expect((await store.commit([{ session: 'b', claim: 'm-1', enqueue: [said('mine')] }])).applied).toBe(true)
+      expect(await store.receipt('a', 'm-2')).toBeUndefined()
+    })
+
+    it('gives back what came of an id', async () => {
+      await store.commit([{ session: 'a', claim: 'job' }])
+      expect(await store.receipt('a', 'job')).not.toHaveProperty('result')
+
+      const result = { ok: true, output: LONG, structured: { yen: 1_200 }, tokens: { input_tokens: 1, output_tokens: 2 } }
+      await store.commit([{ session: 'a', results: [{ key: 'job', result }] }])
+      const receipt = { session: 'a', key: 'job', at: expect.any(Number), result }
+      expect(await store.receipt('a', 'job')).toEqual(receipt)
+      expect(await store.commit([{ session: 'a', claim: 'job' }])).toEqual({ applied: false, receipt })
+
+      await store.commit([{ session: 'a', claim: 'nothing', results: [{ key: 'nothing', result: null }] }])
+      expect(await store.receipt('a', 'nothing')).toMatchObject({ result: null })
+    })
+
+    it('takes an id again after it was released', async () => {
+      const { queued } = applied(await store.commit([{ session: 'a', claim: 'm-1', enqueue: [said('first')] }]))
+      await store.commit([{ session: 'a', dequeue: queued, release: ['m-1'] }])
+      expect(await store.receipt('a', 'm-1')).toBeUndefined()
+      expect((await store.commit([{ session: 'a', claim: 'm-1', enqueue: [said('second')] }])).applied).toBe(true)
+      expect((await store.load('a'))!.queue.map((item) => item.words)).toEqual(['second'])
+    })
+
+    // -----------------------------------------------------------------------
+    // What the model has not seen
+    // -----------------------------------------------------------------------
+
+    it('hands queued words back as they came, in order', async () => {
+      const words = [{ type: 'text', text: 'see' }, PICTURE] as const
+      const given = [
+        { kind: 'said', key: 'm-1', at: 5, words, data: { files: [{ name: 'a\0b' }] } },
+        { kind: 'said', words: LONG, after: true },
+        { kind: 'note', words: 'noted', step: 's', detail: { from: 'job' } },
+      ] as const
+      const first = applied(await store.commit([{ session: 'a', enqueue: given.slice(0, 2) }]))
+      const second = applied(await store.commit([{ session: 'a', enqueue: given.slice(2) }]))
+      const numbers = [...first.queued, ...second.queued]
+
+      const queue = (await store.load('a'))!.queue
+      expect(queue).toEqual(given.map((item, i) =>
+        ({ at: expect.any(Number), after: false, ...item, id: numbers[i] })))
+
+      // The model has seen the first one: off the queue and into the history at once.
+      const { id, after, ...seen } = queue[0]!
+      await store.commit([{ session: 'a', dequeue: [id], entries: [seen] }])
+      expect(after).toBe(false)
+      expect(await history(store, 'a')).toEqual([{ ...given[0], id: expect.any(Number) }])
+      expect((await store.load('a'))!.queue.map((item) => item.id)).toEqual(numbers.slice(1))
+
+      // Its number is not given to anybody else.
+      await store.commit([{ session: 'a', dequeue: numbers.slice(1) }])
+      const later = applied(await store.commit([{ session: 'a', enqueue: [said('later')] }]))
+      expect(later.queued[0]).toBeGreaterThan(Math.max(...numbers))
+    })
+
+    // -----------------------------------------------------------------------
+    // Where the loop is
+    // -----------------------------------------------------------------------
+
+    it('takes a checkpoint of the loop apart and puts it together again', async () => {
+      const call = { type: 'tool_use', id: 'c-1', name: 'read', input: { path: 'a\0b', ['__proto__']: 1 } } as const
+      const result = { type: 'tool_result', tool_use_id: 'c-1', content: LONG } as const
+      const checkpoint: InFlightTaskCheckpoint = {
+        taskId: 'round-1',
+        assignee: 'main',
+        phase: 'executing_tools',
+        conversationMessages: [
+          { role: 'user', content: [{ type: 'text', text: 'look' }, PICTURE] },
+          { role: 'assistant', content: [{ type: 'reasoning', text: 'hm', signature: 's' }, call] },
+        ],
+        conversationLineage: [[[1], null], [[2, 3], [2]]],
+        journalSeq: 9,
+        messages: [{ role: 'assistant', content: [{ type: 'reasoning', text: 'hm', signature: 's' }, call] }],
+        tokenUsage: { input_tokens: 10, output_tokens: 4, cache_read_input_tokens: 0 },
+        toolCalls: [{ toolName: 'read', input: { path: 'x' }, output: 'y', duration: 12 }],
+        turns: 1,
+        pendingToolCalls: [{ call, commit: { result, record: { toolName: 'read', input: {}, output: LONG, duration: 1 } } }],
+        loopWarned: true,
+        lastRequest: { inputTokens: 10, messageCount: 1 },
+      }
+      const { conversationMessages, conversationLineage, messages, toolCalls, ...state } = checkpoint
+      await store.commit([{
+        session: 'a',
+        context: { from: 0, items: conversationMessages },
+        loop: {
+          state,
+          messages: { from: 0, items: messages },
+          toolCalls: { from: 0, items: toolCalls },
+          lineage: { from: 0, items: conversationLineage! },
+        },
+      }])
+
+      const { context, loop } = (await store.load('a'))!
+      expect({
+        ...loop!.state,
+        conversationMessages: context,
+        conversationLineage: loop!.lineage,
+        messages: loop!.messages,
+        toolCalls: loop!.toolCalls,
+      }).toEqual(checkpoint)
+    })
+
+    it('appends to the context, or replaces it from any point on', async () => {
+      const m = (i: number): LLMMessage => text(i % 2 ? 'assistant' : 'user', `m${i}`)
+      const context = async (): Promise<readonly LLMMessage[]> => (await store.load('a'))!.context
+      await store.commit([{ session: 'a', context: { from: 0, items: [m(0), m(1), m(2)] } }])
+      await store.commit([{ session: 'b', context: { from: 0, items: [m(9)] } }])
+      await store.commit([{ session: 'a', context: { from: 3, items: [m(3), m(4)] } }])
+      expect(await context()).toEqual([m(0), m(1), m(2), m(3), m(4)])
+
+      await store.commit([{ session: 'a', context: { from: 1, items: [text('user', 'summary'), m(4)] } }])
+      expect(await context()).toEqual([m(0), text('user', 'summary'), m(4)])
+      await store.commit([{ session: 'a', context: { from: 2, items: [] } }])
+      expect(await context()).toEqual([m(0), text('user', 'summary')])
+      await store.commit([{ session: 'a', context: { from: 0, items: [] } }])
+      expect(await context()).toEqual([])
+      await store.commit([{ session: 'a', context: { from: 0, items: [m(7)] } }])
+      expect(await context()).toEqual([m(7)])
+      expect((await store.load('b'))!.context).toEqual([m(9)])
+    })
+
+    it('ends the loop and keeps the context', async () => {
+      const state = { taskId: 't', assignee: 'a', phase: 'awaiting_model', turns: 1, tokenUsage: { input_tokens: 0, output_tokens: 0 } } as const
+      const answer = text('assistant', 'done')
+      const record = { toolName: 't', input: {}, output: '', duration: 0 }
+      await store.commit([{
+        session: 'a',
+        context: { from: 0, items: [answer] },
+        loop: { state, messages: { from: 0, items: [answer] }, toolCalls: { from: 0, items: [record] } },
+      }])
+      // Lists that a change does not name stay as they are.
+      await store.commit([{ session: 'a', loop: { state: { ...state, turns: 2 } } }])
+      expect((await store.load('a'))!.loop)
+        .toEqual({ state: { ...state, turns: 2 }, messages: [answer], toolCalls: [record], lineage: [] })
+
+      await store.commit([{ session: 'a', loop: null }])
+      const ended = (await store.load('a'))!
+      expect(ended).not.toHaveProperty('loop')
+      expect(ended.context).toEqual([answer])
+
+      // The next one starts with empty lists.
+      await store.commit([{ session: 'a', loop: { state, messages: { from: 0, items: [] } } }])
+      expect((await store.load('a'))!.loop).toEqual({ state, messages: [], toolCalls: [], lineage: [] })
+    })
+
+    // -----------------------------------------------------------------------
+    // Values
+    // -----------------------------------------------------------------------
+
+    it('keeps awkward strings apart and intact, wherever they are', async () => {
+      for (const [i, name] of AWKWARD.entries()) {
+        await store.commit([{
+          session: name,
+          claim: name,
+          entries: [{ kind: 'said', words: name, key: name, step: name, data: { [name]: name }, detail: { [name]: i } }],
+          enqueue: [{ kind: 'said', words: name, key: name }],
+          context: { from: 0, items: [text('user', name)] },
+        }])
+      }
+      expect((await store.sessions()).map((record) => record.name)).toEqual(AWKWARD)
+      for (const [i, name] of AWKWARD.entries()) {
+        const [entry, ...rest] = await history(store, name)
+        expect(rest).toEqual([])
+        expect(entry).toMatchObject({ words: name, key: name, step: name })
+        expect(Object.entries(entry!.data as object)).toEqual([[name, name]])
+        expect(Object.entries(entry!.detail!)).toEqual([[name, i]])
+        const loaded = (await store.load(name))!
+        expect(loaded.queue).toMatchObject([{ words: name, key: name }])
+        expect(loaded.context).toEqual([text('user', name)])
+        for (const key of AWKWARD) {
+          expect((await store.receipt(name, key))?.key).toBe(key === name ? name : undefined)
+        }
+      }
+    })
+
+    it('refuses what JSON would change, and says where it is', async () => {
+      const circle: Record<string, unknown> = {}
+      circle['self'] = circle
+      class Invoice { total = 1 }
+      const refused: [unknown, string][] = [
+        [{ files: [{ at: new Date(0) }] }, 'data.files[0].at is a Date'],
+        [[1, undefined], 'data[1] is undefined'],
+        [{ n: Number.NaN }, 'data.n is NaN'],
+        [Number.POSITIVE_INFINITY, 'data is Infinity'],
+        [{ n: 1n }, 'data.n is bigint'],
+        [{ f: () => 1 }, 'data.f is function'],
+        [new Map([[1, 2]]), 'data is a Map'],
+        [new Uint8Array(2), 'data is a Uint8Array'],
+        [new Invoice(), 'data is a Invoice'],
+        [{ toJSON: () => 1 }, 'data is an object with toJSON()'],
+        [circle, 'data is too large, too deeply nested, or refers to itself'],
+      ]
+      for (const [data, message] of refused) {
+        await expect(store.commit([{ session: 'a', entries: [{ kind: 'note', data }] }]), message)
+          .rejects.toMatchObject({ code: 'SESSION_STORE_INVALID', message: expect.stringContaining(message) })
+      }
+      expect(await store.load('a')).toBeUndefined()
+
+      const bare = Object.assign(Object.create(null) as object, { x: 1, left: undefined })
+      await store.commit([{ session: 'a', entries: [{ kind: 'note', data: bare }] }])
+      expect((await history(store, 'a'))[0]!.data).toEqual({ x: 1 })
+    })
+
+    it('cannot be changed through an object that went in or came out', async () => {
+      const data = { files: ['a'] }
+      const message = { role: 'user' as const, content: [{ type: 'text' as const, text: 'hi' }] }
+      await store.commit([{ session: 'a', entries: [{ kind: 'said', data }], context: { from: 0, items: [message] } }])
+      const before = await everything('a')
+      data.files.push('b')
+      message.content.push({ type: 'text', text: 'more' })
+      ;((await history(store, 'a'))[0]!.data as typeof data).files.push('c')
+      ;((await store.load('a'))!.context as LLMMessage[]).pop()
+      expect(await everything('a')).toEqual(before)
+    })
+
+    // -----------------------------------------------------------------------
+    // Closing
+    // -----------------------------------------------------------------------
+
+    it('does nothing more once it is closed', async () => {
+      await store.commit([{ session: 'a' }])
+      await store.close()
+      await store.close()
+      for (const call of [
+        () => store.commit([{ session: 'a' }]),
+        () => store.load('a'),
+        () => store.sessions(),
+        () => store.entries('a'),
+        () => store.receipt('a', 'x'),
+      ]) {
+        await expect(call()).rejects.toMatchObject({ code: 'SESSION_STORE_CLOSED' })
+      }
+    })
+
+    const { reopen } = options
+    if (reopen) {
+      it('has everything after it was closed and opened again', async () => {
+        const state = { taskId: 't', assignee: 'a', phase: 'awaiting_model', turns: 1, tokenUsage: { input_tokens: 0, output_tokens: 0 } } as const
+        const first = applied(await store.commit([
+          {
+            session: AWKWARD[2]!,
+            claim: 'm-1',
+            state: { stopped: true, crashes: 2, spent: { input_tokens: 7, output_tokens: 8 } },
+            entries: [{ kind: 'said', words: [PICTURE], data: { a: 1 }, step: 's' }, said(LONG)],
+            enqueue: [{ kind: 'said', words: 'x', after: true }],
+            context: { from: 0, items: [text('user', LONG)] },
+            loop: { state, messages: { from: 0, items: [text('assistant', 'y')] } },
+          },
+          { session: 'b', parent: AWKWARD[2]!, claim: 'do', results: [{ key: 'do', result: [1] }] },
+        ]))
+        const before = await everything(AWKWARD[2]!, 'b')
+        store = await reopen(store)
+        expect(await everything(AWKWARD[2]!, 'b')).toEqual(before)
+        expect(await store.receipt('b', 'do')).toMatchObject({ result: [1] })
+        expect((await store.commit([{ session: AWKWARD[2]!, claim: 'm-1' }])).applied).toBe(false)
+        const next = applied(await store.commit([{ session: 'b', entries: [said('on')], enqueue: [said('on')] }]))
+        expect(next.entries[0]).toBeGreaterThan(Math.max(...first.entries))
+        expect(next.queued[0]).toBeGreaterThan(Math.max(...first.queued))
+      })
+    }
+  })
+}
