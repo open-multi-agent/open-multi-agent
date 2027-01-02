@@ -5,10 +5,11 @@
  */
 
 import { describe, expect, it } from 'vitest'
-import type { Ask, AskPage, Entry, Result, State } from '../src/session/types.js'
+import type { Ask, AskPage, Entry, ListResult, Result, State, Step } from '../src/session/types.js'
 import type { Settings } from './fixtures/session-story-child.js'
 import { answer, outOfTurn, resultsIn, shape, until, use, type WireMessage } from './helpers/session-kit.js'
 import { place, start, starts, type Place, type Program } from './helpers/session-program.js'
+import { about } from './helpers/session-steps-kit.js'
 
 /** The methods of the program and its sessions by name, as in `say` or `say@main/a`. */
 interface Story extends Pick<Program, 'events' | 'kill' | 'gone'> {
@@ -395,6 +396,80 @@ describe('a helper that the model waits for', () => {
     expect(await standing(second, ...all)).toEqual(['idle', 'stopped', 'stopped'])
     expect([post(at), read(at)]).toEqual([[], ['archive']])
   })
+})
+
+// ---------------------------------------------------------------------------
+
+it('several roles do a list together, each its own part with what the others have found, however often the program dies', async () => {
+  const roles = ['analyst', 'lawyer', 'writer', 'editor']
+  const steps: readonly Step[] = [
+    { id: 'prices', title: 'Prices', assignee: 'analyst', description: 'Find out what it costs.' },
+    { id: 'terms', title: 'Terms', assignee: 'lawyer', description: 'Find out when it is paid.' },
+    { id: 'offer', title: 'Offer', assignee: 'writer', description: 'Write to lin.', dependsOn: ['prices', 'terms'] },
+    { id: 'summary', title: 'Summary', assignee: 'editor', description: 'Say what came of it.', dependsOn: ['offer'] },
+  ]
+  /** Who was asked, in turn. The helper has not been told that it is anybody. */
+  const asked: string[] = []
+  const at = await place((messages, _n, { body }) => {
+    const who = /You are the (\w+)\./.exec(JSON.stringify(body.system ?? ''))?.[1] ?? 'nobody'
+    const isHelper = firstOf(messages) === 'user: look up the prices'
+    asked.push(isHelper ? 'helper' : who)
+    const begins = resultsIn(messages) === 0
+    if (isHelper) return begins ? use(['read', { name: 'prices' }]) : answer('12 each')
+    // Whatever it knows of the work of the others, it was told.
+    const known = ['12 each', '30 days', 'lin has it'].filter((text) => about(messages).prompt.includes(text)).join(', ')
+    switch (who) {
+      case 'analyst': return begins ? use(['help', { name: 'clerk', words: 'look up the prices' }]) : answer(`It costs ${/\[(.*)\]$/.exec(lastOf(messages))![1]}.`)
+      case 'lawyer': return begins ? use(['read', { name: 'terms' }]) : answer('Paid after 30 days.')
+      case 'writer': return begins ? use(['send', { to: 'lin', body: known }]) : answer('lin has it')
+      default: return asked.filter((name) => name === 'editor').length === 1 ? 'silence' : answer(`All done: ${known}`)
+    }
+  })
+  const how = async (program: Story): Promise<string> =>
+    ((await program.ask<State>('state')).steps ?? []).map(({ id, state }) => `${id} ${state}`).join(', ')
+
+  // Two of them begin at once. One is done when the program dies, the other waits for a helper that is in the middle of something.
+  const first = await open(at, { team: roles, stuck: 'prices' })
+  first.ask('do', steps).catch(() => {})
+  await until('one is done and the helper is at work', async () => read(at).includes('prices') && (await how(first)).includes('terms done'))
+  expect(await how(first)).toBe('prices working, terms done, offer waiting, summary waiting')
+  await first.kill()
+
+  // Nobody hands it in again.
+  const second = await open(at, { team: roles })
+  await until('somebody is asked', async () => (await how(second)).includes('offer asking'))
+  const shown = await second.asks()
+  expect(shown).toMatchObject([{ session: 'main', step: 'offer', state: 'waiting', plan: { to: 'lin', body: '12 each, 30 days', signed: 'The office' } }])
+  expect((await second.ask<State>('state')).doing).toBe('waiting')
+  await second.kill()
+
+  const third = await open(at, { team: roles })
+  await until('it waits again', async () => (await how(third)) === 'prices done, terms done, offer asking, summary waiting')
+  expect(await third.asks()).toEqual(shown)
+  expect(await third.ask('approve', shown[0]!.id, { by: ann })).toBe(true)
+  await until('the last one is asked', () => asked.includes('editor'))
+  await third.kill()
+
+  const fourth = await open(at, { team: roles })
+  const result = await fourth.ask<ListResult>('do', steps)
+  // Each was asked as often as it takes, and the one that the program died on once more.
+  expect(Object.fromEntries([...roles, 'helper'].map((role) => [role, asked.filter((name) => name === role).length])))
+    .toEqual({ analyst: 2, lawyer: 2, writer: 2, editor: 2, helper: 2 })
+  expect(result).toMatchObject({
+    ok: true, output: 'All done: lin has it',
+    steps: [
+      { id: 'prices', state: 'done', output: 'It costs 12 each.' }, { id: 'terms', state: 'done', output: 'Paid after 30 days.' },
+      { id: 'offer', state: 'done', output: 'lin has it' }, { id: 'summary', state: 'done', output: 'All done: lin has it' },
+    ],
+  })
+  expect(post(at)).toEqual([{ tool: 'send', input: shown[0]!.plan, session: 'main', callId: shown[0]!.id }])
+  expect(read(at).sort()).toEqual(['prices', 'prices', 'terms'])
+  await fourth.kill()
+
+  const fifth = await open(at, { team: roles })
+  expect(await fifth.ask('do', steps)).toEqual({ ...result, doneBefore: expect.any(Number) })
+  expect(asked).toHaveLength(10)
+  expect(outOfTurn(at.model.requests)).toEqual([])
 })
 
 // ---------------------------------------------------------------------------
