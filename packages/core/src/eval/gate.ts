@@ -121,11 +121,16 @@ function thresholdTarget(threshold: GateThreshold): string {
     : `scorer "${threshold.scorer}" for tag "${threshold.tag}"`
 }
 
-function missingThresholdFailure(threshold: GateThreshold): GateFailure {
+function missingThresholdFailure(
+  threshold: GateThreshold,
+  emptyAggregate?: ScorerAggregate,
+): GateFailure {
   const aggregateTarget = thresholdTarget(threshold)
-  const suffix = threshold.metric === 'passRate'
-    ? ' or has no scored records with a pass value'
-    : ''
+  const suffix = emptyAggregate !== undefined
+    ? `: 0 of ${emptyAggregate.errorCount} scorer records have a score`
+    : threshold.metric === 'passRate'
+      ? ' or has no scored records with a pass value'
+      : ''
   return {
     kind: 'missing_scorer',
     scorer: threshold.scorer,
@@ -198,6 +203,9 @@ function thresholdFailures(
       )]
     }
   }
+
+  // An aggregate without scores reports 0 for every score metric, which is not a measurement.
+  if (aggregate.scoredCount === 0) return [missingThresholdFailure(threshold, aggregate)]
 
   const target = thresholdTarget(threshold)
   const failures: GateFailure[] = []
@@ -354,6 +362,14 @@ export function evaluateGate(
         warnings.add(
           `Baseline metric "${threshold.metric}" for ${thresholdTarget(threshold)} is unavailable; regression check was skipped.`,
         )
+        continue
+      }
+
+      const emptySide = currentAggregate?.scoredCount === 0
+        ? 'current'
+        : baselineAggregate?.scoredCount === 0 ? 'baseline' : undefined
+      if (emptySide !== undefined) {
+        warnings.add(regressionSampleCountWarning(emptySide, threshold, 0, 1))
         continue
       }
 

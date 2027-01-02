@@ -259,6 +259,47 @@ describe('runEvalSet', () => {
     expect(report.aggregates[0]!.avg).toBe(score)
   })
 
+  it('does not let a gate pass on a tag or a run that no scorer measured', async () => {
+    const set = defineEvalSet({
+      name: 'toxicity', version: '1',
+      cases: Array.from({ length: 20 }, (_, index) => ({
+        id: String(index), input: index, tags: [index === 0 ? 'medical' : 'general'],
+      })),
+    })
+    const scorer = defineScorer({
+      name: 'toxicity',
+      version: '1',
+      score: ({ evalCase }) => {
+        if (evalCase.id === '0') throw new Error('judge unavailable')
+        return { score: 0.1 }
+      },
+    })
+    const target: EvalTarget = async (input) => ({ output: input })
+    const threshold = { scorer: 'toxicity', metric: 'avg', max: 0.2 } as const
+
+    // One error in 20 records is 5%, inside the default 10% scorer health limit.
+    const report = await runEvalSet(set, target, { scorers: [scorer] })
+    const verdict = evaluateGate(report, {
+      schemaVersion: 1,
+      thresholds: [threshold, { ...threshold, tag: 'general' }, { ...threshold, tag: 'medical' }],
+    })
+    expect(verdict.failures).toEqual([
+      expect.objectContaining({ kind: 'missing_scorer', tag: 'medical', actual: 0, limit: 1 }),
+    ])
+    expect(verdict.failures[0]?.message).toContain('0 of 1 scorer records have a score')
+
+    const nothingSelected = await runEvalSet(set, target, {
+      scorers: [scorer], filterTags: ['medcal'],
+    })
+    expect(nothingSelected.caseCount).toBe(0)
+    expect(evaluateGate(nothingSelected, {
+      schemaVersion: 1,
+      thresholds: [threshold],
+    }).failures).toEqual([
+      expect.objectContaining({ kind: 'missing_scorer', actual: 0, limit: 1 }),
+    ])
+  })
+
   it('uses nearest-rank percentiles, explicit pass denominators, and per-tag buckets', async () => {
     const set = defineEvalSet({
       name: 'math', version: '1',

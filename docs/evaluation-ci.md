@@ -89,11 +89,14 @@ tag scoping, inclusive `min`/`max` boundaries, and an optional positive integer
 `minSamples`. Score-metric guards use the selected aggregate's `scoredCount`;
 `passRate` guards use its `passSampleCount`. Tag-scoped thresholds therefore
 use the tag aggregate's own counts. A missing scorer, tag, or `passRate` source
-is a configuration failure rather than a silent pass. A count below
+is a configuration failure rather than a silent pass. So is a score metric with
+no scored record, for example when the scorer failed on every case with the tag
+or `--tags` matched no case: the report shows `0` there, but nothing was
+measured, so the threshold fails as `missing_scorer`. A count below
 `minSamples` reports `insufficient_samples` with the observed `actual` count
 and configured `limit`. For `passRate`, an older report that omits
 `passSampleCount` fails closed with `actual: 0` rather than skipping the guard.
-Omitting `minSamples` preserves the previous threshold behavior. The health
+Without `minSamples`, one scored record is enough. The health
 defaults fail when scorer errors exceed 10% of scored plus scorer-error records,
 or when any selected target fails.
 
@@ -130,6 +133,8 @@ regression computed from a sample set the gate already called too small to
 judge. This loosens one check while it tightens another: a short baseline that
 previously produced a `regression` failure now produces only a warning, while a
 short current report still fails its own threshold with `insufficient_samples`.
+Without `minSamples`, the comparison of a score metric is skipped the same way
+when either side has no scored record.
 Commit a baseline large enough to satisfy every `minSamples` it serves, and
 read these warnings as a prompt to rerun the baseline rather than as noise.
 
