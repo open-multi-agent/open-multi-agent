@@ -199,7 +199,9 @@ async function oneRun(): Promise<void> {
   const ids = calls.map(({ detail }) => detail!['callId'] as string)
   if (new Set(ids).size !== ids.length) problems.push('a call is in the history twice')
   // What somebody has agreed to is done, even when the list is given up meanwhile. Then there is only the ask.
-  for (const id of did) if (!ids.includes(id) && !asks.has(id)) problems.push(`a call was made that the history does not have: ${id}`)
+  // When a program has ended before it could store what came of a call, and that can be made again, the next
+  // one knows nothing of it, and may ask somebody about it this time. See `session-list-troubles.test.ts`.
+  for (const id of did) if (once && !ids.includes(id) && !asks.has(id)) problems.push(`a call was made that the history does not have: ${id}`)
   for (const { step, detail = {} } of calls) {
     const [id, ok, unsure, askId] = [detail['callId'] as string, detail['ok'], detail['unsure'], detail['askId'] as string | undefined]
     if (step === undefined) problems.push('a call that is for no step')
@@ -215,7 +217,7 @@ async function oneRun(): Promise<void> {
     const agreed = answers.filter(({ kind }) => kind === 'approved').length
     const said = `an ask that is ${state} after ${answers.map(({ kind }) => kind).join()}`
     if (state === 'waiting' || state === 'doing' || state === 'unsure') problems.push(`${said} is still open`)
-    if (agreed === 0 && times(id) > 0) problems.push(`${said} was done all the same`)
+    if (once && agreed === 0 && times(id) > 0) problems.push(`${said} was done all the same`)
     if (once && times(id) > agreed) problems.push(`${said} was done ${times(id)} times`)
     if (state === 'done' && answers.at(-1)!.kind !== 'already done' && times(id) === 0) problems.push(`${said} was not done`)
     if (all.filter(({ kind, detail }) => kind === 'ask' && detail?.['askId'] === id).length !== 1) problems.push(`${said} is not in the history once`)

@@ -347,7 +347,7 @@ export class Lists {
   /** A list has been stored, or is gone on with. With `created` it takes the place of another one, which stood like `last`. */
   #begun(created?: CommitResult, last?: Waiter['last']): void {
     if (created?.applied) {
-      for (const one of this.#waiters) one.last = last
+      for (const one of this.#ofThis()) one.last = last
       this.#round = created.entries.at(-1)!
       this.#told.clear()
     }
@@ -426,9 +426,9 @@ export class Lists {
 
   /** And gives it up for good. With `all` nobody is told any more what came of those before it either. */
   forget(kept: Mirror, error: Error, all = false): Ending {
-    // That can be told much later, and others may wait for the next one by then.
-    const waiters = this.#waiters
-    const settle = this.#settling(error)
+    // Another list may have taken the place of the one that was stopped for this.
+    const settle = this.#settling(error, all ? this.#waiters : this.#ofThis())
+    const its = this.#ofThis()
     const last = this.#last(kept)
     return {
       change: together(this.#giveUp(kept), {
@@ -436,7 +436,7 @@ export class Lists {
         dequeue: kept.queue.filter((line) => isOfList(line, all ? undefined : kept.list?.id)).map(({ id }) => id),
       }),
       tell: () => {
-        for (const one of waiters) one.last = last
+        for (const one of its) one.last = last
         settle()
       },
     }
@@ -471,7 +471,7 @@ export class Lists {
   /** Nothing can be stored any more. */
   broken(error: Error): void {
     void this.halt(error)
-    this.#settling(error)()
+    this.#settling(error, this.#waiters)()
   }
 
   close(error: Error): void {
@@ -480,8 +480,13 @@ export class Lists {
     for (const { fail } of waiters) fail(error)
   }
 
-  /** Those who wait now are told that it is not done. */
-  #settling(error: Error, by = this.#waiters): () => void {
+  /** Those who wait for the list at hand. Others may still wait until one from before has come to rest. */
+  #ofThis(): readonly Waiter[] {
+    return this.#waiters.filter(({ round }) => round === this.#round)
+  }
+
+  /** Those who wait for it now are told that it is not done. */
+  #settling(error: Error, by = this.#ofThis()): () => void {
     return () => {
       const now = this.#last(this.host.kept())
       this.#waiters = this.#waiters.filter((waiter) => !by.includes(waiter))
@@ -674,7 +679,7 @@ export class Lists {
     const tokens = subtractUsage(this.host.spent(), list.before)
     const bare = stored.map(({ progress: _progress, ...step }) => step)
     const result = resultOf(bare, tokens, {})
-    const by = this.#waiters
+    const by = this.#ofThis()
     return {
       change: together({
         list: { ...list, state: 'done', doneAt: at, tokens },
