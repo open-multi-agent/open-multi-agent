@@ -5,7 +5,7 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { OpenMultiAgent } from '../src/session/open-multi-agent.js'
-import type { Entry, Result, Team } from '../src/session/types.js'
+import type { Entry, Result, SessionAgent, Team } from '../src/session/types.js'
 import { tool, type WireMessage } from './helpers/session-kit.js'
 import { everyLife, unlessEnded, type End, type Program } from './helpers/session-lives.js'
 import { flaws, scripted, whole } from './helpers/session-screen.js'
@@ -82,6 +82,42 @@ describe('a goal, at every moment there is, and then again at some', () => {
       expect(unfinished, at).toEqual([])
     }, 60)
     expect(moments).toBeGreaterThan(40)
+  }, 60_000)
+})
+
+describe('a list of the program with a step that sends out others, at every moment there is', () => {
+  beforeEach(() => { vi.useFakeTimers({ toFake: ['setTimeout'] }) })
+  afterEach(() => { vi.useRealTimers() })
+
+  it('nobody has died at anything that is only put on record', async () => {
+    const moments = await everyLife('killed', (program) => unlessEnded(program, (async () => {
+      await program.start()
+      const agent: SessionAgent = {
+        name: 'p',
+        model: 'scripted-1',
+        adapter: scripted(async function* (_n, messages) {
+          await program.moment()
+          const { step: title, used } = about(messages as never)
+          yield `did ${title || 'look'}`
+          return title !== '' && used === 0 ? { calls: [['send']] } : {}
+        }),
+        customTools: [tool('send', async (_input, { start }) => { await start('eye', 'look'); return 'sent' }, { repeatable: true })],
+        onToolCall: () => ({ action: 'allow' }),
+      }
+      const oma = program.oma = new OpenMultiAgent({ store: program })
+      if ((await oma.unfinished()).includes('team/eye')) oma.openSession('team/eye', agent)
+      const chat = oma.openSession('team', { agents: [agent] })
+      const result = await chat.do([step('a')], { id: 'l' })
+      await program.moment()
+      return { result, history: await whole(chat) }
+    })()), async ({ program, ending: { result, history }, ends }) => {
+      const at = `ended at ${ends.join(', ')}`
+      expect(result, at).toMatchObject({ ok: true, output: 'did a' })
+      expect(history.filter(({ kind }) => kind === 'report'), at).toHaveLength(1)
+      // The steps count for themselves, and the lead had nothing to do.
+      expect((await program.load('team'))!.record.crashes, at).toBe(0)
+    }, 60)
+    expect(moments).toBeGreaterThan(20)
   }, 60_000)
 })
 

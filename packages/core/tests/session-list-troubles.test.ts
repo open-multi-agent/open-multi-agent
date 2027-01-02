@@ -313,6 +313,44 @@ describe('a list that is stopped', () => {
   })
 })
 
+it.each(['goes on with it', 'begins it from the start'])('what came of a call that can be made again is lost with the disk, so the next program asks anew, whether it %s', async (how) => {
+  const store = new Store()
+  const forgets = how === 'begins it from the start'
+  store.load = async (name): Promise<StoredSession | undefined> => {
+    const stored = await MemorySessionStore.prototype.load.call(store, name)
+    return !forgets || !stored?.list ? stored
+      : { ...stored, list: { ...stored.list, steps: stored.list.steps.map(({ step: { progress: _, ...one }, ...record }) => ({ ...record, step: one })) } }
+  }
+  const did: string[] = []
+  let suspends = false
+  const llm = await model(({ used }) => used === 0 ? use(['look']) : answer('ok'))
+  const team = teamOf(llm, {
+    customTools: [tool('look', (_input, { callId }) => { did.push(callId); store.full = true; return 'seen' }, { repeatable: true })],
+    onToolCall: () => ({ action: suspends ? 'suspend' : 'allow' }),
+  })
+  const first = new OpenMultiAgent({ store })
+  expect(code(await first.openSession('release', team).do([step('A')], { id: 'one' }))).toBe('SESSION_STORE_FULL')
+  await first.close().catch(() => {})
+  store.full = false
+  suspends = true
+
+  let ask: Ask | undefined
+  const second = lab.program({}, { store, onAsk: (one) => { ask = one } })
+  const again = second.openSession('release', team)
+  const result = again.do([step('A')], { id: 'one' })
+  await until('somebody is asked', () => ask?.state === 'waiting')
+  await second.cancel(ask!.id)
+  expect(await result).toMatchObject({ ok: true })
+  // Nobody had to agree the first time, and nothing was done since they were asked.
+  expect(did).toHaveLength(1)
+  expect(did.includes(ask!.id)).toBe(!forgets)
+  expect((await whole(again)).flatMap((one) => one.kind === 'tool' ? [[one.callId, String(one.words)]] : [])).toEqual([
+    // As far as the next program can know.
+    ...(forgets ? [[did[0], expect.stringMatching(/was interrupted, because the program ended\. Whether it had done all/)]] : []),
+    [ask!.id, 'It was withdrawn. Nothing was done.'],
+  ])
+})
+
 describe('when what goes with giving something up is refused by the store', () => {
   /** Says so once, as it does when the engine itself has made a mistake. */
   class Refusing extends MemorySessionStore {
@@ -452,6 +490,41 @@ describe('a list that another one comes after while it is still coming to rest',
     expect(ask!.state).toBe('doing')
     open()
     await until('it is sent', () => ask!.state === 'done')
+  })
+
+  it.each(['is done', 'fails'])('is not given for what came of the other one, when that %s before it has come to rest', async (how) => {
+    const { passed, open } = gate()
+    let [ask, sending]: [Ask | undefined, boolean] = [undefined, false]
+    const oma = lab.program({}, { onAsk: (one) => { ask = one } })
+    const llm = await model(({ step: of }) => of === 'A' ? use(['send']) : how === 'is done' ? answer(`did ${of}`) : { status: 401 })
+    const send = tool('send', async () => { sending = true; await passed; return 'sent' })
+    const release = oma.openSession('release', teamOf(llm, { customTools: [send], onToolCall: suspend }))
+    const unwanted = new AbortController()
+    const first = release.do([step('A')], { id: 'one', abortSignal: unwanted.signal })
+    let told = false
+    void first.then(() => { told = true })
+    await until('somebody is asked', () => ask?.state === 'waiting')
+    await oma.approve(ask!.id)
+    await until('it is being sent', () => sending)
+    unwanted.abort(new Error('not wanted'))
+    await until('it is stopped', async () => (await release.state()).doing === 'stopped')
+    expect(await release.do([step('Z')], { id: 'two' })).toMatchObject({ ok: how === 'is done' })
+    await sleep(20)
+    expect(told).toBe(false)
+    open()
+    expect(await first).toMatchObject({ ok: false, error: { message: 'not wanted' }, steps: [{ id: 'A' }] })
+  })
+
+  it('is told of as well when somebody starts over just as the other one takes its place', async () => {
+    const llm = await model(() => 'silence')
+    const release = lab.program().openSession('release', teamOf(llm))
+    const first = release.do([step('A')], { id: 'one' })
+    await until('the model is asked', () => llm.requests.length === 1)
+    const second = release.do([step('Z')], { id: 'two' })
+    await release.startOver()
+    expect(await Promise.all([first, second])).toMatchObject([
+      { ok: false, error: { code: 'SESSION_STARTED_OVER' }, steps: [{ id: 'A' }] }, { ok: false, error: { code: 'SESSION_STARTED_OVER' }, steps: [{ id: 'Z' }] },
+    ])
   })
 
   it.each(['in memory', 'in a file'])('tells nobody of its steps any more, with a store %s', async (where) => {

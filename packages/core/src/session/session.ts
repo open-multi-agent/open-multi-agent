@@ -1151,7 +1151,11 @@ export class LiveSession implements Session {
 
   /** There is something the model has not answered. */
   #wordsLeft(kept: Mirror): boolean {
-    return this.#agents !== undefined && wordsLeft(kept)
+    if (!this.#agents) return false
+    // What only has to be put on record is no work. A program that ends before that did not die while it was at something.
+    const filed = this.#toFile(kept)
+    return kept.loop !== undefined
+      || wordsToTake({ queue: kept.queue.filter((item) => !filed.includes(item)), loop: undefined, work: kept.work }).length > 0
   }
 
   /** Somebody wants it to go on right now, whatever it was resting or waiting for. */
@@ -1795,11 +1799,6 @@ function filed(queue: readonly StoredQueued[], isLed: boolean): Change | undefin
 /** The ask that an entry of the kind `ask` stands for. */
 function askIdOf({ detail }: StoredEntry): string {
   return detail!['askId'] as string
-}
-
-/** There is something the model has not answered. */
-function wordsLeft(mirror: Mirror): boolean {
-  return mirror.loop !== undefined || wordsToTake(mirror).length > 0
 }
 
 /** Words as they go into the store. */
