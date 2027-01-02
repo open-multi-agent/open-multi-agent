@@ -773,7 +773,8 @@ describe('a piece of work', () => {
       open()
       await oma.approve((await only(oma)).id)
       expect(await weather).toMatchObject({ ok: true, output: 'it rains' })
-      expect((await talk(clerk)).slice(2, 5).sort()).toEqual(['answer on it', 'said and when it is over', 'said look at the weather'])
+      const said = (await talk(clerk)).slice(2)
+      expect([said.slice(0, 2).sort(), said[2]]).toEqual([['said and when it is over', 'said look at the weather'], 'answer on it'])
     })
 
     it('has it going again that somebody has stopped', async () => {
@@ -1322,6 +1323,20 @@ describe('work for a session in the background', () => {
     await (await main.start('reader')).do('and again')
     expect(llm.requests.map(({ body }) => body.model)).toEqual(['claude-test', 'claude-test', 'claude-test', 'claude-two'])
   })
+})
+
+it('what was called off before the program died is not done by the one it was for, and by another one with the same id all the same', async () => {
+  const store = new MemorySessionStore()
+  const work = { id: '1', words: '', before: cost(0), above: ['w'], job: jobKey.words('1') }
+  await store.commit([{ session: 'main', state: { calledOff: [{ session: 'main/a', key: work.job }] } }])
+  for (const name of ['a', 'b']) {
+    await store.commit([{ session: `main/${name}`, parent: 'main', enqueue: [{ kind: 'said', words: `job ${name}`, detail: { work } }] }])
+  }
+  const llm = await model({})
+  const oma = lab.program({}, { store })
+  const [, a, b] = ['main', 'main/a', 'main/b'].map((name) => oma.openSession(name, agentFor(llm)))
+  await Promise.all([atRest(a!), atRest(b!)])
+  expect([await lines(a!), await lines(b!)]).toEqual([[], ['said job b', 'answer ok']])
 })
 
 it('a call only waits for a person as long as its helper has nothing else to do, and nobody has stopped that', async () => {

@@ -119,6 +119,23 @@ describe('a call in a step that somebody has to agree to', () => {
     expect((await whole(release)).find((entry) => entry.kind === 'tool')).toMatchObject({ ok: false, askId: ask!.id })
   })
 
+  it('is not decided about once more after a restart, while it waits for somebody', async () => {
+    const llm = await model()
+    const { send, sent } = post()
+    const first = office()
+    first.oma.openSession('release', teamOf(llm, send)).do([step('A')], { id: 'one' }).catch(() => {})
+    const [ask] = await asking(first.oma, 1)
+    await first.oma.close()
+    const { oma } = office()
+    const release = oma.openSession('release', teamOf(llm, send, { onToolCall: () => ({ action: 'deny' }) }))
+    const result = release.do([step('A')], { id: 'one' })
+    await until('the step waits again', async () => (await release.state()).doing === 'waiting')
+    await sleep(20)
+    await oma.approve(ask!.id)
+    expect(await result).toMatchObject({ ok: true, output: 'A: sent' })
+    expect(sent).toHaveLength(1)
+  })
+
   it('is told of the error when it was agreed to and failed, or was stopped', async () => {
     const llm = await model()
     const { oma } = office()
@@ -303,6 +320,48 @@ describe('a step that is done over from the start', () => {
       '- "send" with {"to":"mo"}. It was not done, or not all of it, and this was the result: A person rejected it. Nothing was done.\n  The person who rejected it said: Not him.',
     ])
     expect(sent).toHaveLength(1)
+  })
+
+  it('hears of the last hundred things that it has done, in their order, and that there were more', async () => {
+    const prompts: string[] = []
+    const llm = await model((of, messages) => {
+      if (of.used > 0) return prompts.length === 1 ? { status: 401 } : answer('enough')
+      prompts.push(firstWords(messages))
+      return prompts.length === 1 ? use(...Array.from({ length: 103 }, (_, n) => ['charge', { n }] as const)) : answer('enough')
+    })
+    const release = office().oma.openSession('release', { agents: [agentFor(llm, { name: 'p', customTools: [tool('charge', () => 'charged')] })] })
+    expect(await release.do([step('A')])).toMatchObject({ ok: false })
+    expect(await release.do([step('A')])).toMatchObject({ ok: true, output: 'enough' })
+    const told = [...prompts[1]!.matchAll(/^- "charge" with {"n":(\d+)}/gm)].map(([, n]) => Number(n))
+    expect(told).toEqual(Array.from({ length: 100 }, (_, i) => i + 3))
+    expect(prompts[1]).toContain('- And more before that')
+  })
+
+  it('leaves alone what other steps have asked, and does not hear of what a step of its name did in another list', async () => {
+    const prompts: string[] = []
+    let failures = 0
+    const llm = await model((of, messages) => {
+      if (of.step === 'B') return of.used === 0 ? use(['send', { to: 'mo' }]) : answer('B is done')
+      if (of.used === 0) prompts.push(firstWords(messages))
+      if (of.used === 0 && prompts.length < 3) return use(['charge', { n: prompts.length }])
+      // More often than a model call is made again.
+      return prompts.length === 2 && failures++ < 5 ? { status: 500 } : answer('A is done')
+    })
+    const { send, sent } = post()
+    const { oma } = office()
+    const release = oma.openSession('release', teamOf(llm, send, {
+      customTools: [send, tool('charge', () => 'charged')], onToolCall: ({ toolName }) => ({ action: toolName === 'send' ? 'suspend' : 'allow' }),
+    }))
+    expect(await release.do([step('A')], { id: 'one' })).toMatchObject({ ok: true })
+    const second = release.do([step('A', { retries: 1 }), step('B')], { id: 'two' })
+    const [ask] = await asking(oma, 1)
+    await until('A is done, which was tried twice', async () => await now(release) === 'A done, B asking')
+    expect(await open(oma)).toMatchObject([{ id: ask!.id, state: 'waiting' }])
+    await oma.approve(ask!.id)
+    expect(await second).toMatchObject({ ok: true })
+    expect(sent).toHaveLength(1)
+    // What it did in the same list is all it is told.
+    expect(prompts.map((text) => [1, 2].filter((n) => text.includes(`"charge" with {"n":${n}}`)))).toEqual([[], [], [2]])
   })
 
   it('has nobody asked twice: what waits is withdrawn first, and what somebody agreed to is done first', async () => {

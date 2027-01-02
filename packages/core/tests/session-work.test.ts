@@ -14,7 +14,7 @@ import { MemorySessionStore } from '../src/session/memory-store.js'
 import type { Mirror } from '../src/session/mirror.js'
 import { OpenMultiAgent } from '../src/session/open-multi-agent.js'
 import { SessionStoreError } from '../src/session/store.js'
-import { cannotStore } from '../src/session/work.js'
+import { cannotStore, Works } from '../src/session/work.js'
 import { SessionError, type Ask, type Decision, type Result, type Session, type SessionAgent, type Tool } from '../src/session/types.js'
 import { agentFor, answer, atRest, follow, shape, stored, tool, until, use, type Answer, type Model } from './helpers/session-kit.js'
 import { gate, useLab } from './helpers/session-lab.js'
@@ -77,6 +77,14 @@ describe('what the model is told next', () => {
     expect(next(report(2, 'painter', 'walls'), report(3, 'clerk', 'three'), report(4, 'painter', 'doors'))).toEqual([2, 4])
     // What another session does may have been given the same id.
     expect(next(report(1, 'painter', 'one'), report(2, 'clerk', 'one'))).toEqual([1])
+  })
+
+  it('only has that one finished with what it has that the nudge is about, whoever else has waited for the same', () => {
+    const works = new Works({ nameless: false, spent: () => cost(0), busy: () => false, isStopped: () => false })
+    const nudge = { id: 1, at: 0, kind: 'nudge' as const, words: '', after: true as const, detail: { about: 'a' } }
+    const kept = { work: [work('a', 'one'), work('b', 'one'), work('c', 'two')], queue: [] } as unknown as Mirror
+    expect(works.takeUp(kept, [nudge, report(2, 'clerk', 'one') as never]).map(({ id, inHand, nudged }) => [id, inHand, nudged]))
+      .toEqual([['a', true, true], ['b', true, undefined], ['c', false, undefined]])
   })
 })
 
@@ -298,6 +306,37 @@ describe('a piece of work', () => {
     expect(asked(llm).map((words) => [words.includes('It was withdrawn'), words.includes('Nothing that you were waiting for')])).toEqual([
       ...Array.from({ length: 4 }, () => [false, false]), [true, true], [false, true],
     ])
+  })
+
+  it('can hand in something more instead, and is not done while it speaks of that either when that is withdrawn as well', async () => {
+    const { passed, open } = gate()
+    const llm = await lab.model(async (_messages, n) => {
+      if (n === 3) await passed
+      return [use(['send', { to: 'lin' }]), answer('I have asked'), use(['send', { to: 'mo' }]), answer('I have asked about mo instead'), answer('nobody is told')][n] ?? answer('ok')
+    })
+    const { oma } = office()
+    const result = oma.openSession('a', agentFor(llm, post().asks)).do('write to somebody')
+    await oma.cancel((await only(oma)).id)
+    await until('the model speaks of the next one', () => llm.requests.length === 4)
+    await oma.cancel((await only(oma)).id)
+    open()
+    expect(await result).toMatchObject({ ok: true, output: 'nobody is told' })
+  })
+
+  it('has the model hear of what was withdrawn with the next words, whatever they are about, as long as it still waits for something else', async () => {
+    const llm = await model(use(['send', { to: 'lin' }], ['send', { to: 'mo' }]), answer('I have asked'), answer('hello to you'), answer('mo has it'))
+    const { oma } = office()
+    const chat = oma.openSession('a', agentFor(llm, post().asks))
+    const result = chat.do('write to both')
+    await until('somebody is asked about both', async () => (await oma.asks()).items.length === 2)
+    await atRest(chat)
+    const { items } = await oma.asks()
+    await oma.cancel(items.find(({ plan }) => plan['to'] === 'lin')!.id)
+    await chat.say('hello')
+    await atRest(chat)
+    expect(asked(llm)[2]).toMatch(/It was withdrawn\. Nothing was done\. \+ hello$|^user: hello \+ .*It was withdrawn\. Nothing was done\.$/s)
+    await oma.approve(items.find(({ plan }) => plan['to'] === 'mo')!.id)
+    expect(await result).toMatchObject({ ok: true, output: 'mo has it' })
   })
 
   it('hears of that at once when it is at hand, whoever else waits for the same and hears of it later', async () => {
@@ -850,6 +889,25 @@ describe('a program that is started over and over, because it takes itself down'
 // ---------------------------------------------------------------------------
 
 describe('work that nobody wants any more', () => {
+  it('only has its part taken back while it waits, and nobody is told that the session was stopped', async () => {
+    const llm = await model(use(['send', { to: 'lin' }]), answer('I have asked'), use(['send', { to: 'mo' }]), answer('I have asked'), answer('mo has it'))
+    const { oma } = office()
+    const chat = oma.openSession('a', agentFor(llm, post().asks))
+    const unwanted = new AbortController()
+    const first = chat.do('write to lin', { abortSignal: unwanted.signal })
+    await only(oma)
+    await atRest(chat)
+    const second = chat.do('write to mo')
+    await until('somebody is asked about both', async () => (await oma.asks()).items.length === 2)
+    await atRest(chat)
+    unwanted.abort(new Error('no more'))
+    expect(await first).toMatchObject({ ok: false, error: { message: 'no more' } })
+    expect((await chat.state()).doing).toBe('waiting')
+    expect(await lines(chat)).not.toContain('stopped')
+    await oma.approve((await only(oma)).id)
+    expect(await second).toMatchObject({ ok: true, output: 'mo has it' })
+  })
+
   it('stops the session, and withdraws what was handed in for it, but what somebody agreed to is done', async () => {
     const [lin, ann] = [gate(), gate()]
     const llm = await model(
