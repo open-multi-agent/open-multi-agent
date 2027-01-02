@@ -39,7 +39,7 @@ interface Call {
   /** It must not be made twice. Known when it begins. */
   once?: boolean
   /** Settles when its tool has come back, or never began. */
-  made?: Promise<unknown>
+  making?: Promise<unknown>
   /** The program that made it has died, and nobody can tell how far it got. */
   unsure?: boolean
   /** The input for a screen: a copy, because the tool gets the other one. */
@@ -121,7 +121,7 @@ export class ToolCalls {
    * when it did not stop as it was told to, and that could not be stored.
    */
   async quiet(loop: LoopState): Promise<void> {
-    await Promise.allSettled(this.#open(loop).map(({ once, made }) => once && made))
+    await Promise.allSettled(this.#open(loop).map(({ once, making }) => once && making))
   }
 
   /**
@@ -322,9 +322,9 @@ export class SessionToolExecutor extends ToolExecutor {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
   ): Promise<ToolResult<any>> {
     const { call, about } = this.calls.take(input, context)
-    const made = this.#make(call, about, toolName, input, context, options)
-    call.made = made
-    return made
+    const making = this.#make(call, about, toolName, input, context, options)
+    call.making = making
+    return making
   }
 
   async #make(

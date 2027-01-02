@@ -332,7 +332,7 @@ export class LiveSession implements Session {
           if (giveUp && !given) return undefined
           stops = given?.drop === undefined
           cuts = stops || given?.endsRound === true
-          jobs = [...given?.jobs ?? [], ...cuts ? this.#helping(kept) : []]
+          jobs = [...given?.jobs ?? [], ...stops ? this.#helping(kept) : []]
           loop = kept.loop
           if (stops) {
             this.#stops++

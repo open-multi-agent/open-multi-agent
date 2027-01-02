@@ -28,9 +28,9 @@ const model = (scripts: Readonly<Record<string, readonly Given[]>>): Promise<Mod
 })
 
 /** A program in which somebody hears of every ask. */
-function office() {
+function office(timing: Parameters<typeof lab.program>[0] = {}) {
   const heard: Ask[] = []
-  return { heard, oma: lab.program({}, { onAsk: (ask) => heard.push(ask) }) }
+  return { heard, oma: lab.program(timing, { onAsk: (ask) => heard.push(ask) }) }
 }
 
 /** What the result of a piece of work says, for a model. */
@@ -276,19 +276,23 @@ describe('work that is given up', () => {
       thinks = true
       return 'silence'
     })
+    const { passed, open } = gate()
     let atWork = false
-    const main = lab.program({ stopWaitMs: 400 }).openSession('main', agentFor(llm, {
+    const main = lab.program({ stopWaitMs: 10_000 }).openSession('main', agentFor(llm, {
       customTools: [
         tool('out', async (_input, { start }) => void await start('b', 'job')),
-        tool('deaf', async () => { atWork = true; await sleep(800) }),
+        tool('deaf', async () => { atWork = true; await passed }),
       ],
     }))
     const unwanted = new AbortController()
     const first = main.do('one', { abortSignal: unwanted.signal })
     await until('b is at work, and main thinks', () => atWork && thinks)
     const second = main.do('two')
+    const waiting = watch(first)
     unwanted.abort()
-    expect(await Promise.race([first, second])).toMatchObject({ ok: true, output: 'two is done' })
+    expect(await second).toMatchObject({ ok: true, output: 'two is done' })
+    expect(waiting.settled).toBe(false)
+    open()
     expect(await first).toMatchObject({ ok: false })
   })
 })
@@ -616,10 +620,14 @@ describe('a piece of work', () => {
   })
 
   it('is not done before those are that were sent out for it, and the model has heard of them', async () => {
+    const [out, back] = [gate(), gate()]
     const llm = await model({
-      plan: [use(['out', { name: 'a', words: 'job a' }], ['out', { name: 'b', words: 'job b' }]), answer('both are out'), answer('one is back'), answer('both are back')],
-      'job a': [async () => { await sleep(30); return answer('a is fine') }],
-      'job b': [async () => { await sleep(90); return answer('b is fine') }],
+      plan: [
+        use(['out', { name: 'a', words: 'job a' }], ['out', { name: 'b', words: 'job b' }]),
+        () => { out.open(); return answer('both are out') }, () => { back.open(); return answer('one is back') }, answer('both are back'),
+      ],
+      'job a': [async () => { await out.passed; return answer('a is fine') }],
+      'job b': [async () => { await back.passed; return answer('b is fine') }],
     })
     const main = lab.program().openSession('main', agentFor(llm, { customTools: [sending()] }))
     expect(await main.do('plan it')).toEqual({ ok: true, output: 'both are back', tokens: cost(6) })
@@ -629,9 +637,10 @@ describe('a piece of work', () => {
   })
 
   it('waits for those, too, that were sent out by what somebody has agreed to', async () => {
+    const { passed, open } = gate()
     const llm = await model({
-      plan: [use(['out', { name: 'a', words: 'job a' }]), answer('I have asked'), answer('a is out'), answer('a is back')],
-      'job a': [async () => { await sleep(40); return answer('a is fine') }],
+      plan: [use(['out', { name: 'a', words: 'job a' }]), answer('I have asked'), () => { open(); return answer('a is out') }, answer('a is back')],
+      'job a': [async () => { await passed; return answer('a is fine') }],
     })
     const { oma } = office()
     const main = oma.openSession('main', agentFor(llm, { customTools: [sending()], onToolCall: () => ({ action: 'suspend' }) }))
@@ -698,7 +707,7 @@ describe('a piece of work', () => {
         if (words === 'hello') return use(['finish something'])
         return answer(/12 a piece|it rains/.exec(words)?.[0] ?? 'on it')
       })
-      const { oma } = office()
+      const { oma } = office({ stopWaitMs: 10_000 })
       const { asks } = post()
       let finishing = false
       const finish = tool('finish something', async () => { finishing = true; await looking.passed })
@@ -816,19 +825,24 @@ describe('a piece of work', () => {
     const { passed, open } = gate()
     const llm = await lab.model((messages) => {
       const words = shape(messages).at(-1)!.replace('user: ', '')
-      return words.startsWith('check') ? use(['out', { name: 'clerk', words: words.replace('check', 'look at') }]) : words === 'look at the sea' ? use(['look']) : answer('"well"')
+      if (words.startsWith('check')) return use(...words.replace('check ', '').split(' and ').map((what) => ['out', { name: 'clerk', words: `look at ${what}` }] as const))
+      return words === 'look at the sea' ? use(['look']) : answer('"well"')
     })
     const look = tool('look', async () => { await passed; return 'blue' })
     const main = lab.program().openSession('main', { ...agentFor(llm, { customTools: [sending(), look] }), outputSchema: z.string() })
     await main.say('check the sea')
     await until('the clerk looks', () => times(llm, 'look at') === 1)
     await atRest(main)
-    await main.say('check the sky')
+    await main.say('check the shore and the dunes')
+    await atRest(main)
+    await main.say('check the sky and the stars')
     const clerk = await main.start('clerk')
-    await until('the clerk is told', async () => (await clerk.state()).unread.length === 1)
+    await until('the clerk is told', async () => (await clerk.state()).unread.length === 4)
     open()
     await atRest(clerk)
-    expect((await lines(clerk)).filter((text) => !text.startsWith('tool'))).toEqual(['said look at the sea', 'said look at the sky', 'answer "well"'])
+    const talk = (await lines(clerk)).filter((text) => !text.startsWith('tool'))
+    expect([...talk.slice(0, -1)].sort()).toEqual(['dunes', 'sea', 'shore', 'sky', 'stars'].map((what) => `said look at the ${what}`))
+    expect(talk.at(-1)).toBe('answer "well"')
   })
 
   it('waits for what it has told another one that is at something else, and has not seen it yet', async () => {

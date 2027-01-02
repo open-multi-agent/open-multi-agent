@@ -528,7 +528,8 @@ describe('when nothing can be stored', () => {
     const { passed, open } = gate()
     const send = vi.fn(() => passed.then(() => 'sent'))
     const llm = await lab.model((_messages, n) => (n === 0 ? use(['send']) : answer('ok')))
-    const chat = lab.program({ stopWaitMs: 10 }).openSession('a', agentFor(llm, { customTools: [tool('send', send)] }))
+    const stopWaitMs = what === 'goes on' ? 10 : 1_000
+    const chat = lab.program({ stopWaitMs }).openSession('a', agentFor(llm, { customTools: [tool('send', send)] }))
     await chat.say('go')
     await until('the tool runs', () => send.mock.calls.length === 1)
     const disk = breakDisk(() => true)
@@ -537,8 +538,13 @@ describe('when nothing can be stored', () => {
     await chat.goOn()
     await sleep(20)
     expect(await chat.state()).toMatchObject({ doing: 'working', calls: [{ tool: 'send' }] })
-    if (what === 'is stopped once more') await chat.stop()
-    else open()
+    if (what === 'goes on') open()
+    else {
+      // It has been told already, so nobody waits for it once more.
+      const begun = Date.now()
+      await chat.stop()
+      expect(Date.now() - begun).toBeLessThan(stopWaitMs)
+    }
     expect((await atRest(chat)).doing).toBe(what === 'goes on' ? 'idle' : 'stopped')
     open()
     await sleep(5)

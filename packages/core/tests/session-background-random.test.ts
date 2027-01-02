@@ -115,7 +115,8 @@ async function oneRun(): Promise<void> {
       for (let done = 0; done < pending.length;) await Promise.all(pending.slice(done, done = pending.length))
     }
     const answer = ({ id, state }: Ask): void => {
-      if (state === 'waiting') act(() => calm ? oma.approve(id) : pick([() => oma.approve(id), () => oma.reject(id), () => oma.cancel(id), () => Promise.resolve()])())
+      // What was cut off too often is not done again before somebody has looked into it.
+      if (state === 'waiting' || (calm && state === 'unsure')) act(() => calm ? oma.approve(id) : pick([() => oma.approve(id), () => oma.reject(id), () => oma.cancel(id), () => Promise.resolve()])())
     }
     const oma: OpenMultiAgent = new OpenMultiAgent({ store, onAsk: answer }, { retryDelaysMs: [1, 2], stopWaitMs: pick([1, 50]) })
     const open = (name: string, options?: SessionOptions): Session => oma.openSession(name, agent, { ...options, journal })

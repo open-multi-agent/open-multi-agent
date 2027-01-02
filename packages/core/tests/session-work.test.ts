@@ -297,6 +297,30 @@ describe('a piece of work', () => {
     ])
   })
 
+  it('hears of that at once when it is at hand, whoever else waits for the same and hears of it later', async () => {
+    const { passed, open } = gate()
+    let atWork = false
+    const llm = await model(
+      use(['send', { to: 'lin' }]), answer('I have asked'), use(['send', { to: 'lin' }]), use(['work']), answer('the second is not to lin'), answer('the first is not to lin'),
+    )
+    const { oma } = office()
+    const { send } = post()
+    const chat = oma.openSession('a', agentFor(llm, {
+      customTools: [send, tool('work', async () => { atWork = true; await passed; return 'worked' })],
+      onToolCall: ({ toolName }) => ({ action: toolName === 'send' ? 'suspend' : 'allow' }),
+    }))
+    const first = chat.do('write to lin')
+    const ask = await only(oma)
+    await atRest(chat)
+    const second = chat.do('write to lin, please')
+    await until('the tool is at work', () => atWork)
+    await oma.cancel(ask.id)
+    open()
+    expect(await Promise.all([first, second])).toMatchObject([{ output: 'the first is not to lin' }, { output: 'the second is not to lin' }])
+    expect(asked(llm)[4]).toMatch(/^user: \[worked\] \+ Ask .*It was withdrawn\./)
+    expect(llm.requests).toHaveLength(6)
+  })
+
   it('is only to be finished then, and does not wait for what was handed in later', async () => {
     const { passed, open } = gate()
     const llm = await lab.model(async (messages) => {
@@ -337,6 +361,26 @@ describe('a piece of work', () => {
     expect(await result).toMatchObject({ ok: true, output: 'lin has not been told' })
     expect(asked(llm)[2]).toMatch(/It was withdrawn\. Nothing was done\..*Nothing that you were waiting for is open any more\./s)
     expect(await next).toMatchObject({ ok: true, output: 'ok' })
+  })
+
+  it('is not done with such an answer either when that was about something else it had waited for', async () => {
+    const { passed, open } = gate()
+    const llm = await lab.model(async (_messages, n) => {
+      if (n === 2) await passed
+      return [use(['send', { to: 'lin' }], ['send', { to: 'mo' }]), answer('I wait for both'), answer('lin has it, and I wait for mo'), answer('mo is not told')][n] ?? answer('ok')
+    })
+    const { oma } = office()
+    const chat = oma.openSession('a', agentFor(llm, post().asks))
+    const result = chat.do('write to both')
+    await until('somebody is asked about both', async () => (await oma.asks()).items.length === 2)
+    await atRest(chat)
+    const { items } = await oma.asks()
+    const of = (to: string): string => items.find(({ plan }) => plan['to'] === to)!.id
+    await oma.approve(of('lin'))
+    await until('the model hears of that', () => llm.requests.length === 3)
+    await oma.cancel(of('mo'))
+    open()
+    expect(await result).toMatchObject({ ok: true, output: 'mo is not told' })
   })
 
   it('leaves a model alone that nobody waits for', async () => {
@@ -781,13 +825,13 @@ describe('a program that is started over and over, because it takes itself down'
 
 describe('work that nobody wants any more', () => {
   it('stops the session, and withdraws what was handed in for it, but what somebody agreed to is done', async () => {
-    const { passed, open } = gate()
+    const [lin, ann] = [gate(), gate()]
     const llm = await model(
       use(['send', { to: 'early' }]), answer('I have asked'), use(['send', { to: 'lin' }], ['send', { to: 'mo' }], ['send', { to: 'ann' }]), answer('I have asked'),
     )
     const sent: unknown[] = []
     const send = tool('send', async ({ to }) => {
-      await (to === 'lin' ? passed : sleep(200))
+      await (to === 'lin' ? lin : ann).passed
       sent.push(to)
       return 'sent'
     })
@@ -804,11 +848,12 @@ describe('work that nobody wants any more', () => {
     unwanted.abort(why)
     const waiting = watch(result)
     await until('it is stopped', async () => (await oma.asks()).items.length === 3 && (await chat.state()).doing === 'stopped')
-    open()
+    lin.open()
     await until('lin has it', () => sent.length === 1)
     await sleep(20)
     // Whoever has given it up can be sure that nothing of it happens any more once they are told.
     expect(waiting.settled).toBe(false)
+    ann.open()
     const { error, ...rest } = await result
     expect(rest).toEqual({ ok: false, output: '', tokens: cost(2) })
     expect(error).toBe(why)
@@ -1218,11 +1263,12 @@ describe('work that nobody wants any more', () => {
       const words = last(messages)
       return words === 'one' ? use(['out']) : words === 'job' ? use(['deaf']) : answer('well')
     })
+    const { passed, open } = gate()
     let atWork = false
-    const chat = lab.program({ stopWaitMs: 400 }).openSession('a', agentFor(llm, {
+    const chat = lab.program({ stopWaitMs: 10_000 }).openSession('a', agentFor(llm, {
       customTools: [
         tool('out', async (_input, { start }) => void await start('b', 'job')),
-        tool('deaf', async () => { atWork = true; await sleep(800) }),
+        tool('deaf', async () => { atWork = true; await passed }),
       ],
     }))
     const unwanted = new AbortController()
@@ -1230,9 +1276,12 @@ describe('work that nobody wants any more', () => {
     await until('b is at work', () => atWork)
     await atRest(chat)
     const second = chat.do('two')
+    const waiting = watch(first)
     unwanted.abort()
-    expect(await Promise.race([first, second])).toMatchObject({ ok: true })
+    expect(await second).toMatchObject({ ok: true })
     // It is only told once all of that has come to rest.
+    expect(waiting.settled).toBe(false)
+    open()
     expect(await first).toMatchObject({ ok: false })
   })
 

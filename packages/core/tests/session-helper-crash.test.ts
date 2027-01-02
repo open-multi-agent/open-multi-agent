@@ -168,7 +168,8 @@ describe('at every moment there is, and then again at some', () => {
     })
     expect(moments).toBeGreaterThan(60)
     if (how === 'closed') expect(looked).toBe(0)
-    else expect(looked).toBeGreaterThan(5)
+    // Once at each of these moments, and then as often as chance has it.
+    else expect(looked).toBeGreaterThan(1)
   }, 90_000)
 
   it.each<End>(['killed', 'power cut'])('%s: nobody is asked when the tool can find out', async (how) => {
@@ -230,7 +231,11 @@ describe('at every moment while one piece of work is given up and another one wa
             if (what === 'weather') return 'it rains'
             if (told()) world.did.push('looked at the prices all the same')
             looks.open()
-            await new Promise((_resolve, reject) => { abortSignal!.addEventListener('abort', () => reject(abortSignal!.reason)) })
+            await new Promise((_resolve, reject) => {
+              const stop = (): void => reject(abortSignal!.reason)
+              if (abortSignal!.aborted) stop()
+              else abortSignal!.addEventListener('abort', stop)
+            })
             return ''
           }),
           repeatable: true,
