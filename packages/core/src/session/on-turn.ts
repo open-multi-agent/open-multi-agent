@@ -67,13 +67,13 @@ export function readReply(returned: unknown): Reply {
 
 /** How a checkpoint moves it on: words were taken in, what the program said was, or the model answered. */
 export function reviewAfter(
-  { turn, due, say, last }: Review = { turn: 0 },
+  { turn, due, say, last, corrected }: Review = { turn: 0 },
   { said, nudged, heard }: { readonly said: boolean; readonly nudged: boolean; readonly heard: boolean },
 ): Review {
   // Whatever the program thought of what came before, somebody has spoken since.
   if (said) return { turn: 0 }
-  if (heard) return { turn: turn + 1, due: true }
-  return { turn, due, say: nudged ? undefined : say, last }
+  if (heard) return { turn: turn + 1, due: true, corrected }
+  return { turn, due, say: nudged ? undefined : say, last, corrected }
 }
 
 export function textOf(message: LLMMessage | undefined): string {

@@ -16,7 +16,7 @@ import { CALL_TRANSPORT, callTransport, honorsCallTransport, withCallTransport }
 import { normalizeEgressPolicy, rejectUnsupportedEgress } from '../llm/egress.js'
 import { BUILT_IN_TOOLS } from '../tool/built-in/index.js'
 import { ToolExecutor } from '../tool/executor.js'
-import { ToolRegistry } from '../tool/framework.js'
+import { ToolRegistry, zodToJsonSchema } from '../tool/framework.js'
 import { resolveGrantedToolDefinitions } from '../tool/grants.js'
 import { RunScopedShellExecutor } from '../tool/shell/lifecycle.js'
 import type {
@@ -80,7 +80,10 @@ export class LiveAgent {
   /** The one to make the next model call with. */
   async next(): Promise<CurrentAgent> {
     const config = this.newest()
-    const setup = digest([config.model, config.systemPrompt, shownTools(config)])
+    const { outputSchema } = config
+    const setup = digest([
+      config.model, config.systemPrompt, shownTools(config), ...(outputSchema ? [zodToJsonSchema(outputSchema)] : []),
+    ])
     const all = digest([setup, otherData(config)])
 
     let current = this.#current
@@ -100,9 +103,13 @@ export class LiveAgent {
     return granted(config, register(config, (tool) => tool)).find((tool) => tool.name === name)
   }
 
-  /** Do what somebody agreed to. */
-  carryOut(tool: AnyTool, plan: Plan, about: About, abortSignal: AbortSignal): Promise<ToolResult<unknown>> {
-    const doing = tool.carryOut ? inPlaceOf(tool, (given, context) => tool.carryOut!(given, context)) : tool
+  /** Do what somebody agreed to. The tool is called by `via`. */
+  carryOut(
+    tool: AnyTool, plan: Plan, about: About, abortSignal: AbortSignal,
+    via: (act: () => Promise<ToolResult<unknown>>) => Promise<ToolResult<unknown>> = (act) => act(),
+  ): Promise<ToolResult<unknown>> {
+    const doing = tool.carryOut ? inPlaceOf(tool, (given, context) => via(() => tool.carryOut!(given, context)))
+      : inPlaceOf(tool, (given, context) => via(() => tool.execute(given, context)), tool.inputSchema)
     return this.#call(doing, plan, about, abortSignal)
   }
 
@@ -230,7 +237,7 @@ function granted(config: SessionAgent, registry: ToolRegistry): readonly AnyTool
 function otherData(config: SessionAgent): unknown {
   const {
     // In the setup.
-    model, systemPrompt,
+    model, systemPrompt, outputSchema,
     // Taken from the newest object when they are needed.
     adapter, apiKey, egressPolicy, credentials, customTools, fetch, onToolCall, maxTurns, shellExecutor,
     ...data
@@ -254,8 +261,10 @@ function newestOf(tool: AnyTool, { customTools }: SessionAgent): AnyTool {
 }
 
 /** For the engine, the same tool, but it does something else, and with what it is given as it is. */
-function inPlaceOf({ name, description, outputSchema, maxOutputChars }: AnyTool, execute: AnyTool['execute']): AnyTool {
-  return { name, description, inputSchema: z.any(), outputSchema, maxOutputChars, execute }
+function inPlaceOf(
+  { name, description, outputSchema, maxOutputChars }: AnyTool, execute: AnyTool['execute'], inputSchema: AnyTool['inputSchema'] = z.any(),
+): AnyTool {
+  return { name, description, inputSchema, outputSchema, maxOutputChars, execute }
 }
 
 /** A tool that is always the newest one of its name. */

@@ -22,6 +22,7 @@ import type {
 } from '../types.js'
 import type { Act } from './acts.js'
 import type { Answer, Ask, AskResult, AskState } from './types.js'
+import type { Job, Work } from './work.js'
 
 // ---------------------------------------------------------------------------
 // Errors
@@ -162,6 +163,14 @@ export interface SessionState {
    * when there is no limit. `null` in a change lifts it.
    */
   readonly budget?: number | null
+  /** Pieces of work that the model knows of and that are not done. */
+  readonly work?: readonly Work[]
+  /**
+   * What sessions that it has started need not do any more. They are told at once. But
+   * one that was not open then, or whose program ended before it had stored that, looks
+   * here when it is opened.
+   */
+  readonly calledOff?: readonly Job[]
 }
 
 export interface SessionRecord extends SessionState {
@@ -196,6 +205,8 @@ export type LoopState = Omit<
   readonly callIds?: readonly string[]
   /** The pending calls without a result were told to stop, and are not to be made again. */
   readonly stopping?: boolean
+  /** Nobody wants this round any more, so it is over as soon as its calls are. */
+  readonly left?: boolean
   /** Digest of the model, prompt, and tools behind the last answer in the context. */
   readonly setup?: string
   /** Tools that were at work when the program died, once for each time, until they return. */
@@ -220,6 +231,8 @@ export interface Review {
   readonly say?: Pick<NewEntry, 'data'> & { readonly words: string }
   /** What the model answers next is the last of the round. */
   readonly last?: boolean
+  /** An answer did not fit the agent's `outputSchema`, and the model has been told what is wrong with it. That is done once. */
+  readonly corrected?: boolean
 }
 
 export interface LoopChange {
@@ -334,9 +347,10 @@ export interface SessionStore {
   load(session: string): Promise<StoredSession | undefined>
   /**
    * In the order they were created. `asking` leaves those with an open ask, and
-   * `unfinished` these and the ones with a loop, or with something other than a
-   * note on the queue, stopped ones included. `family` leaves the one of that name
-   * and all that are related to it by one having started the other.
+   * `unfinished` these and the ones with a loop, with something other than a note on
+   * the queue, or with work that somebody can still ask for by its id, stopped ones
+   * included. `family` leaves the one of that name and all that are related to it by
+   * one having started the other.
    */
   sessions(filter?: {
     readonly parent?: string

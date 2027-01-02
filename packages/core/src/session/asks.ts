@@ -12,6 +12,7 @@ import { canonicalJsonHash } from '../journal/hash.js'
 import { summarizeToolResultContent } from '../tool/result.js'
 import { canBeRepeated, firstMark, mayHaveBegun, type Act, type Acts, type ActsChange } from './acts.js'
 import { asData, copy } from './encoding.js'
+import { closedError } from './errors.js'
 import type { AskChange, NewAsk, StoredAsk } from './store.js'
 import {
   SessionError,
@@ -86,6 +87,8 @@ export interface AsksHost {
   carryOut(tool: AnyTool, ask: StoredAsk, abortSignal: AbortSignal): Promise<Outcome>
   /** Calls `lookBack`. An error means that it cannot tell, so this never rejects. */
   lookBack(tool: AnyTool, ask: StoredAsk, abortSignal: AbortSignal): Promise<Found | undefined>
+  /** What its tool has another session do for it waits for a person, and nothing else is left to do there. Left out, none does. */
+  waitsForPeople?(id: string): Promise<boolean>
   /** Some are left as they are, because `tool` has thrown this. They are gone on with once the session is. Never rejects. */
   cannotGoOn(error: unknown): Promise<void>
 }
@@ -203,11 +206,28 @@ export class Asks {
         if (change?.state !== 'doing') return
         const ask = this.host.asks().get(id)!
         if (kind === 'approved') this.#keepBusy(id, (signal) => this.#carryOut(ask, tool, mark, signal))
-        else if (this.#busy.has(id)) this.#busy.get(id)!.controller.abort()
+        else if (this.#busy.has(id)) this.#busy.get(id)!.controller.abort(new SessionError('SESSION_STOPPED', 'Somebody has called it off.'))
         else void this.resume()
       },
     })
     return change !== undefined
+  }
+
+  /**
+   * Take back those of these that wait for a person, because nobody wants them any
+   * more. To be stored with what says so. No person has said `why`, and the model is
+   * not told that one has.
+   */
+  withdrawal(ids: readonly string[], why: string): readonly AsksChange[] {
+    return ids.flatMap((id) => {
+      const ask = this.host.asks().get(id)
+      if (ask === undefined || ask.state === 'doing') return []
+      const { asks = [], report } = settled(ask, answered(ask, { kind: 'cancelled', at: Date.now() })!)
+      return {
+        asks: asks.map((change) => ({ ...change, answer: { ...change.answer!, note: why } })),
+        report: { ...report!, words: `${report!.words} ${why}` },
+      }
+    })
   }
 
   /**
@@ -222,6 +242,11 @@ export class Asks {
     const results = await Promise.allSettled(left.map((ask) => this.#goOnWith(ask)))
     const failed = results.find((result) => result.status === 'rejected')
     if (failed) await this.host.cannotGoOn(failed.reason)
+  }
+
+  /** Settles when none of these is being done. */
+  async over(ids: readonly string[]): Promise<void> {
+    for (const id of ids) while (this.#busy.has(id)) await this.#busy.get(id)!.done
   }
 
   /** Settles when nothing is being done. */
@@ -239,7 +264,7 @@ export class Asks {
   /** Stop what is being done, and leave it to the next program to find out how far it got. */
   leave(): void {
     this.#left = true
-    for (const { controller } of this.#busy.values()) controller.abort()
+    for (const { controller } of this.#busy.values()) controller.abort(closedError())
   }
 
   async #saveRest(): Promise<void> {
@@ -315,7 +340,11 @@ export class Asks {
     if (!maybeDone) return this.#keepBusy(id, (signal) => this.#carryOut(ask, use, act, signal))
     if (act.tries < MAX_TRIES) {
       if (canBeRepeated(tool)) {
-        return this.#keepBusy(id, (signal) => this.#carryOut(ask, use, { ...act, begun: true, tries: act.tries + 1 }, signal))
+        return this.#keepBusy(id, async (signal) => {
+          // That can take days and many programs, and none of these has ended because of the tool.
+          const tries = act.tries + (await this.host.waitsForPeople?.(id).catch(() => false) ? 0 : 1)
+          await this.#carryOut(ask, use, { ...act, begun: true, tries }, signal)
+        })
       }
       if (tool.lookBack) return this.#keepBusy(id, (signal) => this.#lookBack(ask, use, act, signal))
     }
@@ -430,9 +459,9 @@ function outcomeData(outcome: Outcome | undefined): { readonly data?: unknown } 
   return outcome?.data === undefined ? {} : { data: outcome.data }
 }
 
-/** Enough of a plan to tell it from others: the model may have handed it in long ago. */
-export function excerpt(plan: Plan): string {
-  const text = JSON.stringify(plan)
+/** Enough of a plan, or of words, to tell them from others: it may be long ago that the model has seen them. */
+export function excerpt(of: unknown): string {
+  const text = JSON.stringify(of)
   // Not in the middle of a character, which providers would not take.
   return text.length <= 200 ? text : `${text.slice(0, 200).replace(/[\ud800-\udbff]$/, '')}…`
 }

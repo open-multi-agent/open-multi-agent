@@ -6,7 +6,6 @@
 
 import { existsSync } from 'node:fs'
 import { describe, expect, it, vi } from 'vitest'
-import { z } from 'zod'
 import { OpenMultiAgent } from '../src/session/open-multi-agent.js'
 import { REFUSED_AGENT_FIELDS, type SessionAgent, type ToolContext } from '../src/session/types.js'
 import type { LLMAdapter } from '../src/types.js'
@@ -315,7 +314,6 @@ describe('what a session does not take', () => {
     const given: Record<keyof typeof REFUSED_AGENT_FIELDS, unknown> = {
       backend: { kind: 'process', command: 'cat' },
       history: [],
-      outputSchema: z.object({}),
       beforeRun: () => {},
       afterRun: () => {},
       timeoutMs: 1_000,

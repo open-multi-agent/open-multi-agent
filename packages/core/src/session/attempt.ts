@@ -6,7 +6,7 @@
 
 import { releaseThinking } from '../agent/stale-thinking.js'
 import type { ModelCallPlan, ModelCallUsage, ModelDelta } from '../agent/loop-hooks.js'
-import { OutputTruncatedError } from '../errors.js'
+import { OutputTruncatedError, StructuredOutputValidationError } from '../errors.js'
 import { bindsThinkingToHistory } from '../llm/anthropic-models.js'
 import { classifyRunFailure } from '../observability/status.js'
 import type {
@@ -15,10 +15,13 @@ import type {
   InFlightTaskCheckpoint,
   LLMMessage,
   StructuredTraceError,
+  TraceErrorKind,
 } from '../types.js'
 import { addUsage } from '../utils/usage.js'
+import { asError, stoppedError } from './errors.js'
+import { correction, readAnswer } from './format.js'
 import type { CurrentAgent, LiveAgent } from './live-agent.js'
-import type { Change, Mirror } from './mirror.js'
+import { together, type Change, type Mirror } from './mirror.js'
 import {
   fromBackground, lastTurn, readCalls, readReply, reviewAfter, textOf, turnOf, type Reply, type TurnCall,
 } from './on-turn.js'
@@ -26,7 +29,8 @@ import type { Recording } from './recording.js'
 import { inWords } from './report.js'
 import type { CommitResult, LoopState, NewAsk, NewEntry, Review, StoredQueued } from './store.js'
 import { lostAfter, refused, type ToolCalls } from './tool-calls.js'
-import { SessionError, type SessionEvent, type SessionOptions } from './types.js'
+import { SessionError, type SessionAgent, type SessionEvent, type SessionOptions } from './types.js'
+import { isAbout, isForTheSame, isHandedIn, newWorkOf, opens, type End, type Work, type WorkChange, type Works } from './work.js'
 
 /** What one model call cost. */
 export type Cost = Omit<SessionEvent & { type: 'usage' }, 'type' | 'session'>
@@ -62,6 +66,9 @@ export interface AttemptHost {
   readonly agents: LiveAgent
   readonly calls: ToolCalls
   readonly recording: Recording | undefined
+  readonly works: Works
+  /** See `SessionSetup.nameless`. */
+  readonly nameless: boolean
   readonly idleTimeoutMs: number
   /** The one of this moment, since opening the session again can change it. */
   onTurn(): SessionOptions['onTurn']
@@ -80,10 +87,10 @@ export interface AttemptHost {
   settled(keep: boolean): void
   /** What a call cost is stored. */
   paid(cost: Cost): void
-  /** The round is over. */
-  answered(output: string, lastRequest: Notes['lastRequest']): void
+  /** The round is over. `ended`: what that means for the work of the session, which is stored by now. */
+  answered(output: string, lastRequest: Notes['lastRequest'], ended: WorkChange): void
   /** The session is at rest with this error, which is stored. */
-  failed(error: Error): void
+  failed(error: Error, ended: WorkChange): void
 }
 
 /** Why an attempt ended before its time. */
@@ -97,7 +104,7 @@ export type Outcome =
 
 /** A failure on this side, which making the model call again would not mend. */
 function failedHere(thrown: unknown): Outcome {
-  const error = thrown instanceof Error ? thrown : new Error(String(thrown))
+  const error = asError(thrown)
   return { kind: 'failed', error, info: classifyRunFailure(error, { kind: 'callback' }).errorInfo }
 }
 
@@ -129,6 +136,8 @@ export class Attempt {
   #answered = false
   /** There is nothing more to do in this attempt, and that is no failure. */
   #over = false
+  /** The model has finished. An agent with an `outputSchema` would go on, and hold the answer against it by itself. */
+  #finished = false
   readonly #controller = new AbortController()
   /** Nobody waits for it any more. */
   #left = false
@@ -147,10 +156,11 @@ export class Attempt {
   }
 
   /**
-   * End it. New words only cut a model call that does not know of them. Returns
-   * true when a model call was under way, whose answer is void now.
+   * End it. New words only cut a model call that does not know of them. Its tools
+   * are told the `reason`. Returns true when a model call was under way, whose
+   * answer is void now.
    */
-  cut(why: CutReason): boolean {
+  cut(why: CutReason, reason?: Error): boolean {
     const asking = this.#asking
     if (why === 'said' && !asking) return false
     this.#asking = false
@@ -158,8 +168,13 @@ export class Attempt {
     if (this.#cut !== 'stopped') this.#cut = why
     // All of it may have arrived already, a moment ago.
     this.#void ||= asking || why === 'broken'
-    this.#controller.abort()
+    this.#controller.abort(reason)
     return asking
+  }
+
+  /** Some of the words that it is about to tell the model, by their numbers, are of this kind. */
+  isTelling(what: (word: number) => boolean): boolean {
+    return this.#taking.words.some(what)
   }
 
   /** Do not wait for its tools any longer, and take nothing from it from now on. */
@@ -223,7 +238,7 @@ export class Attempt {
       context = releaseThinking(context)
     }
 
-    const { callIds, stopping: _stopping, setup: _setup, lost: _lost, review: _review, ...state } = mirror.loop ?? this.#newRound()
+    const { callIds, stopping: _stopping, left: _left, setup: _setup, lost: _lost, review: _review, ...state } = mirror.loop ?? this.#newRound()
     if (state.pendingToolCalls) {
       calls.expect(state.pendingToolCalls, callIds)
       // Running the tools takes a while, and the agent may be another one after it.
@@ -258,6 +273,7 @@ export class Attempt {
           this.#summary = { kind: 'summary', words: summary, detail: { replaced } }
         },
         beforeModelCall: async ({ turn }) => {
+          if (this.#finished) return { stop: true }
           // Asking the program takes a while too, and may be what changes the agent.
           if (mirror.loop?.review?.due && await this.#review()) first = undefined
           if (this.#cut !== undefined || this.#over) return { stop: true }
@@ -341,7 +357,7 @@ export class Attempt {
    * if it had not replied. False when there was nobody to ask, and nothing to do.
    */
   async #review(): Promise<boolean> {
-    const { name, mirror, agents, notes, answered, failed } = this.host
+    const { name, mirror, agents, notes, works, nameless, answered, failed } = this.host
     const loop = mirror.loop!
     const { answer } = loop
     const done = loop.phase === 'completed'
@@ -362,40 +378,50 @@ export class Attempt {
     }
     const { say, last, halt } = reply
     const goesOn = say !== undefined || halt !== undefined
-    const ends = done && answer !== undefined && !goesOn
-    /** The model used up its output before it came to an answer, and nobody helps it to one. */
-    const nothing = done && answer === undefined && !goesOn && !left
-    const { config } = nothing ? agents.current ?? await agents.next() : {}
-    const error = halt ? new SessionError('SESSION_HALTED', halt.words)
-      : config ? new OutputTruncatedError(config.name, config.maxTokens)
-        : undefined
+    const text = answer?.words as string
+    /** With an answer the round would be over. Without one the model used up its output before it came to that, and nobody helps it on. */
+    const config = done && !goesOn && !left ? agents.current?.config ?? agents.newest() : undefined
 
+    let ends = false
+    let error: Error | undefined
+    let ended: WorkChange | undefined
     await this.#commit((kept) => {
       if (this.#cut !== undefined || kept.loop === undefined) return undefined
-      const { answer: _answer, finalOutput: _output, truncated: _truncated, review: { turn } = { turn: 0 }, ...rest } = kept.loop
+      const { answer: _answer, finalOutput: _output, truncated: _truncated, review: { turn, corrected } = { turn: 0 }, ...rest } = kept.loop
+      let review: Review = halt ? { turn: 0 } : { turn, say, last, corrected }
+      let kind: TraceErrorKind = 'callback'
+      const read = config && answer && works.isDue(kept) ? readAnswer(text, config, !nameless && works.awaits(kept)) : {}
+      if (halt) error = new SessionError('SESSION_HALTED', halt.words)
+      if (config && !answer) [error, kind] = [new OutputTruncatedError(config.name, config.maxTokens), 'provider']
+      if (read.error) {
+        review = { turn, say: { words: correction(read.error) }, corrected: true }
+        if (corrected || read.hopeless) [error, kind] = [new StructuredOutputValidationError(read.error), 'validation']
+      }
+      ends = done && answer !== undefined && !goesOn && !read.error
+      if (ends) ended = works.over(kept, { output: text, structured: read.structured })
+      else if (error) ended = works.rest(kept, error, { output: read.error ? text : '' })
       const entries: NewEntry[] = []
-      if (ends) entries.push(answer)
-      else if (answer?.words) entries.push({ ...answer, detail: { ...answer.detail, midway: true } })
+      if (answer && ends) entries.push(answer)
+      else if (text) entries.push({ ...answer!, detail: { ...answer!.detail, midway: true } })
       if (halt) entries.push({ kind: 'halt', ...halt })
-      return {
+      return together({
         entries,
-        loop: ends ? null : {
-          state: { ...rest, phase: 'awaiting_model', review: halt ? { turn: 0 } : { turn, say, last } },
-        },
+        loop: ends ? null : { state: { ...rest, phase: 'awaiting_model', review } },
         state: {
-          ...(error ? { error: classifyRunFailure(error, { kind: config ? 'provider' : 'callback' }).errorInfo } : {}),
+          ...(error ? { error: classifyRunFailure(error, { kind }).errorInfo } : {}),
           ...(kept.state.crashes > 0 ? { crashes: 0 } : {}),
         },
-      }
+      }, ended?.change)
     }, {
+      flush: (done || halt !== undefined) && works.awaited,
       then: (result) => {
         if (result === undefined) return
         this.#over = done || error !== undefined
         if (ends) {
           this.#answered = true
-          answered(answer.words as string, loop.lastRequest)
+          answered(text, loop.lastRequest, ended!)
         }
-        if (error) failed(error)
+        if (error) failed(error, ended!)
       },
     })
     return true
@@ -421,8 +447,10 @@ export class Attempt {
 
   /** Store how far the loop got, together with what that means for the history and the queue. */
   async #keep(reached: InFlightTaskCheckpoint): Promise<void> {
-    const { mirror, calls, notes, settled, answered } = this.host
-    const done = reached.phase === 'completed'
+    // Nothing after that is part of the conversation.
+    if (this.#finished) return
+    const { mirror, calls, notes, works, nameless, settled, answered } = this.host
+    const done = this.#finished = reached.phase === 'completed'
     const last = mirror.loop?.review?.last === true
     /** All thinking and no answer. */
     const nothing = done && reached.truncated === true && !reached.finalOutput?.trim()
@@ -432,17 +460,19 @@ export class Attempt {
     const asking = reached.pendingToolCalls?.some(({ commit }, i) =>
       commit && !mirror.loop?.pendingToolCalls?.[i]?.commit && calls.newAsk(i)) === true
     const text = done ? reached.finalOutput ?? '' : textOf(reached.conversationMessages.at(-1))
-    const setup = this.#agent!.setup
+    const { setup, config } = this.#agent!
+    const checked = config.outputSchema !== undefined
     /** The round is over with this. */
     let ends = false
+    let ended: WorkChange | undefined
     /** Where among the new entries a round begins, or -1. */
     let first = -1
     let heard = false
     let answer: NewEntry | undefined
     await this.#commit((kept) => {
-      // The program may want more, and the history is to say whether this was the last
-      // answer. But when somebody has stopped it, the program is not asked any more.
-      const asks = done && !last && this.#cut !== 'stopped' && this.host.onTurn() !== undefined
+      // The program may want more, or the answer may not fit, and the history is to say
+      // whether this was the last one. But when somebody has stopped it, nobody asks any more.
+      const asks = done && !last && this.#cut !== 'stopped' && (this.host.onTurn() !== undefined || checked)
       // The run says so itself, and the round stays open.
       if (nothing && !asks) return undefined
       ends = unwanted !== undefined || (done && !asks)
@@ -459,10 +489,11 @@ export class Attempt {
       const said = words.filter(({ kind }) => kind !== 'note')
       // A report only begins a round when nobody has said anything.
       first = kept.loop === undefined ? Math.max(0, said.findIndex(({ kind }) => kind === 'said')) : said.findIndex(opens)
-      const entries: NewEntry[] = said.map(({ kind, key, words, data, at, detail }, i) => ({
+      const entries: NewEntry[] = said.map(({ kind, key, words, data, at, detail: { work: _work, ...detail } = {} }, i) => ({
         kind, key, words, data, at,
         ...(i === first ? { detail: { ...detail, opens: true } } : kind === 'report' ? { detail } : {}),
       }))
+      let work = words.length > 0 ? works.takeUp(kept, words) : kept.work
       // Never in front of words that begin a round.
       if (nudge) entries.unshift({ kind: 'nudge', ...nudge })
 
@@ -472,7 +503,7 @@ export class Attempt {
           at: Date.now(),
           words: text,
           detail: {
-            model: this.#agent!.config.model, setup, turn: (kept.loop?.review?.turn ?? 0) + 1,
+            model: config.model, setup, turn: (kept.loop?.review?.turn ?? 0) + 1,
             ...(done || unwanted ? {} : { midway: true }), ...(last ? { last } : {}),
           },
         }
@@ -484,7 +515,9 @@ export class Attempt {
       reached.pendingToolCalls?.forEach(({ commit }, i) => {
         if (!commit || before?.[i]?.commit) return
         entries.push(calls.entry(i, commit, { turn: kept.loop?.review?.turn }))
+        const askId = calls.askId(i)
         const ask = calls.newAsk(i)
+        if (askId !== undefined) work = works.waitForAsk(work, askId, { before: ask === undefined, checked })
         if (ask === undefined) return
         newAsks.push(ask)
         entries.push({ kind: 'ask', detail: { askId: ask.id } })
@@ -495,11 +528,12 @@ export class Attempt {
           : reached.conversationMessages
 
       const progress = heard || entries.some(({ kind }) => kind === 'tool' || kind === 'summary')
-      return {
+      if (ends) ended = works.over(kept, last ? { output: text, error: cutShort() } : endOf(text, config, !nameless && works.awaits(kept)))
+      return together({
         dequeue: taking,
         entries,
         newAsks,
-        ...(progress && kept.state.crashes > 0 ? { state: { crashes: 0 } } : {}),
+        state: { ...(progress && kept.state.crashes > 0 ? { crashes: 0 } : {}), ...(work === kept.work ? {} : { work }) },
         ...difference(kept.context, messages),
         loop: ends ? null : {
           state: {
@@ -511,10 +545,11 @@ export class Attempt {
             ...(asks ? { answer } : {}),
           },
         },
-      }
+      }, ended?.change)
     }, {
-      // Before tools run: what they do cannot be taken back, so neither may this.
-      flush: asking || reached.pendingToolCalls?.some(({ commit }) => commit) === false,
+      // Before tools run: what they do cannot be taken back, so neither may this. Nor may
+      // what somebody is told that has come of their work.
+      flush: asking || reached.pendingToolCalls?.some(({ commit }) => commit) === false || ((done || unwanted !== undefined) && works.awaited),
       first: (result) => {
         this.#taking = { words: [] }
         this.#summary = undefined
@@ -528,7 +563,7 @@ export class Attempt {
       then: (result) => {
         if (!result?.applied || !heard || !ends) return
         this.#answered = true
-        answered(text, reached.lastRequest)
+        answered(text, reached.lastRequest, ended!)
       },
     })
     // The loop would run them next, and this is how it is told not to.
@@ -546,9 +581,11 @@ export class Attempt {
   #loopState(reached: InFlightTaskCheckpoint, before: LoopState | undefined, setup: string | undefined): LoopState {
     const { conversationMessages, conversationLineage, journalSeq, messages, toolCalls, ...state } = reached
     const { pendingToolCalls } = state
-    if (pendingToolCalls === undefined) return { ...state, setup }
+    const left = before?.left ? { left: true as const } : {}
+    if (pendingToolCalls === undefined) return { ...state, ...left, setup }
     return {
       ...state,
+      ...left,
       setup,
       callIds: before?.pendingToolCalls ? before.callIds : this.host.calls.expect(pendingToolCalls),
       ...(before?.stopping || this.#cut === 'stopped' ? { stopping: true } : {}),
@@ -561,17 +598,59 @@ export class Attempt {
  * at hand begin a round of their own, once nobody has said anything else. But a
  * report goes along with whatever somebody says, who may just have asked about it.
  */
-export function wordsToTake({ queue, loop }: Mirror): readonly StoredQueued[] {
+export function wordsToTake({ queue, loop, work }: Mirror): readonly StoredQueued[] {
   const said = queue.filter(({ kind }) => kind !== 'note')
-  const taken = said.some(({ after }) => !after) ? said.filter(({ kind, after }) => !after || kind === 'report')
-    : loop === undefined ? said : []
+  let taken: readonly StoredQueued[] = []
+  if (said.some(({ after }) => !after)) taken = said.filter(({ kind, after }) => !after || kind === 'report')
+  if (loop === undefined) taken = taken.length > 0 ? withWork(said, taken) : oneByOne(said, work)
   if (loop === undefined && taken.length === 0) return []
-  return queue.filter((item) => item.kind === 'note' || taken.includes(item))
+  return queue.filter((item) => item.kind === 'note' ? !isForLater(item, said.filter((other) => !taken.includes(other)), work) : taken.includes(item))
 }
 
-/** A round begins here. */
-export function opens({ detail }: NewEntry): boolean {
-  return detail?.['opens'] === true
+/** What a person has withdrawn is told along with the nudge that the work gets for that. */
+function isForLater({ detail }: StoredQueued, later: readonly StoredQueued[], work: readonly Work[]): boolean {
+  const its = detail?.['askId'] === undefined ? undefined : work.filter(({ asks }) => asks.includes(detail['askId'] as string))
+  return later.some((nudge) => its?.some(({ id }) => id === nudge.detail?.['about']))
+}
+
+/** What somebody has said after they handed in a piece of work may be about that, so the model has to know of it. */
+function withWork(said: readonly StoredQueued[], taken: readonly StoredQueued[]): readonly StoredQueued[] {
+  const first = said.find(isHandedIn)
+  const meant = first && said.slice(said.indexOf(first)).some((item) =>
+    item.kind === 'said' && newWorkOf(item) === undefined && taken.includes(item))
+  return meant ? [first, ...taken] : taken
+}
+
+/** Each piece of work has a round of its own, because whoever waits for it gets what the model says at the end of that. */
+function oneByOne(said: readonly StoredQueued[], work: readonly Work[]): readonly StoredQueued[] {
+  // One that is only to be finished does not wait for others to begin.
+  const first = said.find(({ kind }) => kind === 'nudge') ?? said[0]
+  if (first === undefined) return []
+  const begins = newWorkOf(first)
+  if (begins) return said.filter((item) => item === first || isForTheSame(begins, newWorkOf(item)))
+  const isFor = (item: StoredQueued): Work | undefined => work.find((one) => isAbout(one, item))
+  /** What these report next is for another round, and so is all that they have reported after that. */
+  const later = new Set<unknown>()
+  return said.filter((item) => {
+    const from = item.detail?.['from']
+    const now = newWorkOf(item) === undefined && isFor(item) === isFor(first) && !later.has(from)
+    if (!now && from !== undefined) later.add(from)
+    return now
+  })
+}
+
+/** What a last answer that the program has asked for means to whoever waits for the work to be done. */
+function cutShort(): SessionError {
+  return new SessionError('SESSION_HALTED', 'The program let the model answer one last time, and it did not get to finish.')
+}
+
+/**
+ * What an answer comes to that ends its round, although it would not be corrected any
+ * more, as a rule because somebody has stopped the session. `why` it would not.
+ */
+export function endOf(text: string, config: SessionAgent, stored: boolean, why: Error = stoppedError()): End {
+  const { structured, error } = readAnswer(text, config, stored)
+  return error ? { output: '', error: why } : { output: text, structured }
 }
 
 function blocks(words: StoredQueued['words']): readonly ContentBlock[] {

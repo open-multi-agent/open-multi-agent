@@ -62,17 +62,17 @@ export interface Step {
 }
 
 /**
- * An agent as a step takes it. Unlike in a session, it can answer to a schema or
- * be another program. Each step is a conversation of its own, and without
- * `maxTurns` there is no limit to how long it gets. Another program has
- * `timeoutMs` for that, since nobody sees whether it still does something.
+ * An agent as a step takes it. Unlike in a session, it can be another program.
+ * Each step is a conversation of its own, and without `maxTurns` there is no limit
+ * to how long it gets. Another program has `timeoutMs` for that, since nobody sees
+ * whether it still does something.
  */
 export type StepAgent = Omit<SessionAgent, 'onToolCall'> & Pick<AgentConfig, StepAgentField> & {
   readonly onToolCall?: (call: ToolCallContext) => Decision | Promise<Decision>
 }
 
 /** What a session refuses and a step can do with. */
-type StepAgentField = 'backend' | 'outputSchema' | 'timeoutMs'
+type StepAgentField = 'backend' | 'timeoutMs'
 
 /** Why each of the others is refused here, too. */
 const REFUSED: Readonly<Record<Exclude<keyof typeof REFUSED_AGENT_FIELDS, StepAgentField>, string>> = {

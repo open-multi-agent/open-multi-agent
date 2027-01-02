@@ -18,6 +18,7 @@ import { SqliteSessionStore } from './sqlite-store.js'
 import type { SessionStore } from './store.js'
 import {
   SessionError,
+  type AgentFor,
   type Answer,
   type AnswerOptions,
   type Ask,
@@ -72,7 +73,7 @@ export class OpenMultiAgent {
   }
 
   /** Without a name: kept in memory, holds no lock, and gone when nobody holds it. */
-  openSession(agent: SessionAgent, options?: SessionOptions): Session
+  openSession<T = unknown>(agent: AgentFor<T>, options?: SessionOptions): Session<T>
   /**
    * With a name: stored. The same name is the same session, and goes on at once
    * with what was left. `agent` may be a function, which is asked before every
@@ -81,7 +82,7 @@ export class OpenMultiAgent {
    * Opening it a second time while it is open gives the same session back, with
    * this agent from its next model call on, and with these options if there are any.
    */
-  openSession(name: string, agent: SessionAgent | (() => SessionAgent), options?: SessionOptions): Session
+  openSession<T = unknown>(name: string, agent: AgentFor<T> | (() => AgentFor<T>), options?: SessionOptions): Session<T>
   openSession(
     nameOrAgent: string | SessionAgent, agentOrOptions?: AgentSource | SessionOptions, options?: SessionOptions,
   ): Session {
@@ -201,6 +202,7 @@ export class OpenMultiAgent {
     const { onAsk } = this.#options
     // By itself, together with those that it will start.
     return new Sessions({
+      nameless: true,
       timing: this.#timing,
       openStore: () => Promise.resolve(store),
       onAsk: onAsk && ((ask) => {
