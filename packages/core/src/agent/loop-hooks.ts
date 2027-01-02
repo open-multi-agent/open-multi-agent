@@ -96,11 +96,11 @@ export type ModelCallPlan =
  * them ends the run with that error.
  *
  * With any of them set, a failed run also reports what it had reached: its
- * result carries the messages, tool calls, and usage so far. A conversation is
- * then expected to go on from the history the loop has shortened, so a summary is
- * in a checkpoint before the next model call, and neither summaries nor sliding
- * windows spare the first user message for good, unless that is asked for with
- * {@link LoopHooks.keepFirstMessage}. See `compaction.ts`.
+ * result carries the messages and tool calls so far, and not only the usage. A
+ * conversation is then expected to go on from the history the loop has shortened,
+ * so a summary is in a checkpoint before the next model call, and neither
+ * summaries nor sliding windows spare the first user message for good, unless
+ * that is asked for with {@link LoopHooks.keepFirstMessage}. See `compaction.ts`.
  */
 export interface LoopHooks {
   /** Receives each piece of a response as it arrives. Makes the loop stream. */
