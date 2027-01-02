@@ -25,21 +25,26 @@ import type {
   InFlightTaskCheckpoint,
   LLMAdapter,
   PendingToolCallCheckpoint,
+  ToolCallGate,
   ToolResult,
   ToolUseContext,
 } from '../types.js'
 import { abortableDelay } from '../utils/abort.js'
+import { withoutSilence } from './attempt.js'
 import type { Recording } from './recording.js'
 import { isPassing, retryDelay } from './retry.js'
 import {
   StepError,
   type AnyTool,
   type StepAgent,
+  type StepCall,
   type StepLimits,
   type StepModelCall,
   type StepToolContext,
+  type StepToolOutcome,
   type StepUsage,
 } from './steps.js'
+import { commitOf } from './tool-calls.js'
 
 /** What an agent at work needs from its list. */
 export interface StepHost {
@@ -52,8 +57,14 @@ export interface StepHost {
   /** Whether this model call may be made. */
   mayAsk(call: StepModelCall): Promise<boolean>
   spent(usage: StepUsage): Promise<void>
+  /** It waits before it asks its model again, or is done with that. */
+  waits(at?: number): void
+  /** What came of a call from before, if anybody knows. */
+  cameOf(call: StepCall): Promise<StepCall['result']>
+  /** Who decides about a tool call, in place of the agent's own `onToolCall`. */
+  gateOf(agent: string, callId: string): ToolCallGate | undefined
   /** Runs a tool, sooner or later. */
-  use(tool: AnyTool, input: unknown, context: StepToolContext): Promise<ToolResult<unknown>>
+  use(agent: string, tool: AnyTool, input: unknown, context: StepToolContext): Promise<StepToolOutcome>
 }
 
 /** How far a run got, to go on from there. */
@@ -77,11 +88,18 @@ export interface AgentRun {
   readonly ids: Pick<RunOptions, 'runId' | 'executionId'>
   /** Go on from here. Without it the agent begins with the prompt. */
   readonly progress?: RunProgress
+  /** It is told this first when it goes on. */
+  readonly say?: string
   /**
    * Called each time it has got further, and waited for. With `flush` tools are
    * about to run, and what they do cannot be taken back.
    */
-  readonly keep: (progress: RunProgress, flush: boolean) => Promise<void>
+  readonly keep: (progress: RunProgress, flush: boolean, calls: readonly StepCall[]) => Promise<void>
+}
+
+/** With an answer, also how far it got with that, unless it was another program. */
+export interface AgentAnswer extends AgentRunResult {
+  readonly reached?: RunProgress
 }
 
 /**
@@ -89,8 +107,8 @@ export interface AgentRun {
  * fails is made again when what was wrong may pass, from where the run was then.
  */
 export async function askAgent(
-  { step, agent: config, prompt, ids, progress, keep }: AgentRun, host: StepHost,
-): Promise<AgentRunResult> {
+  { step, agent: config, prompt, ids, progress, say, keep }: AgentRun, host: StepHost,
+): Promise<AgentAnswer> {
   const { name, model, backend, maxToolOutputChars, maxTurns = Infinity } = config
   const { idleTimeoutMs, retryDelaysMs } = host.limits
   let adapter: LLMAdapter | undefined
@@ -122,12 +140,15 @@ export async function askAgent(
       registry,
       maxToolOutputChars !== undefined ? { maxToolOutputChars } : {},
       (toolName, input, { toolCallId }) => ({ step, callId: calls.take(toolName, input, toolCallId) }),
+      (callId) => host.gateOf(name, callId),
     ),
   )
   const program = backend && await agent[LOOP_RUNNER]()
   if (program) watch(program, call, host)
 
   let reached = progress && takenUp(progress, config, setup)
+  /** With its last answer. */
+  let end: RunProgress | undefined
   let answers = progress?.answers ?? 0
   let corrected = false
   /** The last answer was meant to be the end. */
@@ -153,14 +174,7 @@ export async function askAgent(
     onCheckpoint: async ({ conversationLineage, journalSeq, ...loop }) => {
       const callIds = calls.expect(loop.pendingToolCalls)
       finished = loop.phase === 'completed'
-      // Before the first answer there is nothing to go on from. Whether the last one
-      // fits a schema is not known yet, and it is stored by whoever gets it.
-      if (answers === 0 || finished) return
-      // A loop that is told to stop hands in what it has once more.
-      if (reached && same(reached.loop, loop)) return
-      // An answer that nothing can go on from would have it try for ever.
-      if (answers > (reached?.answers ?? 0)) tries = 0
-      reached = {
+      const now: RunProgress = {
         // What a run adds up to is of no use here, and would be stored a second time.
         loop: { ...loop, messages: [], toolCalls: [] },
         ...(callIds.length > 0 ? { callIds } : {}),
@@ -168,7 +182,16 @@ export async function askAgent(
         ...(corrected ? { corrected } : {}),
         setup,
       }
-      await keep(reached, flushes(loop))
+      if (finished) end = now
+      // Before the first answer there is nothing to go on from. Whether the last one
+      // fits a schema is not known yet, and it is stored by whoever gets it.
+      if (answers === 0 || finished) return
+      // A loop that is told to stop hands in what it has once more.
+      if (reached && same(reached.loop, loop)) return
+      // An answer that nothing can go on from would have it try for ever.
+      if (answers > (reached?.answers ?? 0)) tries = 0
+      reached = now
+      await keep(reached, flushes(loop), callsOf(loop, callIds, { step, agent: name }))
     },
     loopHooks: {
       idleTimeoutMs,
@@ -188,7 +211,9 @@ export async function askAgent(
           over = new StepError('STEP_MAX_TURNS', step, `Step "${step}" failed: agent "${name}" asked the model `
             + `${maxTurns} times, which is its maxTurns, and there is still no answer.`)
         }
-        return over || !await host.mayAsk(call) ? { stop: true } : undefined
+        if (over || !await host.mayAsk(call)) return { stop: true }
+        // It is not stored before there is an answer after it.
+        return say !== undefined && answers === 0 ? { say } : undefined
       },
       onModelUsage: ({ purpose, model, usage, estimated, outcome }) => {
         if (purpose === 'answer' && outcome === 'completed') answers++
@@ -197,7 +222,24 @@ export async function askAgent(
     },
   })
 
+  /** What is known of calls from before is their result, and the loop does not look at them, or at their tools, again. */
+  const withResults = async (from: RunProgress): Promise<RunProgress> => {
+    const { loop, callIds = [] } = from
+    const of = { step, agent: name }
+    const results = await Promise.all(callsOf(loop, callIds, of).map((one) => one.result ? undefined : host.cameOf(one)))
+    // What was found out while it was told to stop may not be all there is to know.
+    if (host.signal.aborted || !results.some(Boolean)) return from
+    const pendingToolCalls = loop.pendingToolCalls!.map((pending, i) => {
+      const result = results[i]
+      return result ? { ...pending, commit: commitOf({ block: pending.call }, result.words, !result.ok) } : pending
+    })
+    const next = { ...from, loop: { ...loop, pendingToolCalls } }
+    await keep(next, false, callsOf(next.loop, callIds, of))
+    return next
+  }
+
   try {
+    if (reached && !host.ending.aborted) reached = await withResults(reached)
     for (;;) {
       // Nothing begins any more then, not even a tool that was asked for before a restart.
       if (host.ending.aborted) return resultOf()
@@ -209,11 +251,14 @@ export async function askAgent(
       const result = await go()
       if (over) return resultOf({ error: over })
       const { error, errorInfo } = result
-      const wait = error instanceof Error && isPassing(error, errorInfo, sent)
+      // What was cut off looks like a failure that may pass, but nobody tries again.
+      const wait = !host.ending.aborted && error instanceof Error && isPassing(error, errorInfo, sent)
         ? retryDelay(error, ++tries, retryDelaysMs)
         : undefined
-      if (wait === undefined) return result
+      if (wait === undefined) return { ...result, reached: end }
+      host.waits(Date.now() + wait)
       await abortableDelay(Math.min(wait, MAX_TIMER_MS), host.ending)
+      host.waits()
     }
   } finally {
     // Both were started for this run alone, and may not end by themselves.
@@ -309,6 +354,11 @@ function takenUp(progress: RunProgress, { model }: StepAgent, setup: string): Ru
   return { ...progress, setup, loop: { ...loop, conversationMessages: releaseThinking(loop.conversationMessages) } }
 }
 
+/** To go on from an answer, because there is something to say to it. */
+export function afterAnswer({ loop: { finalOutput: _output, truncated: _truncated, ...loop }, setup }: RunProgress): RunProgress {
+  return { loop: { ...loop, phase: 'awaiting_model', conversationMessages: withoutSilence(loop.conversationMessages) }, answers: 0, setup }
+}
+
 function setupOf(
   { model, systemPrompt, toolPreset, tools, disallowedTools, outputSchema }: StepAgent, registry: ToolRegistry,
 ): string {
@@ -323,8 +373,21 @@ function setupOf(
 // Tools
 // ---------------------------------------------------------------------------
 
+/** The calls that the loop waits for, as others see them. */
+function callsOf(
+  { pendingToolCalls = [] }: InFlightTaskCheckpoint, ids: readonly string[], of: Pick<StepCall, 'step' | 'agent'>,
+): readonly StepCall[] {
+  return pendingToolCalls.map(({ call, commit }, i) => ({
+    ...of,
+    callId: ids[i]!,
+    tool: call.name,
+    input: call.input,
+    ...(commit ? { result: { words: commit.result.content, ok: commit.result.is_error !== true } } : {}),
+  }))
+}
+
 /** All of its tools, built-in ones too, each of them handed to the list instead of being run. */
-function register({ customTools = [] }: StepAgent, host: StepHost): ToolRegistry {
+function register({ name: agent, customTools = [] }: StepAgent, host: StepHost): ToolRegistry {
   const registry = new ToolRegistry()
   const handed = (tool: AnyTool): AnyTool => ({
     name: tool.name,
@@ -335,7 +398,12 @@ function register({ customTools = [] }: StepAgent, host: StepHost): ToolRegistry
     maxOutputChars: tool.maxOutputChars,
     consequential: tool.consequential,
     // The executor below has added what is missing in the type.
-    execute: (input, context) => host.use(tool, input, context as StepToolContext),
+    execute: async (input, context) => {
+      const given = await host.use(agent, tool, input, context as StepToolContext)
+      if (!('settled' in given)) return given
+      ;(context as Told).settle(given.settled)
+      return { data: '' }
+    },
   })
   for (const tool of BUILT_IN_TOOLS) registry.register(handed(tool))
   for (const tool of customTools) registry.register(handed(tool as AnyTool), { runtimeAdded: true })
@@ -369,6 +437,12 @@ class Calls {
   }
 }
 
+/** What a handed tool is told beyond what the tool behind it is. */
+interface Told extends StepToolContext {
+  /** This is what came of the call, and nothing of it is checked or changed any more. */
+  settle(result: ToolResult<unknown>): void
+}
+
 class StepToolExecutor extends ToolExecutor {
   constructor(
     registry: ToolRegistry,
@@ -376,6 +450,7 @@ class StepToolExecutor extends ToolExecutor {
     private readonly about: (
       toolName: string, input: unknown, context: ToolUseContext,
     ) => Pick<StepToolContext, 'step' | 'callId'>,
+    private readonly gateOf: (callId: string) => ToolCallGate | undefined,
   ) {
     super(registry, options)
   }
@@ -388,7 +463,11 @@ class StepToolExecutor extends ToolExecutor {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
   ): Promise<ToolResult<any>> {
     const about = this.about(toolName, input, context)
+    const onToolCall = this.gateOf(about.callId)
+    let settled: ToolResult<unknown> | undefined
+    const told: Told = { ...context, ...about, settle: (result) => { settled = result } }
     // A copy, because a tool may use it up, and the call may have to be made again.
-    return super.execute(toolName, structuredClone(input), { ...context, ...about } as ToolUseContext, options)
+    const executed = await super.execute(toolName, structuredClone(input), told, { ...options, ...(onToolCall ? { onToolCall } : {}) })
+    return settled ?? executed
   }
 }

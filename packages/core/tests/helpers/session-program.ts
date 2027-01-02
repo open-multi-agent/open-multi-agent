@@ -70,16 +70,17 @@ export interface Place {
  */
 export async function start(
   { file, log, model }: Place,
-  { deadly = false, started, onEvent, fixture = 'session-child.ts' }: {
+  { deadly = false, started, onEvent, fixture = 'session-child.ts', env = {} }: {
     readonly deadly?: boolean
     readonly started?: (kill: () => Promise<void>) => void
     readonly onEvent?: (event: Program['events'][number]) => void
     readonly fixture?: string
+    readonly env?: Readonly<Record<string, string>>
   } = {},
 ): Promise<Program> {
   const child = spawn(
     process.execPath, ['--import', tsx, fixtureAt(fixture), file, model.origin, log, ...(deadly ? ['deadly'] : [])],
-    { stdio: 'pipe' },
+    { stdio: 'pipe', env: { ...process.env, ...env } },
   )
   children.add(child)
   started?.(() => kill(child))

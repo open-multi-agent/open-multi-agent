@@ -23,6 +23,7 @@ import type {
   StoredAsk,
   StoredEntry,
   StoredQueued,
+  StoredSession,
 } from './store.js'
 import type { Work } from './work.js'
 
@@ -81,6 +82,8 @@ export class Mirror {
   /** The open ones by their ids, in the order they were handed in. */
   asks: ReadonlyMap<string, StoredAsk> = new Map()
   acts: ReadonlyMap<string, Act> = new Map()
+  /** The list of steps it works on, or the last one. */
+  list: StoredSession['list']
 
   #tail: Promise<unknown> = Promise.resolve()
   /** What was on the queue when it was read. */
@@ -104,6 +107,7 @@ export class Mirror {
       mirror.#found = new Set(stored.queue.map(({ id }) => id))
       mirror.context = stored.context
       mirror.loop = stored.loop?.state
+      mirror.list = stored.list
       mirror.asks = new Map(stored.asks.map((ask) => [ask.id, ask]))
       mirror.acts = new Map(stored.acts.map((act) => [act.id, act]))
     }
@@ -139,6 +143,7 @@ export class Mirror {
           const { entries: numbers, queued } = result
           const mine = own.enqueue?.length ?? 0
           this.#apply(own, queued.slice(0, mine))
+          this.#applyList(own)
           this.#applyActs(own.acts, over)
           asks = this.#applyAsks(own)
           added = entries.map((entry, i) => ({ ...entry, id: numbers[i]! }))
@@ -229,6 +234,23 @@ export class Mirror {
       this.context = [...this.context.slice(0, change.context.from), ...change.context.items]
     }
     if (change.loop !== undefined) this.loop = change.loop?.state
+  }
+
+  #applyList({ newList, list, steps = [] }: Change): void {
+    if (newList !== undefined) {
+      this.list = newList ? { ...newList.list, steps: newList.steps.map((one) => ({ ...one, talks: [] })) } : undefined
+    }
+    if (this.list === undefined || (list === undefined && steps.length === 0)) return
+    this.list = {
+      ...list ?? this.list,
+      steps: this.list.steps.map((before) => {
+        const change = steps.find(({ step }) => step.id === before.step.id)
+        if (change === undefined) return before
+        const talks = [...before.talks]
+        for (const { run, from, items } of change.talks ?? []) talks[run] = [...(talks[run] ?? []).slice(0, from), ...items]
+        return { ...change, talks: Array.from(talks, (talk) => talk ?? []) }
+      }),
+    }
   }
 
   #applyActs(acts: readonly Act[] = [], over: readonly string[]): void {

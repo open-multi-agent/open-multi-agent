@@ -162,9 +162,10 @@ export class Acts {
         let together = [...this.#line]
         if (marks(together).length > 0) {
           await this.commit(() => {
-            // By now there may be more of them.
+            // By now there may be more of them. Those that have been told to stop do not begin any more, and what they
+            // were for may be given up, so nobody would see to their marks.
             together = [...this.#line]
-            return { acts: marks(together) }
+            return { acts: marks(together.filter(({ abortSignal }) => !abortSignal?.aborted)) }
           }, { flush: true })
         }
         await this.#begin(together)

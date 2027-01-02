@@ -20,7 +20,7 @@ import {
 import type { Tool } from '../src/session/types.js'
 import { TaskQueue } from '../src/task/queue.js'
 import type { LLMAdapter } from '../src/types.js'
-import { agentFor, answer, resultsIn, tool, until, use, type WireMessage } from './helpers/session-kit.js'
+import { agentFor, answer, tool, until, use, type WireMessage } from './helpers/session-kit.js'
 import { gate, useLab } from './helpers/session-lab.js'
 import { Shelf, about, callsIn, contextOf, progressOf, stands, step } from './helpers/session-steps-kit.js'
 
@@ -73,13 +73,13 @@ describe('a program that dies between two writes', () => {
     /** What the agents of each step were given to begin with, every time. */
     const given = new Map<string, Set<string>>()
     const llm = await lab.model((messages) => {
-      const { step: title, role, used, prompt } = about(messages)
+      const { step: title, role, used, turns, prompt } = about(messages)
       const id = title === 'a' ? 'first' : title
       log.push(`ask ${id}`)
       given.set(`${id} ${role}`, (given.get(`${id} ${role}`) ?? new Set()).add(prompt))
       const better = prompt.includes('c, but better')
       const tools = RUNS[id]![role === 'doing' ? 0 : role === 'improving' ? 2 : better ? 3 : 1]!
-      const next = tools[messages.filter((message) => message.role === 'assistant').length]!
+      const next = tools[turns]!
       if (next > 0) return use(...Array.from({ length: next }, (_, i) => ['work', { n: used + i + 1 }] as const))
       if (role === 'verifying') return answer(JSON.stringify({ accept: better, critique: 'too thin' }))
       return answer(role === 'improving' ? 'c, but better' : id === 'b' ? 'So: {"found": 2}' : `${title} after ${used}`)
@@ -127,11 +127,11 @@ describe('a program that dies between two writes', () => {
           // Tool calls that were cut off are made again under their ids, and those that were done are not.
           const again = calls.filter((call) => call.step === id).map(({ callId }) => callId)
           expect(again.slice(0, open.length).sort()).toEqual(open.sort())
-          expect([id, again.length]).toEqual([id, sum(rest) - finished.length - resultsIn((run?.loop.conversationMessages ?? []) as never)])
+          expect([id, again.length]).toEqual([id, sum(rest) - finished.length - about((run?.loop.conversationMessages ?? []) as never).used])
         }
       }
     }
-    // Whoever did it, and after whatever, each was given the same.
+    // Whoever did it, and after whatever, each was given the same to begin with. And whoever improves an answer does so where it gave it.
     expect([...given].map(([who, prompts]) => [who, prompts.size])).toEqual([
       ['first doing', 1], ['b doing', 1], ['c doing', 1], ['c verifying', 2], ['c improving', 1], ['d doing', 1],
     ])

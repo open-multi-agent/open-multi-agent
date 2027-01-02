@@ -21,6 +21,7 @@ import type {
   ToolResultContent,
 } from '../types.js'
 import type { Act } from './acts.js'
+import type { StepCall, StoredStep } from './steps.js'
 import type { Answer, Ask, AskResult, AskState } from './types.js'
 import type { Job, Work } from './work.js'
 
@@ -66,14 +67,14 @@ export class SessionStoreError extends Error {
 export type Words = string | readonly ContentBlock[]
 
 export type EntryKind =
-  | 'said' | 'note' | 'answer' | 'tool' | 'nudge' | 'halt' | 'ask' | 'report' | 'summary' | 'fresh' | 'stopped'
+  | 'said' | 'note' | 'answer' | 'tool' | 'nudge' | 'halt' | 'ask' | 'report' | 'summary' | 'fresh' | 'stopped' | 'steps'
 
 /** One thing that happened, before it has a number. */
 export interface NewEntry {
   readonly kind: EntryKind
   /** Milliseconds since the epoch. Left out, it is the moment of the commit. */
   readonly at?: number
-  /** The step of a list of steps this belongs to. Absent when there is no list. */
+  /** The step of a list of steps this belongs to, by its id. Absent when it belongs to none. */
   readonly step?: string
   /** The caller's own id for it, see {@link SessionChange.claim}. */
   readonly key?: string
@@ -118,6 +119,8 @@ export interface StoredQueued extends NewQueued {
 
 /** An ask, with what it takes to do it. */
 export interface StoredAsk extends Ask {
+  /** In a step: the name of the agent that has the tool. */
+  readonly agent?: string
   /** The round of the call that handed it in, see `ToolContext.round`. */
   readonly round: number
   /** The program made the plan. Otherwise it is the input of the call. */
@@ -141,6 +144,72 @@ export interface StoredAskPage {
   readonly items: readonly StoredAsk[]
   /** Pass as `before` for the next page back. Absent when there is none. */
   readonly earlier?: number
+}
+
+// ---------------------------------------------------------------------------
+// Lists of steps
+// ---------------------------------------------------------------------------
+
+/** The list of steps that a session works on, or the last one it did, apart from the steps. */
+export interface ListRecord {
+  /** The id it was handed in with, or else one of ours. */
+  readonly id: string
+  /** That is the caller's id, see {@link SessionChange.claim}. */
+  readonly named?: boolean
+  readonly state:
+    /** It goes on by itself. */
+    | 'working'
+    /** Somebody stopped it, which is apart from the session being stopped. */
+    | 'stopped'
+    /** It came to an end before all of its steps were done, see `error`. */
+    | 'failed'
+    | 'done'
+  /** What the session and all it had sent out had used when it was handed in. */
+  readonly before: TokenUsage
+  /** What was used for it. Only when it is `done`. */
+  readonly tokens?: TokenUsage
+  readonly doneAt?: number
+  readonly error?: StructuredTraceError
+  /** What its tools have others do. */
+  readonly jobs?: readonly Job[]
+  /** Somebody has changed what its steps say since it came to rest, which the history has once it goes on. */
+  readonly edited?: boolean
+}
+
+/** A step of that list, without the conversations it has had. */
+export interface StepRecord {
+  readonly step: StoredStep
+  /** How many times in a row the process died while it worked on this step. */
+  readonly crashes?: number
+  /** Calls of its agents that have no result, as far as its progress says. */
+  readonly calls?: readonly PendingStepCall[]
+  /**
+   * An agent that begins this step from the start has to be told what was done for it
+   * before, because some of that must not be done twice. The history has all of it.
+   */
+  readonly did?: boolean
+  /** See `LoopState.lost`. */
+  readonly lost?: readonly string[]
+}
+
+export interface PendingStepCall extends Omit<StepCall, 'step' | 'result'> {
+  /** The ask that it was handed in as, or one from before that asks for the very same. */
+  readonly askId?: string
+  /** It was told to stop, and is not to be made again. */
+  readonly stopping?: boolean
+  /** What it is given when it is gone through again, instead of being made. That is in the history already. */
+  readonly given?: NonNullable<StepCall['result']>
+}
+
+/** One that is read from the store. */
+export interface StoredStepRecord extends StepRecord {
+  /** One for each run of an agent, and empty when that is over, see `takeApart()`. */
+  readonly talks: readonly (readonly LLMMessage[])[]
+}
+
+/** What happens to a step. All but its conversations takes the place of what was there. */
+export interface StepChange extends StepRecord {
+  readonly talks?: readonly (Splice<LLMMessage> & { readonly run: number })[]
 }
 
 // ---------------------------------------------------------------------------
@@ -261,6 +330,8 @@ export interface StoredSession {
   /** Those that are open: for somebody to answer, or agreed to and not done. In the order they were handed in. */
   readonly asks: readonly StoredAsk[]
   readonly acts: readonly Act[]
+  /** Absent when it has never had one, or was started over since. The steps are in the order they were given. */
+  readonly list?: ListRecord & { readonly steps: readonly StoredStepRecord[] }
 }
 
 /** That an id of the caller's was accepted, and what came of it. */
@@ -304,6 +375,12 @@ export interface SessionChange {
   readonly acts?: readonly Act[]
   /** Ids of acts that are over, and need not be known any more. */
   readonly over?: readonly string[]
+  /** Takes the place of the list that was there, whatever became of it. `null`: there is none any more. */
+  readonly newList?: { readonly list: ListRecord; readonly steps: readonly StepRecord[] } | null
+  /** How the list stands now. */
+  readonly list?: ListRecord
+  /** Steps of the list that are not what they were. */
+  readonly steps?: readonly StepChange[]
   /** See {@link SessionStore.acquire}. */
   readonly lease?: SessionLease
 }
@@ -348,9 +425,9 @@ export interface SessionStore {
   /**
    * In the order they were created. `asking` leaves those with an open ask, and
    * `unfinished` these and the ones with a loop, with something other than a note on
-   * the queue, or with work that somebody can still ask for by its id, stopped ones
-   * included. `family` leaves the one of that name and all that are related to it by
-   * one having started the other.
+   * the queue, with a list that is not done, or with work that somebody can still ask
+   * for by its id, stopped ones included. `family` leaves the one of that name and all
+   * that are related to it by one having started the other.
    */
   sessions(filter?: {
     readonly parent?: string

@@ -24,21 +24,28 @@ export interface About {
   readonly step: string
   /** What its agent was given to begin with. */
   readonly prompt: string
-  /** Tools it has used so far. */
+  /** And what others said of its answer, when they did not accept it. */
+  readonly critiques: string
+  /** Tools it has used since. */
   readonly used: number
+  /** How often it has been asked since. */
+  readonly turns: number
   /** Asked to verify the answer of another agent, or to improve its own. */
   readonly role: 'doing' | 'verifying' | 'improving'
 }
 
 export function about(messages: readonly WireMessage[]): About {
-  const prompt = (messages[0]?.content ?? []).map(({ text }) => text ?? '').join('')
+  const said = messages.map(({ content }) => content.map(({ text }) => text ?? '').join(''))
+  const [prompt = ''] = said
+  const again = said.reduce((last, text, i) => text.includes('## Reviewer critiques to address') ? i : last, -1)
+  const since = messages.slice(again + 1)
   return {
     step: /^# Task: (.*)$/m.exec(prompt)?.[1] ?? '',
     prompt,
-    used: resultsIn(messages),
-    role: prompt.includes('## Your verdict') ? 'verifying'
-      : prompt.includes('## Reviewer critiques to address') ? 'improving'
-        : 'doing',
+    critiques: said[again] ?? '',
+    used: resultsIn(since),
+    turns: since.filter(({ role }) => role === 'assistant').length,
+    role: prompt.includes('## Your verdict') ? 'verifying' : again >= 0 ? 'improving' : 'doing',
   }
 }
 
@@ -84,7 +91,7 @@ export function progressOf({ progress = [] }: Pick<StoredStep, 'progress'>): { d
   const runs = progress as StepProgress
   const done = runs.filter((run) => run !== null && 'output' in run).length
   const last = runs.at(-1)
-  return { done, ...(last && 'loop' in last ? { run: last } : {}) }
+  return { done, ...(last && !('output' in last) ? { run: last } : {}) }
 }
 
 /** Our ids of the calls a step was waiting for, by whether their result had been stored. */

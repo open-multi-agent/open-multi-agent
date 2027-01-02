@@ -7,10 +7,12 @@
 import { setTimeout as sleep } from 'node:timers/promises'
 import { describe, expect, expectTypeOf, it } from 'vitest'
 import { z } from 'zod'
+import { waitForPeople } from '../src/session/helper.js'
 import { MemorySessionStore } from '../src/session/memory-store.js'
 import type { OpenMultiAgent } from '../src/session/open-multi-agent.js'
 import { SessionStoreError } from '../src/session/store.js'
 import type { Ask, BackgroundOptions, Decision, Result, Session, SessionAgent, Tool, ToolContext } from '../src/session/types.js'
+import { jobKey } from '../src/session/work.js'
 import { agentFor, answer, atRest, follow, shape, tool, until, use, type Answer, type Model } from './helpers/session-kit.js'
 import { gate, useLab } from './helpers/session-lab.js'
 import { line, whole } from './helpers/session-screen.js'
@@ -405,21 +407,25 @@ describe('a helper that is not wanted any more', () => {
     expect((await oma.asks()).items).toEqual([])
   })
 
-  it('cannot be begun by a call that has been told to stop', async () => {
-    const llm = await model({ go: [use(['late'])] })
+  it('cannot be begun by a call that has been told to stop, and is nobody else\'s then', async () => {
+    const llm = await lab.model((_messages, n) => n === 0 ? use(['late']) : 'silence')
     let context!: ToolContext
     const late = tool('late', async (_input, given) => {
       context = given
       await new Promise((resolve) => given.abortSignal!.addEventListener('abort', resolve))
     })
-    const main = lab.program().openSession('main', agentFor(llm, { customTools: [late] }))
+    const store = new MemorySessionStore()
+    const main = lab.program({}, { store }).openSession('main', agentFor(llm, { customTools: [late] }))
     await main.say('go')
     await until('the tool is at work', () => context !== undefined)
     const early = await context.start('early')
     await main.stop()
+    void main.do('next').catch(() => {})
+    await until('the next one is at hand', () => llm.requests.length === 2)
     await expect(context.start('late')).rejects.toMatchObject({ code: 'SESSION_STOPPED' })
     expect(await early.do('read it')).toMatchObject({ ok: false, error: { code: 'SESSION_STOPPED' } })
-    expect(llm.requests.length).toBe(1)
+    expect((await store.load('main'))!.record.work).toMatchObject([{ inHand: true, jobs: [] }])
+    expect(llm.requests.length).toBe(2)
   })
 
   it('goes on for somebody else who waits for the same', async () => {
@@ -617,6 +623,20 @@ describe('a piece of work', () => {
       return `${String(name)} is out`
     }),
     repeatable: true,
+  })
+
+  it('does not wait for what it wanted to send out when the program died, also when that one has something else to do', async () => {
+    const store = new MemorySessionStore()
+    // It was written down who is to do what. That one had not been told yet, and is at what somebody else has said.
+    const work = { id: 'w', named: true as const, words: '"plan it"', before: cost(0), inHand: false, asks: [], jobs: [{ session: 'main/clerk', key: jobKey.words('j') }] }
+    await store.commit([{ session: 'main', claim: 'w', results: [{ key: 'w', result: { work: 'open' } }], state: { work: [work] } }])
+    await store.commit([{ session: 'main/clerk', parent: 'main', enqueue: [{ kind: 'said', words: 'count the chairs' }] }])
+    const llm = await lab.model((messages) => shape(messages).at(-1)!.endsWith('count the chairs') ? 'silence' : answer('planned'))
+    const oma = lab.program({}, { store })
+    const result = oma.openSession('main', agentFor(llm)).do('plan it', { id: 'w' })
+    await oma.openSession('main', agentFor(llm)).state()
+    oma.openSession('main/clerk', agentFor(llm))
+    expect(await result).toMatchObject({ ok: true, output: 'planned' })
   })
 
   it('is not done before those are that were sent out for it, and the model has heard of them', async () => {
@@ -1302,4 +1322,27 @@ describe('work for a session in the background', () => {
     await (await main.start('reader')).do('and again')
     expect(llm.requests.map(({ body }) => body.model)).toEqual(['claude-test', 'claude-test', 'claude-test', 'claude-two'])
   })
+})
+
+it('a call only waits for a person as long as its helper has nothing else to do, and nobody has stopped that', async () => {
+  const store = new MemorySessionStore()
+  const work = [{ id: 'c', words: '', before: cost(0), job: jobKey.call('c'), inHand: false, asks: ['a'], jobs: [] }]
+  const ask = { id: 'a', tool: 'send', plan: {}, own: false, round: 1, at: 0 }
+  await store.commit([{ session: 'main' }, { session: 'main/reader', parent: 'main', state: { work }, newAsks: [ask] }])
+  const waits = (): Promise<boolean> => waitForPeople(store, 'main', ['c'])
+  expect(await waits()).toBe(true)
+  await store.commit([{ session: 'main/reader', enqueue: [{ kind: 'note', words: 'by the way' }] }])
+  expect(await waits()).toBe(true)
+  await store.commit([{ session: 'main/reader', enqueue: [{ kind: 'said', words: 'and then?' }] }])
+  expect(await waits()).toBe(false)
+  const { queue } = (await store.load('main/reader'))!
+  await store.commit([{ session: 'main/reader', dequeue: queue.map(({ id }) => id) }])
+  expect(await waits()).toBe(true)
+  await store.commit([{ session: 'main/reader', state: { stopped: true } }])
+  expect(await waits()).toBe(false)
+  // What somebody has agreed to is being done, unless that waits for a person in its turn.
+  await store.commit([{ session: 'main/reader', state: { stopped: false }, asks: [{ id: 'a', state: 'doing', answer: { kind: 'approved', at: 0 } }] }])
+  expect(await waits()).toBe(false)
+  await store.commit([{ session: 'main/reader/deep', parent: 'main/reader', state: { work: [{ ...work[0]!, job: jobKey.call('a'), asks: ['b'] }] }, newAsks: [{ ...ask, id: 'b' }] }])
+  expect(await waits()).toBe(true)
 })

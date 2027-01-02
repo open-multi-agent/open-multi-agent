@@ -12,7 +12,7 @@ import { Family } from './family.js'
 import type { AgentSource } from './live-agent.js'
 import { MemorySessionStore } from './memory-store.js'
 import { RETRY_DELAYS_MS } from './retry.js'
-import type { LiveSession, SessionTiming } from './session.js'
+import type { LiveSession, SessionSetup, SessionTiming } from './session.js'
 import { Sessions } from './sessions.js'
 import { SqliteSessionStore } from './sqlite-store.js'
 import type { SessionStore } from './store.js'
@@ -26,6 +26,8 @@ import {
   type Session,
   type SessionAgent,
   type SessionOptions,
+  type Team,
+  type TeamSession,
 } from './types.js'
 
 const TIMING: SessionTiming = {
@@ -73,22 +75,24 @@ export class OpenMultiAgent {
   }
 
   /** Without a name: kept in memory, holds no lock, and gone when nobody holds it. */
+  openSession(team: Team, options?: SessionOptions): TeamSession
   openSession<T = unknown>(agent: AgentFor<T>, options?: SessionOptions): Session<T>
   /**
    * With a name: stored. The same name is the same session, and goes on at once
    * with what was left. `agent` may be a function, which is asked before every
-   * model call.
+   * model call. With a team it does lists of steps.
    *
    * Opening it a second time while it is open gives the same session back, with
    * this agent from its next model call on, and with these options if there are any.
    */
+  openSession(name: string, team: Team, options?: SessionOptions): TeamSession
   openSession<T = unknown>(name: string, agent: AgentFor<T> | (() => AgentFor<T>), options?: SessionOptions): Session<T>
   openSession(
-    nameOrAgent: string | SessionAgent, agentOrOptions?: AgentSource | SessionOptions, options?: SessionOptions,
-  ): Session {
-    return typeof nameOrAgent === 'string'
-      ? this.#named.open(nameOrAgent, agentOrOptions as AgentSource, options)
-      : this.#openNameless(nameOrAgent, agentOrOptions as SessionOptions | undefined)
+    nameOrWho: string | SessionAgent | Team, given?: AgentSource | Team | SessionOptions, options?: SessionOptions,
+  ): Session & TeamSession {
+    return typeof nameOrWho === 'string'
+      ? this.#named.open(nameOrWho, whoIs(given as AgentSource | Team), options)
+      : this.#openNameless(whoIs(nameOrWho), given as SessionOptions | undefined)
   }
 
   /**
@@ -197,7 +201,7 @@ export class OpenMultiAgent {
     if (failed) throw failed.reason
   }
 
-  #openNameless(agent: SessionAgent, options: SessionOptions | undefined): Session {
+  #openNameless(who: Pick<SessionSetup, 'agent' | 'team'>, options: SessionOptions | undefined): LiveSession {
     const store = new MemorySessionStore()
     const { onAsk } = this.#options
     // By itself, together with those that it will start.
@@ -213,7 +217,7 @@ export class OpenMultiAgent {
         if (busy) this.#nameless.add(session)
         else this.#nameless.delete(session)
       },
-    }, () => this.#closing !== undefined).open(randomUUID(), agent, options)
+    }, () => this.#closing !== undefined).open(randomUUID(), who, options)
   }
 
   #answer(id: string, kind: Answer['kind'], options?: AnswerOptions): Promise<boolean> {
@@ -257,4 +261,8 @@ export class OpenMultiAgent {
 
 function closedError(): SessionError {
   return new SessionError('SESSION_CLOSED', 'This has been closed.')
+}
+
+function whoIs(given: AgentSource | Team): Pick<SessionSetup, 'agent' | 'team'> {
+  return typeof given === 'object' && 'agents' in given ? { team: given } : { agent: given }
 }

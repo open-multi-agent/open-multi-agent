@@ -20,7 +20,7 @@ import {
   type StepUsage,
 } from '../src/session/steps.js'
 import type { ShellExecutor } from '../src/tool/shell/types.js'
-import { agentFor, answer, tool, until, use, type Answer, type Model } from './helpers/session-kit.js'
+import { agentFor, answer, outOfTurn, tool, until, use, type Answer, type Model } from './helpers/session-kit.js'
 import { gate, useLab } from './helpers/session-lab.js'
 import { Shelf, about, contextOf, stands, step } from './helpers/session-steps-kit.js'
 
@@ -33,6 +33,9 @@ async function run(llm: Model, steps: readonly Step[], more: Partial<RunStepsOpt
   const result = await runSteps({ steps, agents, save: shelf.save, limits: { retryDelaysMs: [] }, ...more })
   return { result, shelf, states: stands(result.steps) }
 }
+
+/** What one says who verifies a result. */
+const verdict = (accept: boolean, critique = '') => answer(JSON.stringify({ accept, critique }))
 
 /** A provider where every step is done at once, with its title in the answer. */
 const quick = () => lab.model((messages) => answer(`${about(messages).step} is done`))
@@ -241,8 +244,6 @@ describe('what the engine brings along', () => {
     expect(never.requests).toHaveLength(2)
   })
 
-  const verdict = (accept: boolean, critique = '') => answer(JSON.stringify({ accept, critique }))
-
   it('lets others look at a result, and the agent improve it, before it is passed on', async () => {
     const llm = await lab.model((messages) => {
       const { step: title, role, prompt } = about(messages)
@@ -256,8 +257,36 @@ describe('what the engine brings along', () => {
     expect(asked.map(({ step: title, role }) => `${title} ${role}`)).toEqual([
       'plan doing', 'plan verifying', 'plan improving', 'plan verifying', 'do doing',
     ])
-    expect(asked[2]!.prompt).toContain('- q: too short')
+    expect(asked[2]!.critiques).toContain('- q: too short')
     expect(asked[4]!.prompt).toContain('the better plan')
+  })
+
+  it('has the agent improve it where it has come to it, so it knows all it found out, and is told what is wrong until it answers', async () => {
+    const script: Answer[] = [
+      use(['work']), answer('first'), verdict(false, 'too short'), { status: 503 }, use(['work']), answer('better'), verdict(true),
+    ]
+    const llm = await lab.model((_messages, n) => script[n]!)
+    const work = vi.fn(() => 'found')
+    const { result, shelf } = await run(llm, [step('a', { verify: { by: ['q'] } })], { limits: { retryDelaysMs: [1] } }, { customTools: [tool('work', work)] })
+    expect(result.steps[0]).toMatchObject({ state: 'done', output: 'better' })
+    expect(llm.asked().at(-2)).toEqual([
+      'user: # Task: a\n\ndo a', 'assistant: <work>', 'user: [found]', 'assistant: first',
+      'user: ## Reviewer critiques to address\n- q: too short\n\nRevise your last answer to address every critique above. Respond with the improved answer only.',
+      'assistant: <work>', 'user: [found]',
+    ])
+    expect(llm.asked()[4]).toEqual(llm.asked()[3])
+    expect(work).toHaveBeenCalledTimes(2)
+    // Nothing of that is kept once it is done.
+    expect(shelf.stored[0]).not.toHaveProperty('progress')
+  })
+
+  it('has it improved as well when it was nothing, and no provider is told of that', async () => {
+    const script: Answer[] = [use(['work']), answer(' '), verdict(false, 'where is it?'), answer('here'), verdict(true)]
+    const llm = await lab.model((_messages, n) => script[n]!)
+    const { result } = await run(llm, [step('a', { verify: { by: ['q'] } })], {}, { customTools: [tool('work', () => 'found')] })
+    expect(result.steps[0]).toMatchObject({ state: 'done', output: 'here' })
+    expect(llm.asked()[3]!.slice(1)).toEqual(['assistant: <work>', expect.stringMatching(/^user: \[found\] \+ ## Reviewer critiques to address\n- q: where is it\?\n/)])
+    expect(outOfTurn(llm.requests)).toEqual([])
   })
 
   it('takes a result that others do not accept for a failure, and keeps it with what they said', async () => {
@@ -335,9 +364,9 @@ describe('what the engine brings along', () => {
     const agent: Partial<StepAgent> = { contextStrategy: { type: 'summarize', maxTokens: 2_500 }, customTools: [tool('work', () => long)] }
     const { result } = await run(llm, [step('a', { description: `sum up ${long}` }), step('b', { dependsOn: ['a'], verify: { by: ['p'] } })], {}, agent)
     expect(result).toMatchObject({ ok: true, steps: [{}, { output: 'a better report' }] })
-    // Once for `a`, and for `b` to do, verify, improve, and verify it again, each time with the same words from first to last.
-    expect([...asked.values()]).toEqual([9, 9, 9, 9, 9])
-    expect([...asked.keys()].map((text) => text.includes(long))).toEqual([true, true, true, true, true])
+    // Once for `a`, once for `b` to do it and to improve it, and twice to verify that, each time with the same words from first to last.
+    expect([...asked.values()]).toEqual([9, 10, 9, 9])
+    expect([...asked.keys()].map((text) => text.includes(long))).toEqual([true, true, true, true])
     expect(summaries).toBeGreaterThan(10)
   })
 
@@ -659,6 +688,19 @@ describe('an agent that is another program', () => {
     const refused = await runSteps({ ...options, save: new Shelf().save, beforeModelCall: () => { throw new Error('no money left') } })
     expect(stands(refused.steps)).toBe('a working, b waiting')
     expect(refused.error!.message).toBe('no money left')
+  }, 30_000)
+
+  it('is given all of it once more when its result is not accepted, because it does not know of the time before', async () => {
+    const program = `
+      let input = ''
+      process.stdin.on('data', (chunk) => { input += chunk }).on('end', () => process.stdout.write(input.includes('too short') ? 'improved: ' + input : 'first'))`
+    const llm = await lab.model((messages) => verdict(about(messages).prompt.includes('improved'), 'too short'))
+    const result = await runSteps({
+      steps: [step('a', { assignee: 'cli', verify: { by: ['p'] } })], save: new Shelf().save,
+      agents: [{ name: 'cli', backend: { kind: 'process', command: process.execPath, args: ['-e', program] } }, agentFor(llm, { name: 'p' })] as StepAgent[],
+    })
+    expect(result.steps[0]).toMatchObject({ state: 'done' })
+    expect(result.steps[0]!.output).toMatch(/^improved: # Task: a\n\ndo a\n\n## Your previous answer\nfirst\n\n## Reviewer critiques to address\n- p: too short\n/)
   }, 30_000)
 
   it('is asked about each time it is started, also when it is to correct its answer', async () => {

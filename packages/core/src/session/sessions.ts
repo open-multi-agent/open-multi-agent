@@ -5,10 +5,11 @@
  */
 
 import { Family } from './family.js'
-import type { AgentSource } from './live-agent.js'
 import { LiveSession, lineOf, type SessionSetup } from './session.js'
 import { SessionError, type SessionOptions, type StartOptions, type Words } from './types.js'
 import type { AtRest, Job } from './work.js'
+
+type Who = Pick<SessionSetup, 'agent' | 'team'>
 
 /** How many sessions can have started one another, the first not counted. As many as agents may delegate to one another. */
 const MAX_DEPTH = 3
@@ -20,7 +21,7 @@ export class Sessions {
   readonly #leaving = new Map<string, Promise<void>>()
 
   constructor(
-    private readonly setup: Omit<SessionSetup, 'name' | 'agent' | 'options' | 'startedBy' | 'sessions'>,
+    private readonly setup: Omit<SessionSetup, 'name' | keyof Who | 'options' | 'startedBy' | 'sessions'>,
     /** From then on no more are opened. */
     readonly closed: () => boolean,
   ) {}
@@ -29,12 +30,12 @@ export class Sessions {
     return this.#open.get(name)
   }
 
-  /** Open one. When it is open, it gets this agent, and these options if there are any. */
-  open(name: string, agent: AgentSource, options?: SessionOptions): LiveSession {
+  /** Open one. When it is open, it gets this agent or team, and these options if there are any. */
+  open(name: string, who: Who, options?: SessionOptions): LiveSession {
     this.#assertOpen()
     const open = this.find(name)
-    if (!open) return this.#add(name, agent, options)
-    open.reopen(agent, options)
+    if (!open) return this.#add(name, who, options)
+    open.reopen(who, options)
     return open
   }
 
@@ -60,11 +61,14 @@ export class Sessions {
       if (stored && stored.parent !== by.name) throw taken(full)
       this.#assertOpen()
       const open = this.find(full)
-      const session = open ?? this.#add(full, agent, { onTurn, journal: by.journal }, by)
+      if (!open && !agent && !by.listens) {
+        throw new SessionError('SESSION_AGENT_UNSUPPORTED', `Session "${by.name}" has no agent of its own that "${name}" could have, so start() has to be given one.`)
+      }
+      const session = open ?? this.#add(full, { agent }, { onTurn, journal: by.journal }, by)
       try {
         if (!await session.belongsTo(by.name)) throw taken(full)
-        if (open && agent !== undefined) open.reopen(agent, undefined)
-        if (open && onTurn !== undefined) open.reopen(undefined, { onTurn })
+        if (open && agent !== undefined) open.reopen({ agent }, undefined)
+        if (open && onTurn !== undefined) open.reopen({}, { onTurn })
         const above = await sentOut?.(full) ?? []
         // Unlike with `say`, the same id again does not set it going: as a rule it is a
         // tool that is called again after a crash, and somebody may have stopped it since.
@@ -117,10 +121,10 @@ export class Sessions {
     return (await store.sessions({ family: name })).find((record) => record.name === name)
   }
 
-  #add(name: string, agent?: AgentSource, options?: SessionOptions, startedBy?: LiveSession): LiveSession {
+  #add(name: string, who: Who, options?: SessionOptions, startedBy?: LiveSession): LiveSession {
     const leaving = this.#leaving.get(name)
     const session = new LiveSession({
-      ...this.setup, name, agent, options, startedBy, sessions: this,
+      ...this.setup, ...who, name, options, startedBy, sessions: this,
       ...(leaving ? { openStore: () => leaving.catch(() => {}).then(() => this.setup.openStore()) } : {}),
     })
     this.#open.set(name, session)

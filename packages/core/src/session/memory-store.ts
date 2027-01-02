@@ -21,8 +21,10 @@ import {
   type EncodedAsk,
   type EncodedChange,
   type EncodedLine,
+  type EncodedList,
   type EncodedQueued,
   type EncodedRecord,
+  type EncodedStep,
   type ListName,
 } from './encoding.js'
 import type {
@@ -44,6 +46,14 @@ interface Kept {
   loop: string | null
   lists: Readonly<Record<ListName, readonly string[]>>
   acts: ReadonlyMap<string, EncodedAct>
+  list: KeptList | null
+}
+
+interface KeptList {
+  readonly list: EncodedList
+  readonly steps: readonly EncodedStep[]
+  /** By step and run. */
+  readonly talks: ReadonlyMap<string, { readonly step: string; readonly run: number; readonly items: readonly string[] }>
 }
 
 interface KeptAsk extends EncodedAsk {
@@ -101,6 +111,7 @@ export class MemorySessionStore implements SessionStore {
       }
       asks = changeAsks(asks, change)
       kept.acts = changeActs(kept.acts, change)
+      kept.list = changeList(kept.list, change)
       sessions.set(change.session, kept)
     }
 
@@ -124,6 +135,11 @@ export class MemorySessionStore implements SessionStore {
     return kept && decodeSession(
       kept.record, kept.queue, kept.loop, asks.map((ask) => decodeAsk(ask, ask.answers)), [...kept.acts.values()],
       (list) => kept.lists[list],
+      kept.list ? {
+        list: kept.list.list.value,
+        steps: kept.list.steps,
+        talks: [...kept.list.talks.values()].flatMap(({ items, ...talk }) => items.map((value) => ({ ...talk, value }))),
+      } : undefined,
     )
   }
 
@@ -139,9 +155,9 @@ export class MemorySessionStore implements SessionStore {
     return [...this.#sessions.values()]
       .filter(({ record }) => family === undefined || family.has(record.name))
       .filter(({ record }) => parent === undefined || record.parent === parent)
-      .filter(({ record, loop, queue }) =>
-        !filter.unfinished || loop !== null || queue.some(({ kind }) => kind !== 'note') || asking.has(record.name)
-          || (decodeRecord(record).work ?? []).some(({ named }) => named))
+      .filter(({ record, loop, queue, list }) =>
+        !filter.unfinished || loop !== null || queue.some(({ kind }) => kind !== 'note') || list?.list.unfinished === 1
+          || asking.has(record.name) || (decodeRecord(record).work ?? []).some(({ named }) => named))
       .filter(({ record }) => !filter.asking || asking.has(record.name))
       .map(({ record }) => decodeRecord(record))
   }
@@ -228,7 +244,28 @@ function open(sessions: ReadonlyMap<string, Kept>, change: EncodedChange, now: n
     loop: null,
     lists: { context: [], messages: [], toolCalls: [], lineage: [] },
     acts: new Map(),
+    list: null,
   }
+}
+
+function changeList(before: KeptList | null, { newList, list, steps, talks }: EncodedChange): KeptList | null {
+  let kept = newList === undefined ? before : newList && { list: newList, steps: newList.steps, talks: new Map() }
+  if (list === null && steps.length === 0 && talks.length === 0) return kept
+  if (kept === null) throw list ? refuse.noList() : refuse.unknownStep(steps[0]!.id)
+  const unknown = steps.find(({ id }) => !kept!.steps.some((step) => step.id === id))
+  if (unknown) throw refuse.unknownStep(unknown.id)
+  kept = {
+    list: list ?? kept.list,
+    steps: kept.steps.map((step) => steps.find(({ id }) => id === step.id) ?? step),
+    talks: new Map(kept.talks),
+  }
+  for (const { step, run, from, items } of talks) {
+    const name = `${run} ${step}`
+    const earlier = kept.talks.get(name)?.items ?? []
+    if (from > earlier.length) throw refuse.gap('talks', from, earlier.length)
+    ;(kept.talks as Map<string, unknown>).set(name, { step, run, items: [...earlier.slice(0, from), ...items] })
+  }
+  return kept
 }
 
 function isOpen({ state }: EncodedAsk): boolean {

@@ -177,6 +177,7 @@ export function told(events: readonly SessionEvent[]): string[] {
       case 'cut': return `cut ${event.why}`
       case 'entry': return `entry ${line(event.entry)}`
       case 'answer': return `answer ${event.output}`
+      case 'step': return `step ${event.step.id} ${event.step.state}`
       case 'progress': return `progress ${event.tool}: ${event.text}`
       case 'usage': return 'usage'
       case 'error': return `error ${(event.error as { code?: string }).code ?? event.error.message}`
@@ -196,6 +197,7 @@ export function line(entry: Entry): string {
     case 'ask': return `ask ${entry.ask.tool}: ${entry.ask.state}`
     case 'report': return `report ${entry.from === undefined ? '' : `(${[
       entry.from, ...(entry.ok === undefined ? [] : [entry.ok ? 'done' : 'not done'])].join(', ')}) `}${entry.words}`
+    case 'steps': return `steps ${entry.steps.map(({ id }) => id).join(', ')}`
     case 'stopped': case 'fresh': return entry.kind
     default: return `${entry.kind} ${typeof entry.words === 'string' ? entry.words : '[more than text]'}`
   }

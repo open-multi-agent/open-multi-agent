@@ -60,7 +60,7 @@ interface Call {
 }
 
 /** What a session tells a tool beyond what every tool is told. */
-export type About = Pick<ToolContext, 'session' | 'round' | 'callId' | 'progress' | 'start'>
+export type About = Pick<ToolContext, 'session' | 'step' | 'round' | 'callId' | 'progress' | 'start'>
 
 /** What the calls of a session need from it. */
 export interface ToolCallsHost {
@@ -185,14 +185,11 @@ export class ToolCalls {
     const call = this.#calls[index]
     if (call === undefined) return undefined
     const { name } = call.block
-    if (call.unsure) {
-      return commitOf(call, `Tool "${name}" was interrupted, because the program ended. Whether it had done all, part, or nothing of its work is not known, and it was not run again. Find out before you repeat it.`, true)
-    }
+    if (call.unsure) return commitOf(call, TOLD.unsure(name), true)
     if (typeof call.startedAt !== 'number') return undefined
     if (call.result) return commitOf(call, modelOutputFromToolResult(call.result), call.result.isError)
     if (!call.cutOff || !call.once) return undefined
-    return commitOf(call, `Tool "${name}" was told to stop before it was done. Part of its work may have been done. It ended with: ${
-      toolResultText(modelOutputFromToolResult(call.cutOff))}`, true)
+    return commitOf(call, TOLD.cutOff(name, call.cutOff), true)
   }
 
   /** What is to be stored with the result of this call, when it has been handed in. */
@@ -209,14 +206,8 @@ export class ToolCalls {
   stopped(index: number): ToolCallCommitCheckpoint {
     const call = this.#calls[index]!
     const { name } = call.block
-    if (call.startedAt === undefined) {
-      return commitOf(call, `Tool "${name}" was stopped by the user before it began. Nothing was done.`, true)
-    }
-    const last = call.result ?? call.cutOff
-    const more = call.startedAt === 'unknown' ? ''
-      : last ? ` It ended with: ${toolResultText(modelOutputFromToolResult(last))}`
-        : ' It did not stop when it was told to, so it may still be running.'
-    return commitOf(call, `Tool "${name}" was stopped by the user before it was done. Part of its work may have been done.${more}`, true)
+    if (call.startedAt === undefined) return commitOf(call, TOLD.notBegun(name), true)
+    return commitOf(call, TOLD.stopped(name, call.result ?? call.cutOff, call.startedAt === 'unknown'), true)
   }
 
   /** `turn`: of the answer that asked for these calls, see `Review`. */
@@ -258,6 +249,27 @@ export class ToolCalls {
   }
 }
 
+/** What a model is told of a call that did not end the usual way. */
+export const TOLD = {
+  /** The program died while it was made, and nobody knows how far it got. */
+  unsure: (tool: string): string =>
+    `Tool "${tool}" was interrupted, because the program ended. Whether it had done all, part, or nothing of its work is not known, and it was not run again. Find out before you repeat it.`,
+  /** It must not be made twice, and this is what the tool said when the session was closed. */
+  cutOff: (tool: string, last: ToolResult<unknown>): string =>
+    `Tool "${tool}" was told to stop before it was done. Part of its work may have been done. It ended with: ${textOf(last)}`,
+  notBegun: (tool: string): string => `Tool "${tool}" was stopped by the user before it began. Nothing was done.`,
+  left: (tool: string): string => `Tool "${tool}" was not run, because its step began again from the start. Nothing was done.`,
+  /** `gone`: with the program that made it. */
+  stopped: (tool: string, last: ToolResult<unknown> | undefined, gone: boolean): string => {
+    const more = gone ? '' : last ? ` It ended with: ${textOf(last)}` : ' It did not stop when it was told to, so it may still be running.'
+    return `Tool "${tool}" was stopped by the user before it was done. Part of its work may have been done.${more}`
+  },
+}
+
+export function textOf(result: ToolResult<unknown>): string {
+  return toolResultText(modelOutputFromToolResult(result))
+}
+
 /** What `LoopState.lost` is once these entries are stored. */
 export function lostAfter(lost: readonly string[] = [], entries: readonly NewEntry[]): readonly string[] | undefined {
   const tools = (unsure: boolean): readonly string[] => entries.flatMap(({ kind, detail }) =>
@@ -277,8 +289,9 @@ export function refused({ id, name }: ToolUseBlock): ToolResultBlock {
   }
 }
 
-function commitOf(
-  { block, startedAt }: Call, content: ToolResultContent, isError = false,
+/** What came of a call, as the loop keeps it. */
+export function commitOf(
+  { block, startedAt }: Pick<Call, 'block'> & Partial<Pick<Call, 'startedAt'>>, content: ToolResultContent, isError = false,
 ): ToolCallCommitCheckpoint {
   return {
     result: {

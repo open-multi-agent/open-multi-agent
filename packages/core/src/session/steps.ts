@@ -15,11 +15,14 @@ import type {
   AgentConfig,
   StructuredTraceError,
   ToolCallContext,
+  ToolCallDecision,
   ToolDefinition,
   ToolResult,
+  ToolResultContent,
   ToolUseContext,
 } from '../types.js'
 import { decode, encode } from './encoding.js'
+import { fromStored as storedCause } from './errors.js'
 import type { Recording } from './recording.js'
 import { REFUSED_AGENT_FIELDS, type Decision, type SessionAgent } from './types.js'
 
@@ -47,7 +50,11 @@ export interface Step {
    * fails is made again before that, see {@link StepLimits}.
    */
   readonly retries?: number
-  /** Others who look at the result. Until they accept it, the step is not done. */
+  /**
+   * Others who look at the result. Until they accept it, the step is not done. When
+   * they do not, its agent is told why, and improves the result once. Then they look
+   * at that.
+   */
   readonly verify?: {
     /** Names of agents. */
     readonly by: readonly string[]
@@ -106,6 +113,8 @@ export interface StepStands {
   readonly structured?: unknown
   /** Why it failed or was skipped. */
   readonly error?: StepError
+  /** When it asks its model again after a failure that may pass, in milliseconds since the epoch. Only while it waits for that. */
+  readonly retryAt?: number
 }
 
 // ---------------------------------------------------------------------------
@@ -124,21 +133,64 @@ export interface StepToolContext extends ToolUseContext {
   readonly callId: string
 }
 
-/** A tool that is about to begin. */
-export interface StepToolCall {
+/** What a step waits for, other than a model or a tool. */
+export interface StepWaits {
+  /**
+   * Wait for something that only a person can give. Meanwhile the step is
+   * `asking`, whatever else goes on for it, and another one may begin in its place.
+   * Fails when the list ends, and when what it is for is over without the answer.
+   */
+  waitFor<T>(answer: Promise<T>): Promise<T>
+}
+
+/** An agent is about to begin with a step, and knows nothing of what may have been done for it before. */
+export interface StepBeginning extends StepWaits {
   readonly step: string
+  /** Aborted when the step has to stop, and does not begin any more. */
+  readonly abortSignal: AbortSignal
+}
+
+/** A call that a model wants, before anything is done about it. */
+export interface StepToolAsked {
+  readonly step: string
+  /** Who wants it: the one who does the step, or one who verifies it. */
+  readonly agent: string
   readonly callId: string
+}
+
+/** The same, for whoever decides about it. */
+export interface StepToolGate extends StepToolAsked {
+  /** Aborted when the step has to stop where it is, and nobody waits for the decision any more. */
+  readonly abortSignal: AbortSignal
+}
+
+/** A tool that is about to begin. */
+export interface StepToolCall extends StepToolAsked, StepWaits {
   readonly tool: AnyTool
   /** As the tool gets it. */
   readonly input: unknown
   readonly context: StepToolContext
-  /**
-   * Wait for something that only a person can give. Meanwhile the step is
-   * `asking`, whatever else goes on for this call, and another one may begin in its
-   * place. Fails when the list ends, and when this call is over without the answer.
-   * With a call of `run` the step is at work again, answer or not.
-   */
-  waitFor<T>(answer: Promise<T>): Promise<T>
+}
+
+/**
+ * Runs a tool, and adds `more` to what it is told. Fails without beginning once the
+ * list has been stopped, or the call is over. The step is at work again with this,
+ * whatever it waited for. `begin` can have the last word: it is given what calls the
+ * tool, and nothing comes between the two.
+ */
+export type RunTool = (
+  more?: Readonly<Record<string, unknown>>,
+  begin?: (act: () => Promise<ToolResult<unknown>>) => Promise<ToolResult<unknown>>,
+) => Promise<ToolResult<unknown>>
+
+/** What a tool call comes to. Anything that is `settled` is given to the model as it is. */
+export type StepToolOutcome = ToolResult<unknown> | { readonly settled: ToolResult<unknown> }
+
+/** A call that the last answer of a model wants, and what the model is given for it, once that is known. */
+export interface StepCall extends StepToolAsked {
+  readonly tool: string
+  readonly input: unknown
+  readonly result?: { readonly words: ToolResultContent; readonly ok: boolean }
 }
 
 /** A model call, or the start of another program, which asks its models as it likes. */
@@ -210,6 +262,8 @@ export type StepListErrorCode =
   | 'STEPS_INVALID'
   /** It is another list than the one that was stored. */
   | 'STEPS_CHANGED'
+  /** Another list is being done, and there is one at a time. */
+  | 'STEPS_UNDER_WAY'
 
 /** Something is wrong with the list, and nothing has been stored or done. */
 export class StepListError extends Error {
@@ -218,12 +272,15 @@ export class StepListError extends Error {
    * only looked at when each of them makes sense by itself.
    */
   constructor(readonly code: StepListErrorCode, readonly problems: readonly string[]) {
-    super([
-      code === 'STEPS_INVALID' ? 'This list of steps cannot be done.' : 'This is not the list of steps that was stored.',
-      ...problems,
-    ].join(problems.length > 1 ? '\n- ' : ' '))
+    super([WRONG[code], ...problems].join(problems.length > 1 ? '\n- ' : ' '))
     this.name = 'StepListError'
   }
+}
+
+const WRONG: Readonly<Record<StepListErrorCode, string>> = {
+  STEPS_INVALID: 'This list of steps cannot be done.',
+  STEPS_CHANGED: 'This is not the list of steps that was stored.',
+  STEPS_UNDER_WAY: 'Another list of steps is being done.',
 }
 
 // ---------------------------------------------------------------------------
@@ -233,25 +290,26 @@ export class StepListError extends Error {
 /**
  * The steps to go on with: those that were stored, or else the ones given, which
  * have not begun then. When there are both they have to be the same steps, and
- * what was stored about them counts.
+ * what was stored about them counts. Without `agents` nobody asks yet whether
+ * everybody is there that the steps need.
  *
  * @throws StepListError
  */
 export function prepareSteps({ steps, stored = [], agents, again = false }: {
   readonly steps?: readonly Step[]
   readonly stored?: readonly StoredStep[]
-  readonly agents: readonly StepAgent[]
+  readonly agents?: readonly StepAgent[]
   readonly again?: boolean
 }): readonly StoredStep[] {
-  refuse([...agentProblems(agents), ...(steps ?? []).flatMap(fieldProblems)])
+  refuse([...agentProblems(agents ?? []), ...(steps ?? []).flatMap(fieldProblems)])
   const given = steps?.map(asStored)
   const list = stored.length > 0 ? stored : given ?? []
   refuse([
     ...((given ?? list).length === 0 ? ['There are no steps.'] : []),
     ...listProblems(given ?? []),
     // The others do not need their agents any more.
-    ...list.filter((step) => isOpen(step) || (again && step.state !== 'done'))
-      .flatMap((step) => needProblems(step, agents)),
+    ...list.filter((step) => agents && (isOpen(step) || (again && step.state !== 'done')))
+      .flatMap((step) => needProblems(step, agents!)),
   ])
   if (given && list === stored) checkSame(given, stored)
   return list
@@ -358,7 +416,8 @@ function needProblems({ id, assignee, verify, pass }: StoredStep, agents: readon
   ]
 }
 
-function agentProblems(agents: readonly StepAgent[]): string[] {
+/** What is wrong with these agents, whatever they are to do. */
+export function agentProblems(agents: readonly StepAgent[]): string[] {
   return [
     ...repeated(agents.map(({ name }) => name)).map((name) => `More than one agent goes by ${quoted(name)}.`),
     ...(agents.some(({ name }) => !name) ? ['There is an agent without a name.'] : []),
@@ -460,15 +519,7 @@ export function jsonCopy(value: unknown, what: string): unknown {
 }
 
 function fromStored(step: string, { code, message, cause }: StoredStepError): StepError {
-  if (cause === undefined) return new StepError(code, step, message)
-  const { name, message: why, code: causeCode, kind, httpStatus } = cause
-  const error = Object.assign(new Error(why), {
-    kind,
-    ...(name !== undefined ? { name } : {}),
-    ...(causeCode !== undefined ? { code: causeCode } : {}),
-    ...(httpStatus !== undefined ? { status: httpStatus } : {}),
-  })
-  return new StepError(code, step, message, { cause: error })
+  return new StepError(code, step, message, cause && { cause: storedCause(cause) })
 }
 
 // ---------------------------------------------------------------------------
@@ -481,6 +532,8 @@ export interface StepsChange {
    * list has all of its steps, in the order they are to be kept in.
    */
   readonly steps: readonly StoredStep[]
+  /** The calls that one run of an agent waits for, when it is that run that has got further. */
+  readonly calls?: readonly StepCall[]
   /**
    * Return only when this, and everything before it, would survive a power cut.
    * Otherwise it is enough that it survives the death of the process.
@@ -545,18 +598,30 @@ export interface RunStepsOptions {
    */
   readonly onUsage?: (usage: StepUsage) => void | Promise<void>
   /**
-   * Called in place of every tool, at the last moment: its input has been checked
-   * and `onToolCall` has allowed it. `run` is the tool itself, and what it is
-   * given is added to what the tool is told. It fails without beginning once the
-   * list has been stopped, or this has returned another result. Agents that are
-   * other programs use their own tools, which do not come through here.
+   * Called each time an agent begins with a step and knows nothing of the time before.
+   * That is not so when it goes on from where it was, or improves its result, unless
+   * it is another program. What this returns is put after what there is to do, in the
+   * first message, which is never shortened.
    */
-  readonly aroundTool?: (
-    call: StepToolCall,
-    run: (more?: Readonly<Record<string, unknown>>) => Promise<ToolResult<unknown>>,
-  ) => Promise<ToolResult<unknown>>
+  readonly beforeStep?: (beginning: StepBeginning) => Promise<string | undefined>
+  /**
+   * Asked about each call that has no result, when an agent goes on from where it was
+   * and before anything else is done about the call. Whatever this returns is what
+   * came of it, even when the tool is not there any more.
+   */
+  readonly cameOf?: (call: StepCall & Pick<StepToolGate, 'abortSignal'>) => Promise<StepCall['result']>
+  /** Asked before each tool call in place of the `onToolCall` of the agent, and bound by the same rules. */
+  readonly onToolCall?: (call: StepToolGate, context: ToolCallContext) => ToolCallDecision | Promise<ToolCallDecision>
+  /**
+   * Called in place of every tool, at the last moment: its input has been checked
+   * and `onToolCall` has allowed it. `run` is the tool itself. Agents that are other
+   * programs use their own tools, which do not come through here.
+   */
+  readonly aroundTool?: (call: StepToolCall, run: RunTool) => Promise<StepToolOutcome>
   /** Told whenever a step has come to another state and that is stored. An error it throws is ignored. */
   readonly onStep?: (step: StepStands) => void
+  /** Told when a step waits before it asks its model again, until `at`, and with nothing when that is over. */
+  readonly onWait?: (step: string, at?: number) => void
   readonly limits?: Partial<StepLimits>
   /** Keeps what the models of these steps are told, and how the steps go on. */
   readonly recording?: Recording

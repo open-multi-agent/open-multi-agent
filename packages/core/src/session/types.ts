@@ -16,9 +16,10 @@ import type {
   ZodSchema,
 } from '../types.js'
 import type { JournalSource } from './recording.js'
+import type { Step, StepStands } from './steps.js'
 import type { Words } from './store.js'
 
-export type { Words }
+export type { Step, StepStands, Words }
 
 // ---------------------------------------------------------------------------
 // Agents and tools
@@ -55,6 +56,8 @@ export type Decision =
 export interface ToolContext extends ToolUseContext {
   /** The name of the session. */
   readonly session: string
+  /** The step that it is for, in a list of steps. Its round is the one that the list was handed in with. */
+  readonly step?: string
   /**
    * The entry of the history this round began with. A round goes from the first
    * words to their answer. Words put in on the way do not begin another, but the
@@ -161,6 +164,13 @@ export type SessionAgent =
 /** An agent whose answers come to a `T`, if its `outputSchema` says so. */
 export type AgentFor<T> = SessionAgent & { readonly outputSchema?: ZodSchema<T> }
 
+/**
+ * An agent that does steps, each in a conversation of its own. It can be one that is
+ * a program of its own, too. Without `maxTurns` there is no limit to how long it gets,
+ * and nobody sees whether another program still does something, so that has `timeoutMs`.
+ */
+export type TeamAgent = SessionAgent & Pick<AgentConfig, 'backend' | 'timeoutMs'>
+
 // ---------------------------------------------------------------------------
 // Asks
 // ---------------------------------------------------------------------------
@@ -174,6 +184,8 @@ export interface Ask {
   readonly id: string
   /** The name of the session. */
   readonly session: string
+  /** The step that waits for it, if it is for one. */
+  readonly step?: string
   readonly tool: string
   /** What somebody agrees to, and word for word what is done then. */
   readonly plan: Plan
@@ -329,8 +341,8 @@ export interface SayOptions {
 /** What a session in the background is opened with. */
 export interface BackgroundOptions<T = unknown> {
   /**
-   * Left out, it is whatever agent the session has that starts it, but without the
-   * `outputSchema`, which is for the answers of that one.
+   * Left out, it is whatever agent the session has that starts it, or the one whose
+   * step it is for, but without the `outputSchema`, which is for the answers of that.
    */
   readonly agent?: AgentFor<T> | (() => AgentFor<T>)
   /** Left out, it is the one of the session that starts it. */
@@ -362,6 +374,27 @@ export interface DoOptions {
    * time, close the session instead.
    */
   readonly abortSignal?: AbortSignal
+}
+
+/** Who does the steps of a list. */
+export interface Team {
+  readonly agents: readonly TeamAgent[]
+  /**
+   * How many steps are done at the same time: 5 unless this says otherwise. One that
+   * waits for a person, or for what a person has agreed to, does not count.
+   */
+  readonly maxAtOnce?: number
+}
+
+/** What came of a list of steps. */
+export interface ListResult extends Omit<Result, 'structured'> {
+  /**
+   * The results of those steps that no other comes after, in the order of the list,
+   * with an empty line in between. When it is not `ok`, it has those that are done.
+   */
+  readonly output: string
+  /** How each step stands, in the order they were given. */
+  readonly steps: readonly StepStands[]
 }
 
 /** What came of a piece of work. */
@@ -404,6 +437,8 @@ interface FromBackground {
 
 /** A tool call that the model wants and that has no result yet. It may not have begun. */
 export interface PendingCall {
+  /** The step that it is for, if it is for one. */
+  readonly step?: string
   readonly callId: string
   readonly tool: string
   readonly input: unknown
@@ -427,6 +462,8 @@ export interface State {
    * are there until they have come to rest.
    */
   readonly calls: readonly PendingCall[]
+  /** The list of steps it works on, or the last one it did. Absent when it has never had one, or was started over since. */
+  readonly steps?: readonly StepStands[]
   readonly unread: readonly Said[]
   /** Used by this session in its whole life, also by calls that failed or were cancelled. */
   readonly spent: TokenUsage
@@ -440,6 +477,8 @@ export interface State {
 interface EntryOf<Kind extends string> {
   /** Its number for good. Later entries have higher ones, and none is used twice. */
   readonly id: number
+  /** The step of a list that it belongs to, if it belongs to one. */
+  readonly step?: string
   /** Milliseconds since the epoch. Words have the time they were said, not seen. */
   readonly at: number
   readonly kind: Kind
@@ -518,6 +557,8 @@ export type Entry =
       /** How many messages it stands for, apart from the summary before it, which it replaces. */
       readonly replaced: number
     }
+  /** A list of steps was handed in. With `again` it is the one from before, and something in it has been changed. */
+  | EntryOf<'steps'> & { readonly steps: readonly Step[]; readonly key?: string; readonly again?: true }
   /** Stopped by a person. */
   | EntryOf<'stopped'>
   /** From here on the model knows nothing of what came before, see {@link Session.startOver}. */
@@ -553,15 +594,19 @@ export type SessionEvent =
   | { readonly type: 'cut'; readonly why: 'said' | 'stopped' | 'retry' | 'failed' | 'closed' }
   /** The history has one more entry, and this is how {@link Session.history} returns it. */
   | { readonly type: 'entry'; readonly entry: Entry }
-  /** The round is over. */
+  /** The round is over, or all steps of a list are done. */
   | { readonly type: 'answer'; readonly output: string }
+  /** A step of a list is new, or has come to another state, or begins or ends to wait before it asks its model again. */
+  | { readonly type: 'step'; readonly step: StepStands }
   /** As the tool put it, see {@link ToolContext.progress}. */
-  | { readonly type: 'progress'; readonly callId: string; readonly tool: string; readonly text: string }
+  | { readonly type: 'progress'; readonly step?: string; readonly callId: string; readonly tool: string; readonly text: string }
   | {
       /** What one model call cost, also when it failed, was cancelled, or wrote a summary. */
       readonly type: 'usage'
       /** The name of the session. */
       readonly session: string
+      /** The step that it was for, if it was for one. */
+      readonly step?: string
       readonly model: string
       readonly tokens: TokenUsage
       /** The provider did not report all of it. */
@@ -681,6 +726,31 @@ export interface Session<T = unknown> {
   on(listener: (event: SessionEvent) => void): () => void
 }
 
+/**
+ * A session that does lists of steps which somebody has written down. Nobody listens
+ * in it: `say()`, `note()`, and `do()` with words fail, and store nothing.
+ */
+export interface TeamSession extends Session {
+  do(words: Words, options?: DoOptions): Promise<Result>
+  /**
+   * Do a list of steps, or go on with one. It returns when all of them are done, or
+   * when that has come to an end before, such as because one has failed. Then the
+   * same list again goes on with it: what was done stays done, and what failed is
+   * done from the start, together with what comes after it.
+   *
+   * There is one list at a time. With an `id` it is the same list whenever the `id` is
+   * the same. What is different in it counts for steps that are still to be begun.
+   * Without one it is the same when its steps are, apart from their titles and
+   * retries. When all of them are done already, nothing is done again, and the result
+   * says when that was. When a step kept taking the program down, handing the list in
+   * again does not set it going. But what was changed in it is kept for {@link goOn}.
+   *
+   * @throws StepListError when something is wrong with the list, or it is none to go
+   *   on with. Nothing has been stored or done then.
+   */
+  do(steps: readonly Step[], options?: Omit<DoOptions, 'data'>): Promise<ListResult>
+}
+
 // ---------------------------------------------------------------------------
 // Errors
 // ---------------------------------------------------------------------------
@@ -702,6 +772,10 @@ export type SessionErrorCode =
   | 'SESSION_STARTED_OVER'
   /** A piece of work was handed in with an id that words of `say()` or `note()` have already. */
   | 'SESSION_ID_TAKEN'
+  /** Not all steps of a list are done. The message has the reason of each that failed. */
+  | 'SESSION_STEPS_FAILED'
+  /** Something was said in a session that only does lists of steps. */
+  | 'SESSION_NOBODY_LISTENS'
   /** The agent cannot be used in a session, see the message. */
   | 'SESSION_AGENT_UNSUPPORTED'
   /** An answer to an ask that there never was. */

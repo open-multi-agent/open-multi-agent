@@ -126,6 +126,21 @@ describe('something that must not be done twice', () => {
     expect(log).toEqual(['about to a, b | disk', 'stored', 'begun b and over a', 'does b', 'stored'])
   })
 
+  it('has no mark at all when it was told before the first one could be stored', async () => {
+    const disk = gate()
+    const { log, commit, acts, act } = bench({ disk: () => disk.passed })
+    void commit(() => ({}), { flush: true })
+    const controller = new AbortController()
+    const outcomes = Promise.allSettled([
+      acts.begin('a', { once: true, abortSignal: controller.signal }, act('a')),
+      acts.begin('b', { once: true }, act('b')),
+    ])
+    controller.abort()
+    disk.open()
+    expect(await outcomes).toMatchObject([{ status: 'rejected', reason: { message: 'It was told to stop before it began.' } }, { status: 'fulfilled', value: 'b' }])
+    expect(log.slice(2, 4)).toEqual(['about to b | disk', 'stored'])
+  })
+
   it('begins all the same when it is told to stop while its second mark is being stored, which is never wrong', async () => {
     for (const how of ['begin', 'start'] as const) {
       const controller = new AbortController()

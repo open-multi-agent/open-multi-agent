@@ -1,0 +1,726 @@
+/**
+ * @fileoverview The lists of steps of a session, one at a time. The steps are done
+ * beside the loop of the session, like what somebody has agreed to: they have a life
+ * of their own, and the session hears of it when that is over.
+ */
+
+import { randomUUID } from 'node:crypto'
+import { classifyRunFailure } from '../observability/status.js'
+import type { LLMMessage, TokenUsage } from '../types.js'
+import { subtractUsage } from '../utils/usage.js'
+import type { Acts } from './acts.js'
+import type { Asks } from './asks.js'
+import type { CommitOptions } from './attempt.js'
+import { KEEPS_CRASHING, MAX_CRASHES, asError, fromStored, stoppedError } from './errors.js'
+import { Toolbox } from './live-agent.js'
+import { deadlyTool, goingOn, matchList, saidBy } from './list-match.js'
+import { together, type Change, type ChangeOptions, type Mirror } from './mirror.js'
+import type { Recording } from './recording.js'
+import { putTogether, runSteps, takeApart } from './step-engine.js'
+import { StepTools } from './step-tools.js'
+import {
+  agentProblems,
+  isOpen,
+  prepareSteps,
+  standsOf,
+  type Step,
+  type StepAgent,
+  type StepLimits,
+  type StepStands,
+  type StepsChange,
+  type StoredStep,
+} from './steps.js'
+import type {
+  CommitResult, NewEntry, Receipt, Splice, StepChange, StepRecord, StoredAsk, StoredStepRecord,
+} from './store.js'
+import { lostAfter, type About } from './tool-calls.js'
+import {
+  SessionError, type DoOptions, type ListResult, type PendingCall, type SessionEvent, type Team, type TeamAgent, type ToolContext,
+} from './types.js'
+import { cannotStore, isSame, jobKey, onlyLeaves, reasonOf, whileWanted, type GivenUp, type Job, type Waiting } from './work.js'
+
+const UNTIL = 'So nobody goes on with the list until somebody calls goOn(). What its steps say can be changed before that, by handing it in again.'
+const TAKEN = 'What has changed in the steps has been taken in, and goOn() goes on with that.'
+const NOT_WANTED = 'The list of steps it was for is not wanted any more.'
+
+/** What the receipt of its id says about a list of steps. That of other words says nothing. */
+export type ListReceipt =
+  | { readonly list: 'open' }
+  | { readonly list: 'done'; readonly at: number; readonly tokens: TokenUsage; readonly steps: readonly StoredStep[] }
+
+type Build = (kept: Mirror, receipt?: Receipt) => Change | undefined
+type Options = CommitOptions & Pick<ChangeOptions, 'key'>
+
+export interface ListsHost {
+  /** The name of the session. */
+  readonly session: string
+  readonly acts: Pick<Acts, 'begin'>
+  readonly asks: Asks
+  readonly limits: Omit<StepLimits, 'atOnce'>
+  kept(): Mirror
+  /** Store what somebody has asked for, for good. */
+  ask(build: Build, options?: Options): Promise<CommitResult | undefined>
+  commit(build: Build, options?: Options): Promise<CommitResult | undefined>
+  /** The change that sets the session going again, or nothing when it is not at rest. */
+  awake(kept: Mirror): Change | undefined
+  /** Set it going, which takes more when it was at rest. */
+  goOn(atRest: boolean): void
+  /** Nothing keeps the session from working. */
+  mayWork(): boolean
+  /** Stop the session, because there is something that nobody wants any more, unless there is nothing left of that. */
+  stop(giveUp: (kept: Mirror) => GivenUp | undefined): Promise<unknown>
+  /** See {@link Asks.withdrawal}. */
+  withdrawn(ids: readonly string[], note: string): Change
+  /** Used by now, by the session and all it has sent out. */
+  spent(): TokenUsage
+  /** Why this agent may not ask its model any more. */
+  refuse(agent: string): Error | undefined
+  /** Count what a model call has cost. */
+  pay(cost: Omit<SessionEvent & { type: 'usage' }, 'type' | 'session'>): Promise<void>
+  /** That session has this left to do, and goes on with it by itself. */
+  busy(job: Job): boolean
+  /** The journal of the session, if it has one. */
+  recording(): Recording | undefined
+  /** What a tool is told of the session. `over`: it has come to its end, or been told to. */
+  about(call: {
+    readonly callId: string
+    readonly tool: string
+    readonly step: string
+    readonly agent: TeamAgent | undefined
+    readonly round: number
+    readonly abortSignal: AbortSignal | undefined
+  }, over: () => boolean): Omit<About, 'round' | 'callId'> & Partial<ToolContext>
+  emit(event: SessionEvent): void
+  /** Something is different that is not stored. */
+  changed(): void
+}
+
+/** How a list ends, or comes to rest. */
+interface Ending {
+  readonly change: Change
+  /** Once that is stored: tell those who watch, and those who wait. */
+  tell(): void
+}
+
+interface Run {
+  /** Which list it is for. Another one can have taken its place while this one is still coming to rest. */
+  readonly round: number
+  readonly team: Team
+  readonly controller: AbortController
+  over?: Promise<void>
+}
+
+interface Waiter extends Waiting<ListResult> {
+  /** The list it waits for, see {@link Run}. */
+  readonly round: number
+  /** How that stood when it made room for another one, or was forgotten. */
+  last?: Omit<ListResult, 'ok' | 'error'>
+  settle(result: ListResult): void
+  fail(error: Error): void
+}
+
+export class Lists {
+  #team: Team
+  /** The steps being done. */
+  #run: Run | undefined
+  #waiters: readonly Waiter[] = []
+  /** When these steps ask their models again. */
+  readonly #retryAt = new Map<string, number>()
+  /** The state of each step that those who watch have been told last. */
+  readonly #told = new Map<string, StepStands['state']>()
+  /** The entry that the list was handed in with. */
+  #round = 0
+  /** How far the steps had got when they were last stored, to tell whether they have got any further. */
+  readonly #progress = new Map<string, unknown>()
+  /** The error behind `failed`, as it was thrown. */
+  #error: Error | undefined
+  /** Why a model call was not made, when that was for want of budget. */
+  #unaffordable: Error | undefined
+  readonly #tools: StepTools
+
+  constructor(private readonly host: ListsHost, team: Team) {
+    this.#team = checkTeam(team)
+    this.#tools = new StepTools({
+      session: host.session,
+      acts: host.acts,
+      asks: host.asks,
+      withdrawn: (ids, note) => host.withdrawn(ids, note),
+      kept: () => host.kept(),
+      commit: (build, options) => host.commit(build, options),
+      toolbox: (agent) => this.toolbox(agent),
+      round: () => this.#round,
+      about: (call, over) => host.about({ ...call, round: this.#round, agent: this.toolbox(call.agent)?.newest() }, over),
+    })
+  }
+
+  /** These do the steps from the next time on that the list is set going. */
+  replace(team: Team): void {
+    this.#team = checkTeam(team)
+  }
+
+  /** The tools of one of the agents, unless there is no such agent any more. Those at work have the tools they began with. */
+  toolbox(name: string): Toolbox | undefined {
+    const agent = [...this.#run?.team.agents ?? [], ...this.#team.agents].find((one) => one.name === name)
+    return agent && new class extends Toolbox { newest() { return agent } }()
+  }
+
+  /** Something is being done, or somebody waits. */
+  get isBusy(): boolean {
+    return this.#run !== undefined || this.#waiters.length > 0
+  }
+
+  // -------------------------------------------------------------------------
+  // Handing one in
+  // -------------------------------------------------------------------------
+
+  /** See `TeamSession.do`. @throws StepListError */
+  async do(given: readonly Step[], { id: key, abortSignal }: Omit<DoOptions, 'data'> = {}): Promise<ListResult> {
+    const agents = stepAgents(this.#team)
+    const steps = checked(given, agents)
+    const nothing = (why: unknown): ListResult =>
+      ({ ok: false, output: '', tokens: { input_tokens: 0, output_tokens: 0 }, steps: steps.map((step) => standsOf(step)), error: asError(why) })
+    const signals = abortSignal ? [abortSignal] : []
+    const unwanted = reasonOf(signals)
+    if (unwanted && onlyLeaves(unwanted)) throw unwanted
+    if (unwanted) return nothing(unwanted)
+    let known: ListResult | undefined
+    let waiter: Waiter | undefined
+    let isNew = false
+    let atRest = false
+    let last: Waiter['last']
+    const handedIn = this.host.ask((kept, receipt) => {
+      const earlier = receipt?.result as ListReceipt | undefined
+      if (receipt && !earlier?.list) {
+        throw new SessionError('SESSION_ID_TAKEN', `The id "${key}" belongs to something else that was said in this session, and not to a list of steps.`)
+      }
+      if (earlier?.list === 'done') known = resultOf(earlier.steps, earlier.tokens, { doneBefore: earlier.at })
+      if (known) return undefined
+      const { list } = kept
+      const match = matchList(list, steps, key)
+      const awake = this.host.awake(kept)
+      atRest = awake !== undefined
+      if (match.as === 'same') {
+        if (list!.state === 'done') known = resultOf(list!.steps.map(({ step }) => step), list!.tokens!, { doneBefore: list!.doneAt })
+        // It may be that nothing could be stored for a while, and then it is not at work.
+        return known ? undefined : awake
+      }
+      // Whoever is needed for what is still to be done has to be there.
+      prepareSteps({ stored: match.as === 'new' ? steps : match.steps.map(({ step }) => step), agents, again: match.as === 'held' })
+      if (match.as !== 'new') {
+        const edited = match.steps.some(({ step }, i) => !same(saidBy(step), saidBy(list!.steps[i]!.step)))
+        if (match.as === 'again') return together(awake, this.#goOn(kept, match.steps, edited))
+        const error = edited ? new SessionError(KEEPS_CRASHING, `${this.error!.message}\n${TAKEN}`) : this.error
+        known = resultOf(match.steps.map(({ step }) => step), subtractUsage(this.host.spent(), list!.before), { error })
+        const { steps: _steps, ...record } = list!
+        return edited ? { list: { ...record, edited }, steps: changed(list!.steps, match.steps) } : undefined
+      }
+      isNew = true
+      last = this.#last(kept)
+      // What became of the calls of the last one comes first, or it would pass for something that this one did.
+      return together(awake, this.#giveUp(kept), {
+        ...(key !== undefined ? { ...(receipt ? {} : { claim: key }), results: [{ key, result: { list: 'open' } satisfies ListReceipt }] } : {}),
+        entries: [asEntry(steps, key)],
+        newList: {
+          list: { id: key ?? randomUUID(), ...(key !== undefined ? { named: true } : {}), state: 'working', before: this.host.spent() },
+          steps: steps.map((step) => ({ step })),
+        },
+      })
+    }, {
+      key,
+      then: (result) => {
+        if (known) return this.tell()
+        if (isNew && result?.applied) {
+          for (const one of this.#waiters) one.last = last
+          this.#round = result.entries.at(-1)!
+          this.#told.clear()
+        }
+        this.#error = undefined
+        waiter = this.#wait()
+        this.tell()
+        this.host.goOn(atRest)
+      },
+    })
+    try {
+      await handedIn
+    } catch (error) {
+      if (cannotStore(error)) return nothing(error)
+      throw error
+    }
+    if (known) return known
+    return whileWanted(waiter!, signals, async () => {
+      // Somebody else who waits for it still wants it, so only this one is told that it is not done.
+      if (this.#waiters.some((other) => other !== waiter && other.why === undefined)) return this.#settling(waiter!.why!, [waiter!])()
+      // Another one may have taken its place while it was coming to rest, and that is for somebody else.
+      await this.host.stop((kept) => waiter!.round === this.#round ? this.#givenUp(kept) : undefined)
+    })
+  }
+
+  /** What goes with the list when nobody wants it any more. */
+  #givenUp(kept: Mirror): GivenUp {
+    const { jobs = [], state } = kept.list!
+    const asks = this.#waiting(kept)
+    const doing = asks.filter((id) => kept.asks.get(id)?.state === 'doing')
+    return {
+      asks,
+      doing,
+      // Whoever does what a person has agreed to may need them.
+      jobs: jobs.filter(({ key }) => !doing.some((ask) => key === jobKey.call(ask))),
+      ...(state === 'working' ? {} : { drop: { change: {}, tell: () => {} } }),
+    }
+  }
+
+  #wait(): Waiter {
+    let settle!: Waiter['settle']
+    let fail!: Waiter['fail']
+    const result = new Promise<ListResult>((resolve, reject) => { [settle, fail] = [resolve, reject] })
+    const leave = (): void => { this.#waiters = this.#waiters.filter((other) => other !== waiter) }
+    const waiter: Waiter = { round: this.#round, result, settle, fail, leave }
+    this.#waiters = [...this.#waiters, waiter]
+    return waiter
+  }
+
+  /** What the steps have asked a person about. */
+  #waiting(kept: Mirror): readonly string[] {
+    return [...kept.asks.values()].filter(({ step, round }) => step !== undefined && round === this.#round).map(({ id }) => id)
+  }
+
+  /** The list goes, or makes room for another one. */
+  #giveUp(kept: Mirror): Change {
+    return together({ entries: this.#tools.giveUp(kept.list?.steps.map(recordOf) ?? []) }, this.host.withdrawn(this.#waiting(kept), NOT_WANTED))
+  }
+
+  // -------------------------------------------------------------------------
+  // Going on, and coming to rest
+  // -------------------------------------------------------------------------
+
+  /** Go on with the list, if it is at rest. */
+  goOn(kept: Mirror): Change {
+    const { list } = kept
+    return list?.state === 'stopped' || list?.state === 'failed' ? this.#goOn(kept, goingOn(list.steps), list.edited === true) : {}
+  }
+
+  /** `edited`: they say something else than the history has of them. */
+  #goOn(kept: Mirror, steps: readonly StepRecord[], edited: boolean): Change {
+    const { steps: before, error: _error, edited: _edited, ...list } = kept.list!
+    const { kind, key, detail } = asEntry(steps.map(({ step }) => step), list.named ? list.id : undefined)
+    return {
+      list: { ...list, state: 'working' },
+      steps: changed(before, steps),
+      ...(edited ? { entries: [{ kind, key, detail: { ...detail, again: true } }] } : {}),
+    }
+  }
+
+  /** Somebody stops it. After a failure, too, it only goes on when somebody says so, and that is all there is to say of it. */
+  stop(kept: Mirror): Ending {
+    const { list } = kept
+    if (list?.state !== 'working' && list?.state !== 'failed') return { change: {}, tell: () => {} }
+    const { steps, error: _error, ...record } = list
+    return {
+      change: { list: { ...record, state: 'stopped' }, steps: this.#tools.stop(steps.map(recordOf)) },
+      tell: this.#settling(stoppedError()),
+    }
+  }
+
+  /** And gives it up for good. */
+  forget(kept: Mirror, error: Error): Ending {
+    const settle = this.#settling(error)
+    const last = this.#last(kept)
+    return {
+      change: together(this.#giveUp(kept), { newList: null }),
+      tell: () => {
+        for (const one of this.#waiters) one.last = last
+        this.#told.clear()
+        settle()
+      },
+    }
+  }
+
+  /** How the list stands, for those who still wait for it when it is not there any more. */
+  #last({ list }: Mirror): Waiter['last'] {
+    if (!list) return undefined
+    const { ok: _ok, ...stands } = resultOf(list.steps.map(({ step }) => step), subtractUsage(this.host.spent(), list.before), {})
+    return stands
+  }
+
+  /** End what is going on, and tell the tools why. Settles when that has come to rest. */
+  async halt(reason: Error): Promise<void> {
+    this.#run?.controller.abort(reason)
+    await this.#run?.over
+  }
+
+  /** One of its steps has others do these. The list is not done before they are. `round` says which list that was. */
+  sentOut({ list }: Mirror, jobs: readonly Job[], round: number): Change | undefined {
+    if (list === undefined || list.state === 'done' || round !== this.#round) return undefined
+    const { steps: _steps, ...record } = list
+    const more = jobs.filter((job) => !record.jobs?.some((other) => isSame(job, other)))
+    return more.length > 0 ? { list: { ...record, jobs: [...record.jobs ?? [], ...more] } } : undefined
+  }
+
+  /** What became of the tools that were told to stop, once they have come to rest. With `before` it was another program that told them. */
+  settle(before = false): Change {
+    return this.#tools.settle(this.host.kept().list?.steps.map(recordOf) ?? [], before)
+  }
+
+  /** Nothing can be stored any more. */
+  broken(error: Error): void {
+    void this.halt(error)
+    this.#settling(error)()
+  }
+
+  close(error: Error): void {
+    const waiters = this.#waiters
+    this.#waiters = []
+    for (const { fail } of waiters) fail(error)
+  }
+
+  /** Those who wait now are told that it is not done. */
+  #settling(error: Error, by = this.#waiters): () => void {
+    return () => {
+      const now = this.#last(this.host.kept())
+      this.#waiters = this.#waiters.filter((waiter) => !by.includes(waiter))
+      for (const { settle, why = error, last = now } of by) settle({ ...last!, ok: false, error: why })
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // Opening
+  // -------------------------------------------------------------------------
+
+  /**
+   * Take up what another program has left. `crashed`: it did not put it down
+   * properly. Each step that was at work then is counted on its own, because others
+   * may get on while one takes the program down again and again.
+   */
+  async open(crashed: boolean, waits: (callIds: readonly string[]) => Promise<boolean>): Promise<void> {
+    const { list } = this.host.kept()
+    if (list === undefined) return
+    this.#round = (await this.host.kept().newest(({ kind, detail }) => kind === 'steps' && !detail?.['again']))?.id ?? 0
+    for (const { step } of list.steps) this.#told.set(step.id, step.state)
+    const counted: StepRecord[] = []
+    if (crashed && list.state === 'working') {
+      for (const record of list.steps.map(recordOf)) {
+        const { step, calls = [], crashes = 0 } = record
+        if (step.state !== 'working' && step.state !== 'asking') continue
+        // A person may take days, and that is not the fault of the step.
+        const open = calls.filter(({ given }) => !given)
+        const others = open.filter(({ askId }) => askId === undefined || !this.host.kept().asks.has(askId)).map(({ callId }) => callId)
+        if (open.length > 0 && (others.length === 0 || await waits(others))) continue
+        counted.push({ ...record, crashes: crashes + 1 })
+      }
+    }
+    const deadly = counted.filter(({ crashes }) => crashes! >= MAX_CRASHES).map(({ step }) => `"${step.id}"`)
+    const error = deadly.length > 0 ? new SessionError(KEEPS_CRASHING, `The program died ${MAX_CRASHES} times in a row while it worked on `
+      + `${deadly.length > 1 ? 'these steps' : 'the same step'}: ${deadly.join(', ')}. ${UNTIL}`) : undefined
+    // A change replaces a step as a whole, so each has to have both: what became of its calls, and the count.
+    const settled = this.settle(true)
+    const steps = counted.map((one) => ({ ...one, ...settled.steps?.find(({ step }) => step.id === one.step.id), crashes: one.crashes }))
+    const ending = error && this.#failed(this.host.kept(), error)
+    await this.host.commit(() => ({
+      ...settled,
+      ...ending?.change,
+      steps: [...steps, ...settled.steps?.filter(({ step }) => !steps.some((one) => one.step.id === step.id)) ?? []],
+    }), { then: () => ending?.tell() })
+  }
+
+  // -------------------------------------------------------------------------
+  // At work
+  // -------------------------------------------------------------------------
+
+  /** Get going, unless it is already or there is nothing to do. */
+  kick(): void {
+    const { list } = this.host.kept()
+    if (list?.state !== 'working' || this.#run || !this.host.mayWork()) return
+    if (list.steps.some(({ step }) => isOpen(step))) {
+      const run: Run = { round: this.#round, team: this.#team, controller: new AbortController() }
+      this.#run = run
+      run.over = this.#work(run).finally(() => {
+        this.#run = undefined
+        this.#retryAt.clear()
+        this.kick()
+      })
+    } else if (this.#ending(this.host.kept(), list.steps)) void this.#conclude().catch(() => {})
+  }
+
+  async #work(run: Run): Promise<void> {
+    const { host } = this
+    const { team, team: { maxAtOnce }, controller: { signal: abortSignal } } = run
+    try {
+      // Unless this has been done, as a rule because the store has failed then.
+      await host.commit(() => this.settle())
+      const stored = this.stored()
+      for (const { id, progress } of stored) this.#progress.set(id, progress)
+      const { error } = await runSteps({
+        agents: stepAgents(team),
+        stored,
+        abortSignal,
+        limits: { ...host.limits, ...(maxAtOnce !== undefined ? { atOnce: maxAtOnce } : {}) },
+        save: (change) => this.#save(run, change),
+        recording: host.recording(),
+        beforeModelCall: ({ agent, step }) => {
+          this.#unaffordable = host.refuse(agent)
+          const why = this.#unaffordable ?? this.#deadly(step)
+          if (why) throw why
+        },
+        onUsage: ({ step, agent, model = agent, usage: tokens, estimated }) => host.pay({ step, model, tokens, estimated }),
+        beforeStep: (beginning) => this.#tools.before(beginning),
+        cameOf: (call) => this.#tools.cameOf(call),
+        onToolCall: (call, context) => this.#tools.decide(call, context),
+        aroundTool: (call, make) => this.#tools.make(call, make),
+        onWait: (step, at) => {
+          if (at === undefined) this.#retryAt.delete(step)
+          else this.#retryAt.set(step, at)
+          if (abortSignal.aborted) return
+          host.emit({ type: 'step', step: this.stands().find(({ id }) => id === step)! })
+          host.changed()
+        },
+      })
+      // Whoever ended it has stored that, and sees to the rest.
+      if (error && !abortSignal.aborted) await this.#conclude(error)
+    } catch (thrown) {
+      // Something is wrong with what was stored, such as a step for an agent that is not there any more.
+      if (!abortSignal.aborted) await this.#conclude(asError(thrown)).catch(() => {})
+    }
+  }
+
+  /** Store how far it has got, with all that it means. */
+  async #save({ round }: Run, { steps, calls, flush }: StepsChange): Promise<void> {
+    let ending: Ending | undefined
+    await this.host.commit((kept) => {
+      const { list } = kept
+      if (list === undefined || this.#round !== round) throw new Error('This list was given up.')
+      const entries: NewEntry[] = []
+      const left: string[] = []
+      const changes = steps.map((step): StepChange => {
+        const before = list.steps.find((one) => one.step.id === step.id)!
+        const { rest, talks } = takeApart(step.progress)
+        const { progress: _progress, ...says } = step
+        let record: StepRecord = { ...recordOf(before), step: { ...says, ...(rest !== undefined ? { progress: rest } : {}) } }
+        if (calls && calls[0]?.step === step.id) {
+          const told = this.#tools.store(record, calls)
+          entries.push(...told.entries)
+          left.push(...told.left)
+          record = { ...record, calls: told.calls, ...(told.did ? { did: true } : {}), lost: lostAfter(record.lost, told.entries) }
+        }
+        if (step.progress !== undefined && step.progress !== this.#progress.get(step.id)) record = { ...record, crashes: undefined }
+        if (!isOpen(step)) {
+          record = { step: record.step, ...(record.did ? { did: true } : {}) }
+          if (step.state === 'done') entries.push({ kind: 'answer', step: step.id, words: step.output })
+        }
+        return { ...record, talks: difference(before.talks, talks) }
+      })
+      ending = list.state === 'working'
+        ? this.#ending(kept, list.steps.map((one) => changes.find(({ step }) => step.id === one.step.id) ?? one)) : undefined
+      return together({ steps: changes, entries }, this.host.withdrawn(left, 'The step that asked for it goes on without it.'), ending?.change)
+    }, {
+      // Nor may what somebody is told has come of the list be taken back.
+      flush: flush || (this.#waiters.length > 0 && !steps.some(isOpen)),
+      then: () => {
+        for (const step of steps) this.#progress.set(step.id, step.progress)
+        if (calls) this.#tools.forget(calls)
+        this.tell()
+        ending?.tell()
+      },
+    })
+  }
+
+  /** Store that it is over, or that it cannot go on for this reason. */
+  async #conclude(why?: Error): Promise<void> {
+    let ending: Ending | undefined
+    await this.host.commit((kept) => {
+      if (kept.list?.state !== 'working') return undefined
+      // There is budget again since it was refused, so it goes on.
+      if (why && why === this.#unaffordable && !this.host.refuse('')) return undefined
+      ending = why ? this.#failed(kept, why) : this.#ending(kept, kept.list.steps)
+      return ending?.change
+    }, { flush: this.#waiters.length > 0, then: () => ending?.tell() })
+  }
+
+  /** What it means that the steps stand like this, if that is the end. What was sent out for them has to be over as well. */
+  #ending(kept: Mirror, steps: readonly StepRecord[]): Ending | undefined {
+    const stored = steps.map(({ step }) => step)
+    if (stored.some(isOpen)) return undefined
+    if (stored.some(({ state }) => state !== 'done')) return this.#failed(kept, stepsFailed(stored))
+    const { steps: _steps, ...list } = kept.list!
+    if (list.jobs?.some((job) => this.host.busy(job))) return undefined
+    const at = Date.now()
+    const tokens = subtractUsage(this.host.spent(), list.before)
+    const bare = stored.map(({ progress: _progress, ...step }) => step)
+    const result = resultOf(bare, tokens, {})
+    const by = this.#waiters
+    return {
+      change: {
+        list: { ...list, state: 'done', doneAt: at, tokens },
+        ...(list.named ? { results: [{ key: list.id, result: { list: 'done', at, tokens, steps: bare } satisfies ListReceipt }] } : {}),
+      },
+      tell: () => {
+        this.host.emit({ type: 'answer', output: result.output })
+        this.#waiters = this.#waiters.filter((waiter) => !by.includes(waiter))
+        for (const { settle } of by) settle(result)
+      },
+    }
+  }
+
+  #failed(kept: Mirror, error: Error): Ending {
+    const { steps: _steps, ...list } = kept.list!
+    const settle = this.#settling(error)
+    return {
+      change: { list: { ...list, state: 'failed', error: classifyRunFailure(error, { kind: 'callback' }).errorInfo } },
+      tell: () => {
+        this.#error = error
+        this.host.emit({ type: 'error', error })
+        settle()
+      },
+    }
+  }
+
+  /** Its tools have taken the program down too often, and the model would only want them again. */
+  #deadly(id: string): Error | undefined {
+    const record = this.host.kept().list?.steps.find(({ step }) => step.id === id)
+    const tool = record && deadlyTool(record)
+    return tool === undefined ? undefined : new SessionError(KEEPS_CRASHING, `The program died ${MAX_CRASHES} times while the tool "${tool}" `
+      + `was at work for step "${id}". ${UNTIL}`)
+  }
+
+  // -------------------------------------------------------------------------
+  // Telling
+  // -------------------------------------------------------------------------
+
+  heard(asks: readonly StoredAsk[]): void {
+    this.#tools.heard(asks)
+  }
+
+  /** Tell of the steps that have come to another state. */
+  tell(): void {
+    for (const step of this.stands()) {
+      if (this.#told.get(step.id) === step.state) continue
+      this.#told.set(step.id, step.state)
+      this.host.emit({ type: 'step', step })
+    }
+  }
+
+  /** The steps as `runSteps()` takes them, with how far they have got. */
+  stored(): readonly StoredStep[] {
+    return this.host.kept().list?.steps.map(({ step: { progress, ...step }, talks }): StoredStep =>
+      progress === undefined ? step : { ...step, progress: putTogether(progress, talks) }) ?? []
+  }
+
+  /** How each step stands. */
+  stands(): readonly StepStands[] {
+    return this.host.kept().list?.steps.map(({ step }) => {
+      const retryAt = this.#retryAt.get(step.id)
+      return { ...standsOf(step), ...(retryAt !== undefined ? { retryAt } : {}) }
+    }) ?? []
+  }
+
+  /** The tool calls of its steps that have no result. */
+  calls(): readonly PendingCall[] {
+    return this.host.kept().list?.steps.flatMap(({ step: { id }, calls = [] }) => calls.flatMap(({ callId, tool, input, given }) =>
+      given === undefined ? { step: id, callId, tool, input } : [])) ?? []
+  }
+
+  get error(): Error | undefined {
+    const { list } = this.host.kept()
+    return list?.state === 'failed' ? this.#error ?? (list.error && fromStored(list.error)) : undefined
+  }
+
+  /** What there is to say about it as a whole. Nothing when there is no list, or nothing left to do. */
+  doing(): 'working' | 'waiting' | 'stopped' | 'failed' | undefined {
+    const { list, asks } = this.host.kept()
+    if (list === undefined || list.state === 'done') return undefined
+    if (list.state !== 'working') return list.state
+    const steps = list.steps.map(({ step }) => step)
+    const ready = ({ state, dependsOn = [] }: StoredStep): boolean =>
+      state === 'waiting' && dependsOn.every((id) => steps.find((step) => step.id === id)!.state === 'done')
+    if (!steps.some(({ state }) => state === 'asking') || steps.some((step) => step.state === 'working' || ready(step))) return 'working'
+    return [...asks.values()].some(({ step, state }) => step !== undefined && state === 'doing') ? 'working' : 'waiting'
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------
+
+function checkTeam(team: Team): Team {
+  const { agents, maxAtOnce = 1 } = team
+  const problems = [
+    ...(agents.length === 0 ? ['There is no agent in it.'] : agentProblems(stepAgents(team))),
+    ...(maxAtOnce >= 1 ? [] : [`maxAtOnce has to be 1 or more, and not ${maxAtOnce}.`]),
+  ]
+  if (problems.length > 0) throw new SessionError('SESSION_AGENT_UNSUPPORTED', `This team cannot do any steps. ${problems.join(' ')}`)
+  return team
+}
+
+/**
+ * As far as the steps themselves are concerned. Whether everybody is there that they
+ * need only matters for those that are still to be done. But when something is wrong
+ * anyway, all of it is said at once.
+ */
+function checked(steps: readonly Step[], agents: readonly StepAgent[]): readonly StoredStep[] {
+  try {
+    return prepareSteps({ steps })
+  } catch {
+    return prepareSteps({ steps, agents })
+  }
+}
+
+/** Without what each says of its tool calls, because that is asked for where a person can be asked as well. */
+function stepAgents({ agents }: Team): readonly StepAgent[] {
+  return agents.map(({ onToolCall: _onToolCall, ...agent }) => agent)
+}
+
+function recordOf({ talks: _talks, ...record }: StepRecord & Partial<Pick<StoredStepRecord, 'talks'>>): StepRecord {
+  return record
+}
+
+/** What the steps come to. Of those that others come after, the others have made something already. */
+function resultOf(
+  steps: readonly StoredStep[], tokens: TokenUsage, more: Pick<ListResult, 'error' | 'doneBefore'>,
+): ListResult {
+  const used = new Set(steps.flatMap(({ dependsOn = [] }) => dependsOn))
+  return {
+    ok: more.error === undefined,
+    output: steps.flatMap(({ id, state, output }) => state === 'done' && !used.has(id) && output ? output : []).join('\n\n'),
+    tokens,
+    steps: steps.map((step) => standsOf(step)),
+    ...more,
+  }
+}
+
+function stepsFailed(steps: readonly StoredStep[]): Error {
+  const skipped = steps.filter(({ state }) => state === 'skipped').map(({ id }) => `"${id}"`)
+  return new SessionError('SESSION_STEPS_FAILED', [
+    'Not all of the steps are done.',
+    ...steps.flatMap(({ state, error }) => state === 'failed' ? error!.message : []),
+    ...(skipped.length > 0 ? [`Not begun because of that: ${skipped.join(', ')}.`] : []),
+  ].join('\n'))
+}
+
+/** For the history. */
+function asEntry(steps: readonly StoredStep[], key: string | undefined) {
+  return { kind: 'steps', ...(key !== undefined ? { key } : {}), detail: { steps: steps.map(saidBy) } } as const
+}
+
+/** Those that are not what they were. Of one that begins from the start, the conversations go. */
+function changed(before: readonly StoredStepRecord[], steps: readonly StepRecord[]): readonly StepChange[] {
+  return steps.flatMap((one, i): StepChange | [] => {
+    const { talks, ...record } = before[i]!
+    if (same(one, record)) return []
+    return one.step.progress === undefined ? { ...one, talks: talks.map((_, run) => ({ run, from: 0, items: [] })) } : one
+  })
+}
+
+function same(one: unknown, other: unknown): boolean {
+  return JSON.stringify(one) === JSON.stringify(other)
+}
+
+/** Messages are never changed in place, so the same object is the same message. */
+function difference(
+  kept: readonly (readonly LLMMessage[])[], reached: readonly (readonly LLMMessage[])[],
+): readonly (Splice<LLMMessage> & { readonly run: number })[] {
+  return Array.from({ length: Math.max(kept.length, reached.length) }, (_, run) => {
+    const [before, now] = [kept[run] ?? [], reached[run] ?? []]
+    let from = 0
+    while (from < before.length && before[from] === now[from]) from++
+    return { run, from, items: now.slice(from), whole: from === before.length && from === now.length }
+  }).flatMap(({ whole, ...splice }) => whole ? [] : splice)
+}

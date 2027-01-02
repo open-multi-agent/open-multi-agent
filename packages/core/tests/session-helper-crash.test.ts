@@ -352,6 +352,29 @@ describe('a program that ends over and over', () => {
     expect(asked).toBe(expected)
   })
 
+  it('does not do for ever what somebody has agreed to and it cannot bear, and asks that one once more', async () => {
+    let sent = 0
+    const agent: SessionAgent = {
+      name: 'p',
+      model: 'scripted-1',
+      adapter: scripted(async function* (n) { yield 'well'; return n === 0 ? { calls: [['send']] } : {} }),
+      customTools: [tool('send', () => { sent++; return new Promise(() => {}) }, { repeatable: true })],
+      onToolCall: () => ({ action: 'suspend' }),
+    }
+    let lives = 0
+    for await (const { oma } of programs(new World(), agent)) {
+      const ask = async (): Promise<Ask | undefined> => (await oma.asks()).items[0]
+      if (++lives === 1) {
+        await until('somebody is asked', ask)
+        await oma.approve((await ask())!.id)
+      }
+      await until('it is sent, or somebody is asked once more', async () => sent === lives || (await ask())?.state === 'unsure')
+      if (sent < lives) break
+      if (lives > 9) throw new Error('It goes on like that for ever.')
+    }
+    expect(sent).toBe(5)
+  })
+
   it('is at fault all the same when something else was at work as well', async () => {
     const world = new World()
     let asked = 0

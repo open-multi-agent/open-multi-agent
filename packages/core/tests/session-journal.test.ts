@@ -8,10 +8,11 @@ import { describe, expect, it } from 'vitest'
 import { InMemoryRunJournal, verifyRun, type RunEvent, type RunJournal } from '../src/index.js'
 import { Recording } from '../src/session/recording.js'
 import { conversationsIn, runSteps } from '../src/session/step-engine.js'
+import type { StepsChange } from '../src/session/steps.js'
 import type { Ask, SessionAgent, SessionEvent } from '../src/session/types.js'
 import { agentFor, answer, atRest, resultsIn, stored, tool, until, use } from './helpers/session-kit.js'
 import { useLab } from './helpers/session-lab.js'
-import { Shelf, about, step } from './helpers/session-steps-kit.js'
+import { Shelf, about, progressOf, step } from './helpers/session-steps-kit.js'
 
 const lab = useLab()
 const ofType = <T extends RunEvent['type']>(events: readonly RunEvent[], type: T): Extract<RunEvent, { type: T }>[] =>
@@ -142,6 +143,38 @@ describe('the journal of a session', () => {
     expect(ofType(events, 'plan/set').map(({ attempt, tasks }) => [attempt, tasks.map(({ taskId }) => taskId)])).toEqual([[1, ['a', 'b', 'c']], [2, ['a', 'b', 'c']]])
     expect(ofType(events, 'task/status').filter(({ status }) => status === 'completed').map(({ taskId }) => taskId).sort()).toEqual(['a', 'b', 'c'])
     expect([...new Set(ofType(events, 'llm/request').map(({ taskId, agentName }) => `${taskId} ${agentName}`))].sort()).toEqual(['a p', 'b q', 'c p'])
+  })
+
+  it('has what is said to an agent whose result is not accepted, and where the rest of its conversation came from', async () => {
+    const model = await lab.model((messages) => {
+      const { role, used, prompt } = about(messages)
+      if (role === 'verifying') return answer(JSON.stringify({ accept: prompt.includes('better'), critique: 'too short' }))
+      return role === 'improving' ? answer('better') : used === 0 ? use(['work']) : answer('first')
+    })
+    const journal = new InMemoryRunJournal()
+    const shelf = new Shelf()
+    const agents = ['p', 'q'].map((name) => agentFor(model, { name, customTools: [tool('work', () => 'found')] }))
+    const stop = new AbortController()
+    const go = async (more: object): Promise<void> => {
+      const { stored: steps } = shelf
+      const recording = await Recording.open({ journal, enforceLineage: true }, 'main', conversationsIn(steps), (error) => { throw error })
+      await runSteps({ agents, stored: steps, save: shelf.save, recording, ...more })
+      await recording!.close('ok')
+    }
+    // The program ends before the agent hears of it.
+    await go({
+      steps: [step('a', { verify: { by: ['q'] } })], abortSignal: stop.signal,
+      save: (change: StepsChange) => { shelf.save(change); if (progressOf(shelf.of('a')!).done === 2) stop.abort(new Error('enough')) },
+    })
+    expect(model.requests).toHaveLength(3)
+    await go({})
+    expect(shelf.of('a')).toMatchObject({ state: 'done', output: 'better' })
+    expect(model.requests).toHaveLength(5)
+    expect(await verifyRun(journal)).toMatchObject(FINE)
+    const said = ofType(await journal.readFrom(0), 'user/message').filter(({ agentName, message }) => agentName === 'p' && message.content.some(({ type }) => type === 'text'))
+    expect(said.map(({ attempt, origin, message }) => [attempt, origin, message.content.map((block) => block.type === 'text' ? block.text.split('\n')[0] : '')])).toEqual([
+      [1, 'input', ['# Task: a']], [2, 'input', ['## Reviewer critiques to address']],
+    ])
   })
 
   it('does not hold up a session when it cannot be written', async () => {

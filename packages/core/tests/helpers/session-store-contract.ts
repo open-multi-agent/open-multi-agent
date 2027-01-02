@@ -8,7 +8,9 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import type { NewAsk, NewEntry, SessionChange, SessionStore } from '../../src/session/store.js'
+import type {
+  ListRecord, NewAsk, NewEntry, SessionChange, SessionStore, StepChange, StepRecord,
+} from '../../src/session/store.js'
 import type { InFlightTaskCheckpoint, LLMMessage } from '../../src/types.js'
 import { applied, history } from './session-store-kit.js'
 
@@ -548,6 +550,86 @@ export function runSessionStoreContractSuite(
     })
 
     // -----------------------------------------------------------------------
+    // Lists of steps
+    // -----------------------------------------------------------------------
+
+    const list = (more: Partial<ListRecord> = {}): ListRecord =>
+      ({ id: 'l-1', named: true, state: 'working', before: { input_tokens: 1, output_tokens: 2 }, ...more })
+    const step = (id: string, more: Partial<StepRecord> = {}): StepRecord =>
+      ({ step: { id, title: `The ${id}`, description: 'do it', assignee: 'p', state: 'waiting' }, ...more })
+
+    it('keeps one list of steps in their order, and overwrites only what a change names', async () => {
+      const names = ['z', AWKWARD[2]!, 'a']
+      await store.commit([{ session: 's', newList: { list: list(), steps: names.map((id) => step(id)) } }, { session: 'other' }])
+      const call = { callId: 'c', agent: 'p', tool: 'send', input: { ['__proto__']: 1 } }
+      const working = step(names[1]!, { crashes: 2, calls: [call], did: true, lost: ['send'] })
+      await store.commit([{ session: 's', steps: [working] }])
+      const jobs = [{ session: 's/b', key: 'words w-1' }]
+      await store.commit([{ session: 's', list: list({ state: 'stopped', jobs }) }])
+      const all = names.map((id) => ({ ...step(id), talks: [] }))
+      expect((await store.load('s'))!.list).toEqual({ ...list({ state: 'stopped', jobs }), steps: [all[0], { ...working, talks: [] }, all[2]] })
+      // A step is replaced as a whole.
+      await store.commit([{ session: 's', steps: [step(names[1]!)] }])
+      expect((await store.load('s'))!.list!.steps).toEqual(all)
+      expect(await store.load('other')).not.toHaveProperty('list')
+    })
+
+    it('keeps each conversation of a step message by message', async () => {
+      const talks = async (): Promise<unknown> => (await store.load('s'))!.list!.steps.map((one) =>
+        one.talks.map((talk) => talk.map(({ content }) => content.map((block) => block.type === 'text' ? block.text : block.type).join())))
+      const change = (id: string, ...spliced: NonNullable<StepChange['talks']>): SessionChange => ({ session: 's', steps: [{ ...step(id), talks: spliced }] })
+      await store.commit([{ session: 's', newList: { list: list(), steps: [step('a'), step('b')] } }])
+      await store.commit([change('a', { run: 0, from: 0, items: [text('user', 'one'), text('assistant', LONG)] })])
+      await store.commit([change('b', { run: 0, from: 0, items: [text('user', 'of b')] }), change('a', { run: 0, from: 2, items: [text('user', 'three')] })])
+      expect(await talks()).toEqual([[['one', LONG, 'three']], [['of b']]])
+      // Another one begins while the first is over, and is cut short in the middle.
+      await store.commit([change('a', { run: 0, from: 0, items: [] }, { run: 2, from: 0, items: [text('user', 'x'), text('assistant', 'y')] })])
+      await store.commit([change('a', { run: 2, from: 1, items: [text('assistant', 'z')] })])
+      const [a, b] = await talks() as string[][][]
+      expect([a!.map((talk) => talk ?? []), b]).toEqual([[[], [], ['x', 'z']], [['of b']]])
+      // What a change does not mention stays, also when the step is another one by then.
+      await store.commit([{ session: 's', steps: [step('b', { did: true })] }])
+      expect((await talks() as unknown[])[1]).toEqual([['of b']])
+    })
+
+    it('puts another list in the place of one, or none, and leaves nothing of it', async () => {
+      await store.commit([{ session: 's', newList: { list: list(), steps: [step('a'), step('b')] } }])
+      await store.commit([{ session: 's', steps: [{ ...step('a'), talks: [{ run: 0, from: 0, items: [text('user', 'old')] }] }] }])
+      await store.commit([{ session: 's', newList: { list: list({ id: 'l-2' }), steps: [step('a')] } }])
+      expect((await store.load('s'))!.list).toEqual({ ...list({ id: 'l-2' }), steps: [{ ...step('a'), talks: [] }] })
+      await store.commit([{ session: 's', newList: null }])
+      expect(await store.load('s')).not.toHaveProperty('list')
+    })
+
+    it('has something left to do in a session whose list is not done, whatever keeps it', async () => {
+      const unfinished = async (): Promise<string[]> => (await store.sessions({ unfinished: true })).map((record) => record.name)
+      await store.commit([{ session: 's', newList: { list: list(), steps: [step('a')] } }])
+      for (const [state, left] of [['working', ['s']], ['stopped', ['s']], ['failed', ['s']], ['done', []]] as const) {
+        await store.commit([{ session: 's', list: list({ state }) }])
+        expect([state, await unfinished()]).toEqual([state, left])
+      }
+    })
+
+    it('stores nothing of a change that does not fit the list', async () => {
+      await store.commit([{ session: 's', newList: { list: list(), steps: [step('a')] } }, { session: 'none' }])
+      const before = await everything('s', 'none')
+      const bad: Record<string, SessionChange> = {
+        'a list where there is none': { session: 'none', list: list() },
+        'a step where there is no list': { session: 'none', steps: [step('a')] },
+        'a step that is not in the list': { session: 's', steps: [step('a', { crashes: 1 }), step('b')] },
+        'two steps with the same id': { session: 's', newList: { list: list({ id: 'l-2' }), steps: [step('a'), step('a')] } },
+        'a gap in a conversation': { session: 's', steps: [{ ...step('a'), talks: [{ run: 0, from: 1, items: [text('user', 'x')] }] }] },
+        'something in a step that JSON cannot hold': { session: 's', steps: [step('a', { calls: [{ callId: 'c', agent: 'p', tool: 't', input: new Map() }] })] },
+        'something in a conversation that JSON cannot hold': { session: 's', steps: [{ ...step('a'), talks: [{ run: 0, from: 0, items: [{ role: 'user', content: [new Map() as never] }] }] }] },
+      }
+      for (const [what, change] of Object.entries(bad)) {
+        await expect(store.commit([{ session: 's', entries: [said('before')] }, change]), what)
+          .rejects.toMatchObject({ name: 'SessionStoreError', code: 'SESSION_STORE_INVALID' })
+        expect(await everything('s', 'none'), what).toEqual(before)
+      }
+    })
+
+    // -----------------------------------------------------------------------
     // Where the loop is
     // -----------------------------------------------------------------------
 
@@ -749,6 +831,14 @@ export function runSessionStoreContractSuite(
 
     const { reopen } = options
     if (reopen) {
+      it('has a list and its conversations after it was closed and opened again', async () => {
+        await store.commit([{ session: 's', newList: { list: list(), steps: [step('b'), step('a')] } }])
+        await store.commit([{ session: 's', steps: [{ ...step('a', { crashes: 1 }), talks: [{ run: 1, from: 0, items: [text('user', LONG), text('assistant', 'x')] }] }] }])
+        const before = await everything('s')
+        store = await reopen(store)
+        expect(await everything('s')).toEqual(before)
+      })
+
       it('has everything after it was closed and opened again', async () => {
         const state = { taskId: 't', assignee: 'a', phase: 'awaiting_model', turns: 1, tokenUsage: { input_tokens: 0, output_tokens: 0 } } as const
         const first = applied(await store.commit([

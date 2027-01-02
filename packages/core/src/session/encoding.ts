@@ -13,6 +13,7 @@ import {
   SessionStoreError,
   type EntryKind,
   type Lineage,
+  type ListRecord,
   type LoopState,
   type NewAsk,
   type NewQueued,
@@ -21,6 +22,7 @@ import {
   type SessionRecord,
   type SessionState,
   type Splice,
+  type StepRecord,
   type StoredAsk,
   type StoredEntry,
   type StoredQueued,
@@ -105,6 +107,25 @@ export interface EncodedAct {
   readonly system: string
 }
 
+export interface EncodedList {
+  /** There is more to do, or there would be if somebody said to go on. */
+  readonly unfinished: number
+  readonly value: string
+}
+
+export interface EncodedStep {
+  readonly id: string
+  readonly value: string
+}
+
+/** A conversation of a step, from this message on. */
+export interface EncodedTalk {
+  readonly step: string
+  readonly run: number
+  readonly from: number
+  readonly items: readonly string[]
+}
+
 export interface EncodedChange {
   readonly session: string
   readonly parent: string | null
@@ -122,6 +143,12 @@ export interface EncodedChange {
   readonly asks: readonly EncodedAskChange[]
   readonly acts: readonly EncodedAct[]
   readonly over: readonly string[]
+  /** Absent: the same list as before. `null`: none any more. */
+  readonly newList?: (EncodedList & { readonly steps: readonly EncodedStep[] }) | null
+  /** `null`: as it was. */
+  readonly list: EncodedList | null
+  readonly steps: readonly EncodedStep[]
+  readonly talks: readonly EncodedTalk[]
 }
 
 export const INITIAL_STATE: EncodedState = {
@@ -286,7 +313,33 @@ export function encodeChange(change: SessionChange, now: number): EncodedChange 
       id: encodeText(id, 'act.id'), begun: begun ? 1 : 0, tries: count(tries, 'act.tries'), system: encodeText(system, 'act.system'),
     })),
     over: (change.over ?? []).map((id) => encodeText(id, 'over')),
+    ...(change.newList === undefined ? {} : {
+      newList: change.newList && { ...encodeList(change.newList.list), steps: encodeSteps(change.newList.steps) },
+    }),
+    list: change.list ? encodeList(change.list) : null,
+    steps: (change.steps ?? []).map(encodeStep),
+    talks: (change.steps ?? []).flatMap(({ step, talks = [] }) => talks.map(({ run, from, items }) => ({
+      step: encodeText(step.id, 'step.id'),
+      run: count(run, 'talks.run'),
+      from: count(from, 'talks.from'),
+      items: items.map((item, i) => encode(item, `talks.items[${i}]`)),
+    }))),
   }
+}
+
+function encodeList(list: ListRecord): EncodedList {
+  return { unfinished: list.state === 'done' ? 0 : 1, value: encode(list, 'list') }
+}
+
+function encodeSteps(steps: readonly StepRecord[]): readonly EncodedStep[] {
+  const ids = steps.map(({ step }) => step.id)
+  const twice = ids.find((id, i) => ids.indexOf(id) !== i)
+  if (twice !== undefined) throw invalid(`There are two steps with the id ${JSON.stringify(twice)}.`)
+  return steps.map(encodeStep)
+}
+
+function encodeStep({ step, crashes, calls, did, lost }: StepRecord): EncodedStep {
+  return { id: encodeText(step.id, 'step.id'), value: encode({ step, crashes, calls, did, lost }, 'step') }
 }
 
 function encodeState(state: Partial<SessionState>): Partial<EncodedState> {
@@ -396,6 +449,13 @@ export function decodeSession(
   asks: readonly StoredAsk[],
   acts: readonly EncodedAct[],
   list: (name: ListName) => readonly string[],
+  steps?: {
+    readonly list: string
+    /** In the order they were given. */
+    readonly steps: readonly EncodedStep[]
+    /** The messages of each conversation in their order. */
+    readonly talks: readonly { readonly step: string; readonly run: number; readonly value: string }[]
+  },
 ): StoredSession {
   const items = <T>(name: ListName): T[] => list(name).map((text) => decode<T>(text))
   return {
@@ -414,6 +474,17 @@ export function decodeSession(
         }),
     asks,
     acts: acts.map(decodeAct),
+    ...(steps === undefined ? {} : {
+      list: {
+        ...decode<ListRecord>(steps.list),
+        steps: steps.steps.map(({ id, value }) => {
+          const talks: LLMMessage[][] = []
+          for (const talk of steps.talks) if (talk.step === id) (talks[talk.run] ??= []).push(decode(talk.value))
+          // A run without any messages leaves a hole.
+          return { ...decode<StepRecord>(value), talks: Array.from(talks, (talk) => talk ?? []) }
+        }),
+      },
+    }),
   }
 }
 
@@ -443,6 +514,8 @@ export const refuse = {
   askedTwice: (id: string) => invalid(`There is an ask with the id ${id} already.`),
   notOpen: (id: string) => invalid(`This session has no open ask with the id ${id}.`),
   unknownAct: (id: string) => invalid(`This session has no act with the id ${id}.`),
-  gap: (list: ListName, from: number, length: number) =>
+  noList: () => invalid('This session has no list of steps.'),
+  unknownStep: (id: string) => invalid(`The list of this session has no step with the id ${id}.`),
+  gap: (list: string, from: number, length: number) =>
     invalid(`${list} has ${length} items, so nothing can be put at ${from}.`),
 }
