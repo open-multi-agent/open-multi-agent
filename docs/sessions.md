@@ -134,6 +134,10 @@ await oma.reject(ask.id, { by: { id: 'u-17' }, note: 'Not in that tone.' })
 
 All four return whether the answer counts. It does not when somebody else was faster. Every answer that counted is in `ask.answers`, with `by`, `note`, and the time.
 
+**When the model hears of it.** With its next model call, if it is still at what it had handed that in for, and otherwise in a round of its own. A model call that is under way is not cut short. What was handed in for one [job](#one-job-and-its-result) waits while the session is at another. A withdrawal does not begin a round, and neither does `unsure`. The model hears of both when it is asked the next time.
+
+Until then it need not wait, and is told so when the ask is handed in: an answer can take days, sleeping does not bring it any sooner, and it is to say what it is waiting for and end its turn.
+
 **`unsure`.** When the program dies after a tool has begun and before its result is stored, nobody knows whether the letter went out. It is not sent again. The ask becomes `unsure` and waits for a person who finds out, and then either approves it once more or says `alreadyDone()`. A tool that can find out by itself has a [`lookBack`](#what-to-write-on-tools).
 
 **When nobody can be asked,** because there is no `onAsk`, a call that needs somebody is not made, and the model is told why.
@@ -203,16 +207,17 @@ A tool can do the same with `context.start()`, so that the model decides when to
 ```typescript
 const startJob = defineTool({
   name: 'start_job',
-  description: 'Has something done in the background. You will be told when it is done.',
+  description: 'Has something done in the background. A new message tells you when it is done, once you have ended your turn.',
   inputSchema: z.object({ name: z.string(), words: z.string() }),
   repeatable: true, // or a crash in the wrong moment leaves it unknown whether it was started
   execute: async ({ name, words }, { start }) => {
     await start(name, words)
-    return { data: `Started ${name}.` }
+    return { data: `Started ${name}. Do not wait for it or sleep: you only hear of it once you have ended your turn.` }
   },
 })
 ```
 
+- Say in the result that the model is not to wait, as above. It only hears of a background session when its round is over, so one that has a shell and sleeps until then waits for nothing.
 - A tool that only starts something, or that waits for a session it has started, should be `repeatable`. The `callId` makes sure that nothing is started twice.
 - A tool that says two things to the same session in one call has to give the second one an `id` of its own. Otherwise both have the `callId` for an `id`, and count as one.
 - Without an `agent` in the options, it has the agent of the session that started it, but without the `outputSchema`, which is for the answers of that one.
@@ -435,7 +440,7 @@ await quarter.say('And what about the second one?')
 
 `lead` is the agent that listens. It is the agent of a session like any other, with two more tools:
 
-- `start_steps` has the others do some steps, up to 200. It returns when they have begun. When all of them are over, the lead is told what came of each, and answers or starts more.
+- `start_steps` has the others do some steps, up to 200. It returns when they have begun, and the lead is told to end its turn and not to wait. When all of them are over, it is told what came of each, and answers or starts more.
 - `check_steps` says how far the steps are, or all that came of one of them.
 
 Nobody has to agree to either of them. While the steps are done, the lead can be talked to. Who is in the team and what each can do is in the description of `start_steps`. It is taken from the `name` of each agent, its `description` or else the first line of its prompt, its `capabilities`, and the names of its tools. So you do not have to repeat that in the prompt of the lead.
@@ -503,7 +508,7 @@ oma.openSession('customer-a', agent, {
 })
 ```
 
-`turns` counts from when somebody last spoke. Reports of background sessions do not begin the count again, so a model that starts one job after another by itself is noticed. Lists of steps have no `onTurn`. `maxTurns` and the budget are what stops a step that goes in circles.
+`turns` counts from when somebody last spoke. Reports of background sessions do not begin the count again, and neither does what came of an ask while the model is still at work. So a model that starts one job after another by itself, or asks for the same thing each time somebody says no, is noticed. Lists of steps have no `onTurn`. `maxTurns` and the budget are what stops a step that goes in circles.
 
 ## Showing a session on a screen
 

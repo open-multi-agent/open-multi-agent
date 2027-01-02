@@ -210,8 +210,10 @@ describe('handing in', () => {
     })
     expect(ask!.at).toBeGreaterThanOrEqual(before)
     expect(id).toBe('a')
-    expect(words).toBe('Submitted, and not done yet: a person has to agree first. This is ask a. You will be told what comes of it. '
-      + 'Until then go on with something else, or finish, and do not submit it again. Why a person is asked: It is a new customer.')
+    // A model that is not told to go on or to finish waits in a shell, and hears of nothing meanwhile.
+    expect(words).toBe('Submitted, and not done yet: a person has to agree first. This is ask a. That can take minutes or days. '
+      + 'A new message will tell you what came of it, also when you have ended your turn. Waiting, sleeping, or checking does not bring it any sooner. '
+      + 'So do what does not depend on it, then say what you are waiting for and end your turn. Do not submit it again. Why a person is asked: It is a new customer.')
   })
 
   it('takes a plan of the program when the tool can follow it, and the input when that is the plan', () => {

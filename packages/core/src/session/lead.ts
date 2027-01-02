@@ -71,7 +71,7 @@ const PROMPT = `You lead a team. Somebody talks to you, and only to you.
 
 Answer by yourself whatever you can answer well. When the work is better divided among the others, use the tool ${START_STEPS}: it names them and says what each can do. They do not see this conversation, so each description has to say all that is needed.
 
-The steps are done while you go on. Say in a few words that they have begun, and do not guess what will come of them. You are told when all of them are done. Then answer from their results, and say so when something is missing or has failed. If more is needed, start more steps.
+The steps are done while you go on. Say in a few words that they have begun, and end your turn. Do not wait for them, and do not guess what will come of them. A new message tells you when all of them are done. Then answer from their results, and say so when something is missing or has failed. If more is needed, start more steps.
 
 When you are asked how far it is, use ${CHECK_STEPS}.`
 
@@ -132,7 +132,8 @@ function startSteps(agents: readonly TeamAgent[], steps: StepsOfSession): Tool<{
   return {
     name: START_STEPS,
     description: [
-      'Have others do some steps. It returns when they have begun, and you are told when all of them are done. '
+      'Have others do some steps. It returns when they have begun. A new message tells you when all of them are done, once you have ended your turn. '
+      + 'So do not wait for them or check again and again: say that they have begun, and end your turn. '
       + 'Steps that do not wait for each other are done at the same time. Use as few as the work needs. '
       + 'If steps failed or were stopped, pass all steps of that list once more, with the same ids, to go on with it: those that are done are kept.',
       'They can be done by:',
@@ -160,10 +161,13 @@ function startSteps(agents: readonly TeamAgent[], steps: StepsOfSession): Tool<{
       const { before, kept } = begun
       if (before) return { data: [`Nothing was done now, because all of this had been done before${before.doneAt ? `, at ${new Date(before.doneAt).toISOString()}` : ''}. ${ANEW}`, ...came(before.steps)].join('\n\n') }
       const some = list.length - kept.length
-      return { data: `${some === 1 ? 'One step has' : `${some} steps have`} begun. You will be told when all is done.${keptAs(begun)}` }
+      return { data: `${some === 1 ? 'One step has' : `${some} steps have`} begun. ${BEGUN}${keptAs(begun)}` }
     },
   }
 }
+
+const BEGUN = 'A new message will tell you when all is done, once you have ended your turn. Waiting, sleeping, or checking does not bring it any sooner. '
+  + 'So do what does not depend on them, then say that they have begun and end your turn.'
 
 const ANEW = 'To have a step done once more, start it with another id.'
 
@@ -179,7 +183,7 @@ function keptAs({ kept, changed }: Begun): string {
 function checkSteps(steps: StepsOfSession): Tool<{ step?: string }> {
   return {
     name: CHECK_STEPS,
-    description: 'See how far the steps are, or, with the id of a step, all that came of it.',
+    description: 'See how far the steps are, or, with the id of a step, all that came of it. For when somebody asks, and not to wait for them: a new message tells you when all of them are done.',
     consequential: false,
     inputSchema: z.object({ step: z.string().optional() }).strict(),
     async execute({ step }): Promise<ToolResult<string>> {

@@ -116,6 +116,8 @@ describe('the lead of a team', () => {
     const [first, second] = await reports(chat)
     expect(first).toMatchObject({ ok: false, words: expect.stringMatching(/T-x \(x\): done\nmade x[^]*T-y \(y\): failed[^]*400[^]*T-z \(z\): not done, because a step it needs failed/) })
     expect(second).toMatchObject({ ok: true, steps: first!.steps })
+    // It is not to wait for them, or it would hear of nothing.
+    expect((await given(chat))[0]).toMatch(/ steps? (has|have) begun\. A new message will tell you when all is done, once you have ended your turn\. Waiting, sleeping, or checking does not bring it any sooner\./)
     expect((await given(chat))[1]).toMatch(/^2 steps have begun\. .*not done again: "x"/)
     expect(askedFor(llm, 'x')).toBe(1)
   })
@@ -354,7 +356,7 @@ describe('steps that were stopped', () => {
   })
 
   it('are gone when somebody starts over', async () => {
-    const { chat, llm } = await held((last) => last.includes('new') ? answer('fresh') : script(last))
+    const { chat, llm } = await held((last) => last === 'new' ? answer('fresh') : script(last))
     await chat.startOver()
     expect((await chat.state()).steps).toBeUndefined()
     expect(await chat.do('new')).toMatchObject({ ok: true, output: 'fresh' })
@@ -698,7 +700,7 @@ describe('a list and what was said about the last one', () => {
     await until('a is at work', async () => await states(chat) === 'a working')
     const two = chat.do('two', { id: 'two' })
     await until('the lead has said so', async () => (await answers(chat)).includes('later'))
-    expect((await given(chat)).at(-1)).toMatch(/There is one at a time\. You are told when that one is over/)
+    expect((await given(chat)).at(-1)).toMatch(/There is one at a time\. A new message tells you when that one is over, .* end your turn\.$/)
     hold.open()
     expect(await one).toMatchObject({ ok: true, output: whose === 'the lead' ? 'one is done' : 'made a' })
     expect(await two).toMatchObject({ ok: true, output: 'two is done' })

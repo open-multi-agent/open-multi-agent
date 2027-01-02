@@ -67,6 +67,10 @@ export interface Outcome extends Omit<AskResult, 'at'> {
   readonly ok: boolean
 }
 
+/** A model that is only told that it will hear of it waits for that, and sleeps in a shell if it has one. */
+const WAITING = 'That can take minutes or days. A new message will tell you what came of it, also when you have ended your turn. '
+  + 'Waiting, sleeping, or checking does not bring it any sooner. So do what does not depend on it, then say what you are waiting for and end your turn.'
+
 export type Found = { readonly done: true; readonly outcome: Outcome } | { readonly done: false }
 
 /** What the asks of a session need from it. */
@@ -167,7 +171,7 @@ export class Asks {
     if (twin !== undefined) {
       return {
         id: twin.id,
-        words: `This has been submitted already, as ask ${twin.id}, and is not settled yet. It was not submitted again. You will be told what comes of it.`,
+        words: `This has been submitted already, as ask ${twin.id}, and is not settled yet. It was not submitted again. ${WAITING}`,
       }
     }
     if (stored.filter(({ state }) => state !== 'doing').length + besides.length >= MAX_WAITING) {
@@ -176,7 +180,7 @@ export class Asks {
     return {
       id,
       ask,
-      words: `Submitted, and not done yet: a person has to agree first. This is ask ${id}. You will be told what comes of it. Until then go on with something else, or finish, and do not submit it again.${
+      words: `Submitted, and not done yet: a person has to agree first. This is ask ${id}. ${WAITING} Do not submit it again.${
         reason ? ` Why a person is asked: ${reason}` : ''}`,
     }
   }

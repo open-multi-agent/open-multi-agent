@@ -78,7 +78,7 @@ export function matchList(kept: StoredSession['list'], given: readonly StoredSte
 
 /** What the lead is told when it starts steps while others are under way. `hears`: it is woken when those are over. */
 export function underWay(hears: boolean): StepListError {
-  return new StepListError('STEPS_UNDER_WAY', [`There is one at a time. ${hears ? 'You are told when that one is over, and can start other steps then.'
+  return new StepListError('STEPS_UNDER_WAY', [`There is one at a time. ${hears ? 'A new message tells you when that one is over, and you can start other steps then. So say that this has to wait, and end your turn.'
     : 'You are not told when that one is over, so say that this has to wait.'}`])
 }
 
