@@ -9,8 +9,8 @@
  * behind an `@`, as in `say@main/a`.
  *
  * Its tools write down what they were given when they begin. `send` puts a letter in
- * the post, and somebody has to agree to it. `read` changes nothing, and `start`
- * starts a session with `name` and `words`.
+ * the post, and somebody has to agree to it. `read` changes nothing. `start` starts a
+ * session with `name` and `words`, and `help` has one do them, and waits for that.
  */
 
 import { openSync, writeSync } from 'node:fs'
@@ -67,6 +67,11 @@ const agent = agentFor({ origin }, {
       await does('start', input, context)
       listen(await context.start(input['name'] as string, input['words'] as string))
       return `started ${String(input['name'])}`
+    }, { repeatable: true }),
+    tool('help', async (input, context) => {
+      await does('help', input, context)
+      const { ok, output, error } = await listen(await context.start(input['name'] as string)).do(input['words'] as string)
+      return ok ? output : { data: `not done: ${error!.message}`, isError: true }
     }, { repeatable: true }),
   ],
   onToolCall: ({ toolName, input }) => toolName === 'send'
