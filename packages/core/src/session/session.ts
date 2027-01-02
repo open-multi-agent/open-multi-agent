@@ -1053,10 +1053,10 @@ export class LiveSession implements Session {
    */
   #stand(): boolean {
     const kept = this.#mirror
-    const standing = kept.state.stopped ? 'stopped' : this.#atRest(kept) ? 'failed'
-      // By what is stored alone, and not by who waits, which can change at any time.
-      : this.#wordsLeft(kept) || kept.asks.size > 0 || kept.list?.state === 'working' ? 'busy' : 'idle'
-    return this.#sessions.family.stands(this.name, standing, this.#works.jobs(kept))
+    // By what is stored alone, and not by who waits, which can change at any time.
+    const left = this.#wordsLeft(kept) || kept.asks.size > 0 || kept.list?.state === 'working'
+    const standing = kept.state.stopped ? 'stopped' : this.#atRest(kept) ? 'failed' : left ? 'busy' : 'idle'
+    return this.#sessions.family.stands(this.name, standing, left, this.#works.jobs(kept))
   }
 
   /** Nothing can be stored, so nothing may go on. */
@@ -1135,11 +1135,20 @@ export class LiveSession implements Session {
   /**
    * What does not wake anybody: whatever is on the queue when nobody listens, and what
    * sessions report that were sent out by the steps, which the lead knows nothing of.
+   * They can say something that is for none of their jobs, such as about a letter that is
+   * sent after nobody wants the rest any more. But what the lead waits for itself is for
+   * the lead, and so is whatever that session says for no job in the meantime.
    */
-  #toFile({ queue, list }: Mirror): readonly StoredQueued[] {
+  #toFile({ queue, list, work }: Mirror): readonly StoredQueued[] {
     if (!this.#agents) return queue
     const jobs = [...list?.jobsBefore ?? [], ...list?.jobs ?? []]
-    return jobs.length === 0 ? [] : queue.filter((line) => line.kind === 'report' && jobs.some((job) => isFrom(job, line)))
+    if (jobs.length === 0) return []
+    const leads = work.flatMap((one) => one.jobs)
+    return queue.filter((line) => {
+      const { from, jobs: its } = line.detail ?? {}
+      const isOf = (job: Job): boolean => its === undefined ? job.session === from : isFrom(job, line)
+      return line.kind === 'report' && jobs.some(isOf) && !leads.some(isOf)
+    })
   }
 
   /** Nobody waits for this to be stored, but it must not go unnoticed when it is not. */
@@ -1465,6 +1474,7 @@ export class LiveSession implements Session {
       }),
       busy: (job) => this.#sessions.family.busy(job),
       mayBeLeft: (job) => this.#sessions.family.mayBeLeft(job),
+      hasLeft: (session) => this.#sessions.family.hasLeft(session),
       recording: () => this.#recording,
       about: ({ callId, tool, step, agent, round, abortSignal }, over) => ({
         session: this.name,
