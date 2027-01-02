@@ -391,6 +391,32 @@ describe('CopilotAdapter', () => {
       expect(callArgs.temperature).toBe(0.5)
       expect(callArgs.stream).toBe(false)
     })
+
+    it('sends max_completion_tokens instead of max_tokens for GPT-5 and o-series models', async () => {
+      mockCreate.mockResolvedValue(makeCompletion())
+
+      await adapter.chat(
+        [textMsg('user', 'Hi')],
+        chatOpts({ model: 'gpt-5.1', maxTokens: 321 }),
+      )
+
+      const callArgs = mockCreate.mock.calls[0][0]
+      expect(callArgs.max_completion_tokens).toBe(321)
+      expect(callArgs.max_tokens).toBeUndefined()
+    })
+
+    it('keeps max_tokens for non-reasoning models like claude-sonnet-4', async () => {
+      mockCreate.mockResolvedValue(makeCompletion())
+
+      await adapter.chat(
+        [textMsg('user', 'Hi')],
+        chatOpts({ model: 'claude-sonnet-4', maxTokens: 321 }),
+      )
+
+      const callArgs = mockCreate.mock.calls[0][0]
+      expect(callArgs.max_tokens).toBe(321)
+      expect(callArgs.max_completion_tokens).toBeUndefined()
+    })
   })
 
   // =========================================================================
@@ -403,6 +429,22 @@ describe('CopilotAdapter', () => {
     beforeEach(() => {
       globalThis.fetch = mockFetchForToken()
       adapter = new CopilotAdapter('gh_token')
+    })
+
+    it('sends max_completion_tokens instead of max_tokens for GPT-5 and o-series models in stream()', async () => {
+      mockCreate.mockResolvedValue(makeChunks([
+        { id: 'c1', model: 'o3-mini', choices: [{ index: 0, delta: { content: 'Hi' }, finish_reason: null }], usage: null },
+        { id: 'c1', model: 'o3-mini', choices: [{ index: 0, delta: {}, finish_reason: 'stop' }], usage: null },
+      ]))
+
+      await collectEvents(adapter.stream(
+        [textMsg('user', 'Hi')],
+        chatOpts({ model: 'o3-mini', maxTokens: 456 }),
+      ))
+
+      const callArgs = mockCreate.mock.calls[0][0]
+      expect(callArgs.max_completion_tokens).toBe(456)
+      expect(callArgs.max_tokens).toBeUndefined()
     })
 
     it('yields text and done events', async () => {

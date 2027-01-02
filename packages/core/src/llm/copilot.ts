@@ -52,6 +52,7 @@ import {
   buildOpenAIMessageList,
   toOpenAISdkReasoningEffort,
   createToolCallSlotResolver,
+  openAIMaxTokensParam,
 } from './openai-common.js'
 import { assertValidMessages } from './validate.js'
 import { incompleteStreamError } from '../errors.js'
@@ -356,7 +357,7 @@ export class CopilotAdapter implements LLMAdapter {
         // request examples plus the SDK-typed `reasoning_effort`.
         model: options.model,
         messages: openAIMessages,
-        max_tokens: options.maxTokens,
+        ...openAIMaxTokensParam(options.model, options.maxTokens),
         temperature: options.temperature,
         reasoning_effort: toOpenAISdkReasoningEffort(options.thinking?.effort),
         tools: options.tools ? options.tools.map(toOpenAITool) : undefined,
@@ -388,7 +389,7 @@ export class CopilotAdapter implements LLMAdapter {
         // See chat() above for the rationale behind the narrow field set.
         model: options.model,
         messages: openAIMessages,
-        max_tokens: options.maxTokens,
+        ...openAIMaxTokensParam(options.model, options.maxTokens),
         temperature: options.temperature,
         reasoning_effort: toOpenAISdkReasoningEffort(options.thinking?.effort),
         tools: options.tools ? options.tools.map(toOpenAITool) : undefined,
