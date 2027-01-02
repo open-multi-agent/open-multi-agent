@@ -185,6 +185,7 @@ for non-tree relationships:
 
 - the run root contains coordinator, task, consensus, checkpoint, and callback operations;
 - task attempts are agent children, with LLM and tool calls below the agent;
+- image operations within tools contain one image attempt span per provider call;
 - DAG prerequisites use `depends_on` links;
 - delegated agents are children of the `delegate_to_agent` tool and link back to the task;
 - coordinator synthesis uses `consumed` links to task spans;

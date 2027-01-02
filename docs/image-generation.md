@@ -150,6 +150,51 @@ failing or stalled log sink neither changes nor delays the result. Write each
 record to durable storage from the callback if you need it to survive a crash;
 `result.attempts` holds the same records once `runImage()` settles.
 
+### Tracing image calls
+
+Image spans use [Observability v2](observability.md). Set `trace: true` on
+`createImageTool()` and configure `observability.sinks` on `OpenMultiAgent`.
+The tool span contains `image.run`, with one `image.attempt` per provider call.
+
+```ts
+import { OpenMultiAgent, createImageTool } from '@open-multi-agent/core'
+
+const orchestrator = new OpenMultiAgent({ observability: { sinks: [sink] } })
+const imageTool = createImageTool({ chain, trace: true })
+```
+
+In a custom tool, pass its context to `runImage()`.
+
+```ts
+const result = await runImage({ chain, request, trace: { context } })
+```
+
+For a standalone call, pass v2 sinks and optionally a run ID.
+
+```ts
+const result = await runImage({
+  chain,
+  request,
+  trace: { observability: { sinks: [sink] }, runId: 'image-job-1' },
+})
+```
+
+`runImage()` returns `identity` when a trace runtime is available. The
+application owns [sink flushing and shutdown](observability.md#sinks-exporters-and-ownership).
+Inspect image spans in the [Run Viewer](run-viewer.md) or export them through
+[`@open-multi-agent/otel`](observability-migration.md#stage-3b-choose-the-opentelemetry-adapter).
+
+Image spans carry metadata only. Each `image.attempt` records the provider,
+model, attempt numbers, and outcome. It also records the error type and the
+detected output format, dimensions, and byte length when available. Attempt
+duration includes `validate`. See [the default privacy boundary](observability.md#default-privacy-boundary)
+for trace capture settings.
+
+Before enabling image tracing, update `TraceRecord` readers to accept `image`
+and `image_attempt`. Core 1.26.0 rejects an entire batch containing either kind,
+and its `FileTraceStore` fails to reopen files that contain them. Keep a
+pre-upgrade copy of the trace file if you need to roll back.
+
 ## Built-in adapters
 
 | Adapter | Endpoint | Credentials | Notes |
@@ -273,6 +318,7 @@ attempt count, and reference, never the bytes, so it is safe to trace.
 | `name`, `description` | Default `generate_image` and a description matching the schema. |
 | `consequential` | Marks the tool as having side effects; see [tool configuration](tool-configuration.md). |
 | `maxRetriesPerModel`, `backoffBaseMs`, `maxRetryAfterMs`, `attemptTimeoutMs`, `validate`, `onAttempt` | Passed to `runImage()` unchanged. |
+| `trace` | Opt into image spans under the tool span. Default false; see [tracing image calls](#tracing-image-calls). |
 
 A chain that fails returns an error `ToolResult` with the error type and
 message, so the model can react, and the attempt records still reach
@@ -287,6 +333,4 @@ require approval before a billable generation.
 - Cost: attempt records carry whatever usage the provider reports, but
   `runImage()` does not price images and they do not count against a run's
   token or cost budget.
-- Trace spans: attempts are reported through `onAttempt` and
-  `result.attempts`, not as `onTrace` spans.
 - Storage: `runImage()` returns bytes. Where they go is up to the application.

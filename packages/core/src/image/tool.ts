@@ -78,6 +78,8 @@ export interface ImageToolOptions
   > {
   /** Image models to try in order, as in {@link runImage}. Must not be empty. */
   readonly chain: readonly ImageModelAdapter[]
+  /** Opt into v2 image spans under the tool span. Default false. */
+  readonly trace?: boolean
   /** Tool name. Default `generate_image`. */
   readonly name?: string
   /** Tool description shown to the model. A default that fits the input schema is used when omitted. */
@@ -238,6 +240,7 @@ export function createImageTool(
       const result = await runImage({
         chain,
         request,
+        ...(options.trace ? { trace: { context } } : {}),
         ...(options.maxRetriesPerModel !== undefined ? { maxRetriesPerModel: options.maxRetriesPerModel } : {}),
         ...(options.backoffBaseMs !== undefined ? { backoffBaseMs: options.backoffBaseMs } : {}),
         ...(options.maxRetryAfterMs !== undefined ? { maxRetryAfterMs: options.maxRetryAfterMs } : {}),

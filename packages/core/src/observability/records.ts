@@ -13,6 +13,8 @@ export type SpanKind =
   | 'task'
   | 'llm'
   | 'tool'
+  | 'image'
+  | 'image_attempt'
   | 'plan'
   | 'consensus'
   | 'checkpoint'

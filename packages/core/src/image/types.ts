@@ -7,6 +7,8 @@
  */
 
 import type { ImageModelErrorType } from '../errors.js'
+import type { ObservabilityConfig } from '../observability/sink.js'
+import type { RunIdentity, ToolUseContext } from '../types.js'
 
 /** One image passed to a model, as raw bytes. */
 export interface ImageInput {
@@ -125,6 +127,11 @@ export interface ImageAttemptRecord {
   readonly rejectedOutput?: ImageOutput
 }
 
+/** Use the calling tool's trace, or create a standalone trace with caller-owned sinks. */
+export type ImageTraceOptions =
+  | { readonly context: ToolUseContext }
+  | { readonly observability: ObservabilityConfig; readonly runId?: string }
+
 export interface RunImageOptions {
   /** Models to try in order. Must not be empty. */
   readonly chain: readonly ImageModelAdapter[]
@@ -153,6 +160,8 @@ export interface RunImageOptions {
    * ignored, so a failing or stalled sink never changes or delays the call.
    */
   readonly onAttempt?: (record: ImageAttemptRecord) => void | Promise<void>
+  /** Opt into v2 tracing, or pass the context received by a custom tool. */
+  readonly trace?: ImageTraceOptions
   /** Cancels the whole chain. `runImage` rejects with the signal's reason. */
   readonly signal?: AbortSignal
 }
@@ -165,6 +174,8 @@ export type RunImageResult =
       readonly model: string
       readonly attempts: readonly ImageAttemptRecord[]
       readonly durationMs: number
+      /** Present when a v2 trace runtime was available for this call. */
+      readonly identity?: RunIdentity
     }
   | {
       readonly status: 'failed'
@@ -175,4 +186,6 @@ export type RunImageResult =
       }
       readonly attempts: readonly ImageAttemptRecord[]
       readonly durationMs: number
+      /** Present when a v2 trace runtime was available for this call. */
+      readonly identity?: RunIdentity
     }
