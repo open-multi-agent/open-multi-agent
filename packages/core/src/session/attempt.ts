@@ -600,7 +600,7 @@ export class Attempt {
  * at hand begin a round of their own, once nobody has said anything else. But a
  * report goes along with whatever somebody says, who may just have asked about it.
  */
-export function wordsToTake({ queue, loop, work }: Mirror): readonly StoredQueued[] {
+export function wordsToTake({ queue, loop, work }: Pick<Mirror, 'queue' | 'loop' | 'work'>): readonly StoredQueued[] {
   const said = queue.filter(({ kind }) => kind !== 'note')
   let taken: readonly StoredQueued[] = []
   if (said.some(({ after }) => !after)) taken = said.filter(({ kind, after }) => !after || kind === 'report')
