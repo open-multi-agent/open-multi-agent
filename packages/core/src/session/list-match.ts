@@ -140,8 +140,9 @@ export function matchForLead(stored: StoredSession['list'], given: readonly Stor
 /**
  * The steps to go on with: those that failed, and those that were skipped because of
  * them, are to be done from the start. `given`, if there is any, is what they say
- * now, as far as they have not begun. A title is only for people, and always the
- * newest one.
+ * now, as far as they have not begun. A title is only for people, so they all get the
+ * newest one. That is so for a list that had come to rest. One that is under way or
+ * done stays as it is, whatever it is handed in with.
  */
 export function goingOn(steps: readonly StepRecord[], given: readonly StoredStep[] = []): readonly StepRecord[] {
   return steps.map(({ step, calls, did }) => {
@@ -196,7 +197,7 @@ function isAhead({ state }: StoredStep): boolean {
 }
 
 /** They ask for the same, whatever they are called and however often they may be tried. */
-function sameWork(one: StoredStep, other: StoredStep): boolean {
+export function sameWork(one: StoredStep, other: StoredStep): boolean {
   const work = ({ description, assignee, dependsOn = [], verify, pass = 'text' }: StoredStep): string => JSON.stringify([
     description, assignee, [...dependsOn].sort(), verify && [[...verify.by].sort(), verify.quorum ?? Math.ceil(verify.by.length / 2)], pass,
   ])

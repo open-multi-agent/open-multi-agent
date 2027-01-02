@@ -67,7 +67,7 @@ export class SessionStoreError extends Error {
 export type Words = string | readonly ContentBlock[]
 
 export type EntryKind =
-  | 'said' | 'note' | 'answer' | 'tool' | 'nudge' | 'halt' | 'ask' | 'report' | 'summary' | 'fresh' | 'stopped' | 'steps'
+  | 'said' | 'note' | 'answer' | 'tool' | 'nudge' | 'halt' | 'ask' | 'report' | 'summary' | 'fresh' | 'stopped' | 'steps' | 'failed'
 
 /** One thing that happened, before it has a number. */
 export interface NewEntry {

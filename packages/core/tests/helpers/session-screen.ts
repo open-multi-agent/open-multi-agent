@@ -4,7 +4,7 @@
  * is told. Nothing here may import Vitest, like in `session-kit.ts`.
  */
 
-import type { Ask, Entry, Session, SessionEvent } from '../../src/session/types.js'
+import type { Ask, Entry, Session, SessionEvent, State, StepStands } from '../../src/session/types.js'
 import type { LLMAdapter, LLMMessage, TokenUsage } from '../../src/types.js'
 
 // ---------------------------------------------------------------------------
@@ -90,6 +90,9 @@ export class Screen {
   #late = true
   /** The last answer of a round that the history has, until the session says that the round is over. */
   last: string | undefined
+  /** The steps of the list, put together from what was told of each. Undefined when there is no list. */
+  steps: Map<string, StepStands> | undefined
+  #state: State | undefined
   readonly #asks = new Map<string, Ask>()
 
   /** Open a window, at any moment: listen first, then ask what has happened so far. */
@@ -126,11 +129,25 @@ export class Screen {
     this.entries.set(entry.id, entry.kind === 'ask' ? { ...entry, ask: newer(entry.ask, this.#asks.get(entry.ask.id)) } : entry)
   }
 
+  /** What it has not been told although this is how the session is right now. Text and costs have events of their own. */
+  missed(now: State): string[] {
+    const [there, shown] = [now, this.#state!].map(({ text: _text, spent: _spent, spentInAll: _spentInAll, ...state }) => plain(state))
+    return there === shown ? [] : [`${there} there, and ${shown} in the window`]
+  }
+
   #hear(event: SessionEvent): void {
     if (this.events.push(event) === 1 && event.type !== 'state') this.disagreed.push(`it began with ${event.type}`)
     if (event.type === 'state') {
-      const { text = '' } = event.state
+      const { text = '', steps } = event.state
       this.#compare('state', text, this.draft ??= text)
+      if (!this.#state || !steps) this.steps = steps && new Map(steps.map((step) => [step.id, step]))
+      this.#compare('state', plain(steps), plain(this.steps && [...this.steps.values()]))
+      this.#state = event.state
+    }
+    if (event.type === 'step') {
+      const { step } = event
+      if (!this.#late && plain(this.steps?.get(step.id)) === plain(step)) this.disagreed.push(`told twice of ${plain(step)}`)
+      this.steps?.set(step.id, step)
     }
     if (event.type === 'text') this.draft += event.piece
     if (event.type === 'cut') {
@@ -138,7 +155,7 @@ export class Screen {
       this.draft = ''
     }
     if (event.type === 'answer') {
-      if (!this.#late) this.#compare('answer', event.output, this.last)
+      if (!this.#late) this.#compare('answer', event.output, this.last ?? this.#result(event.output))
       this.last = undefined
     }
     if (event.type === 'entry') {
@@ -146,11 +163,24 @@ export class Screen {
       this.#show(entry)
       // It is written before an answer is asked for, and never in the middle of one.
       if (entry.kind === 'summary') this.#compare('history', '', this.draft)
-      if (entry.kind !== 'answer') return
+      // Each of its steps is told next.
+      if (entry.kind === 'steps' && !entry.again) this.steps = new Map()
+      // What steps say is not told piece by piece.
+      if (entry.kind !== 'answer' || entry.step !== undefined) return
       if (!this.#late) this.#compare('history', entry.words, entry.cut ? this.#cut ?? (this.draft || entry.words) : this.draft)
       this.draft = ''
       if (!entry.cut && !entry.midway) this.last = entry.words
     }
+  }
+
+  /** What the list comes to: what came of those steps that no other comes after. */
+  #result(told: string): string | undefined {
+    if (!this.steps) return undefined
+    const list = this.history().findLast((entry) => entry.kind === 'steps')
+    // It may not have read that far back yet.
+    if (list?.kind !== 'steps') return told
+    const used = new Set(list.steps.flatMap(({ dependsOn = [] }) => dependsOn))
+    return [...this.steps.values()].flatMap(({ id, output }) => used.has(id) || !output ? [] : output).join('\n\n')
   }
 
   #compare(where: string, text: string, draft: string | undefined): void {
@@ -158,10 +188,40 @@ export class Screen {
   }
 }
 
+/** To be compared. Of an error, what it says. */
+function plain(value: unknown): string {
+  return JSON.stringify(value, (_key, one: unknown) => one instanceof Error ? `${(one as { code?: string }).code} ${one.message}` : one) ?? 'nothing'
+}
+
 /** Each change of an ask adds an answer, or says what came of it. */
 function newer(one: Ask, other: Ask = one): Ask {
   const rank = ({ answers, state }: Ask): number => 2 * answers.length + (state === 'waiting' || state === 'doing' ? 0 : 1)
   return rank(one) < rank(other) ? other : one
+}
+
+/** How a session is right now, without waiting for anything. Nothing when it is closed. */
+export function rightNow(session: Session): State | undefined {
+  let now: State | undefined
+  session.on((event) => { if (event.type === 'state') now ??= event.state })()
+  return now
+}
+
+/** Where the newest list stands otherwise than its history says. */
+export function unlike(history: readonly Entry[], { steps = [] }: State): string[] {
+  const from = history.findLastIndex((entry) => entry.kind === 'fresh' || (entry.kind === 'steps' && !entry.again))
+  const [first, ...since] = history.slice(Math.max(0, from))
+  const list = [...first ? [first] : [], ...since].findLast((entry) => entry.kind === 'steps')
+  const [said, now] = [list?.kind === 'steps' ? list.steps : [], steps].map((all) => all.map(({ id, title }) => `${id} ${title}`).join())
+  return [...said === now ? [] : [`the history has ${said}, and the list ${now}`], ...steps.flatMap(({ id, state, output, error }) => {
+    const about = (entry: Entry): boolean => entry.step === id && (entry.kind === 'answer' || entry.kind === 'failed')
+    // What was done in the list before is not done again when it is the lead that hands it in.
+    const last = since.findLast(about) ?? (state === 'done' && first?.kind === 'steps' && first.callId ? history.findLast(about) : undefined)
+    const came = last?.kind === 'failed' ? ['failed', last.words, last.code, last.output] : last?.kind === 'answer' ? ['done', last.words] : []
+    const is = state === 'failed' ? ['failed', error!.message, error!.code, output] : state === 'done' ? ['done', output]
+      // One that is done once more has failed before.
+      : came[0] === 'failed' ? came : []
+    return plain(came) === plain(is) ? [] : [`${id} is ${state} with ${plain(is)}, and the history has ${plain(came)}`]
+  })]
 }
 
 /** The whole history, as a session returns it. */

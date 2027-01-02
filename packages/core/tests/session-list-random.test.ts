@@ -3,8 +3,8 @@
  * goes on, hands them in again or does not want them any more, calls need somebody
  * to agree, who answers anything at any time, models fail and change their minds,
  * the store is slow or full, and the next program may have another engine. Whatever
- * comes of it has to fit together, and the journal explains all that the models were
- * told.
+ * comes of it has to fit together, whoever only hears of events has all that is there
+ * to see, and the journal explains all that the models were told.
  */
 
 import { setTimeout as sleep } from 'node:timers/promises'
@@ -13,9 +13,9 @@ import { InMemoryRunJournal, verifyRun } from '../src/index.js'
 import { MemorySessionStore } from '../src/session/memory-store.js'
 import { OpenMultiAgent } from '../src/session/open-multi-agent.js'
 import { SessionStoreError, type StoredSession } from '../src/session/store.js'
-import type { Ask, Decision, ListResult, Step, StepStands, Team, TeamSession, Tool } from '../src/session/types.js'
+import type { Ask, Decision, ListResult, Step, Team, TeamSession, Tool } from '../src/session/types.js'
 import { tool, until } from './helpers/session-kit.js'
-import { flaws, scripted } from './helpers/session-screen.js'
+import { flaws, rightNow, Screen, scripted, unlike, whole } from './helpers/session-screen.js'
 import { history } from './helpers/session-store-kit.js'
 
 // OMA_SESSION_RUNS=2000 npx vitest run tests/session-list-random.test.ts
@@ -101,28 +101,23 @@ async function oneRun(): Promise<void> {
     onToolCall: (): Decision => ({ action: calm ? 'allow' : pick(['allow', 'allow', 'suspend', 'suspend', 'deny']) }),
   }))
   let list = aList()
+  let edits = 0
+  /** The very same under other titles, and at times some of it in other words. */
+  const edited = (): Step[] => {
+    const [mark, reworded] = [`v${++edits}`, chance(0.5)]
+    return list.map((one) => ({ ...one, title: `${one.id} ${mark}`, ...(reworded && chance(0.5) ? { description: `do ${one.id} ${mark}` } : {}) }))
+  }
 
   for (let life = 0; life < 3; life++) {
     store.strange = chance(0.3)
     const oma = new OpenMultiAgent({ store, onAsk: (ask) => asks.set(ask.id, ask) }, { retryDelaysMs: [1, 2], stopWaitMs: pick([1, 50]) })
     const release: TeamSession = oma.openSession('r', { agents, maxAtOnce: pick([1, 2, 5]) }, { journal })
-    /** As somebody has them who only hears of events. */
-    const board = new Map<string, StepStands['state']>()
-    release.on((event) => {
-      if (event.type === 'state') {
-        const { steps = [] } = event.state
-        if (board.size > 0) for (const { id, state } of steps) if (board.get(id) !== state) problems.push(`${id} is ${state}, and was told to be ${String(board.get(id))}`)
-        board.clear()
-        for (const { id, state } of steps) board.set(id, state)
-      }
-      if (event.type === 'entry' && event.entry.kind === 'steps' && !event.entry.again) board.clear()
-      if (event.type === 'step') {
-        if (board.get(event.step.id) === event.step.state && event.step.retryAt === undefined && !retrying.delete(event.step.id)) problems.push(`told twice that ${event.step.id} is ${event.step.state}`)
-        if (event.step.retryAt !== undefined) retrying.add(event.step.id)
-        board.set(event.step.id, event.step.state)
-      }
-    })
-    const retrying = new Set<string>()
+    const windows: Screen[] = []
+    const openWindow = async (): Promise<void> => void windows.push(await Screen.open(release))
+    const look = (): void => {
+      const now = rightNow(release)
+      if (now) for (const window of windows) problems.push(...window.missed(now))
+    }
     const pending: Promise<unknown>[] = []
     const act = (does: () => Promise<unknown>, into = pending): void => {
       into.push(does().catch((error: { readonly code?: string }) => {
@@ -148,15 +143,18 @@ async function oneRun(): Promise<void> {
       await pick([oma.approve, oma.approve, oma.reject, oma.cancel, oma.alreadyDone]).call(oma, pick(to).id)
     }
     store.failing = gentle ? 0 : pick([0, 0, 0.02])
+    act(openWindow)
     act(handIn, handed)
     for (let i = 0; i < 12; i++) {
       act(pick([
-        () => release.goOn(), () => release.goOn(), ...(gentle ? [] : [() => release.stop(), () => release.startOver()]),
+        () => release.goOn(), () => release.goOn(), openWindow, ...(gentle ? [] : [() => release.stop(), () => release.startOver()]),
         () => oma.asks().then(({ items }) => respond(items)), () => respond([...asks.values()]), () => oma.asks().then(({ items }) => respond(items)),
       ]))
       if (chance(0.3)) act(handIn, handed)
       if (chance(0.05)) list = aList()
+      else if (chance(0.15)) list = edited()
       if (chance(0.7)) await aMoment(8)
+      look()
     }
     if (life === 2) {
       store.failing = 0
@@ -178,7 +176,20 @@ async function oneRun(): Promise<void> {
       }
     }
     for (let done = 0; done < pending.length;) await Promise.all(pending.slice(done, done = pending.length))
+    look()
+    const { failing } = store
+    store.failing = 0
+    for (let quiet = false; !quiet;) {
+      const history = await whole(release)
+      const now = rightNow(release)
+      await sleep(1)
+      // Something may have been stored in between.
+      quiet = (await whole(release)).length === history.length && JSON.stringify(rightNow(release)) === JSON.stringify(now)
+      if (quiet) problems.push(...unlike(history, now!))
+    }
+    store.failing = failing
     await oma.close().catch(() => {})
+    for (const window of windows) problems.push(...window.disagreed)
     store.failing = 0
     if (!await Promise.race([Promise.all(handed).then(() => true), sleep(5_000)])) problems.push('somebody waits for a list of a session that is closed')
   }

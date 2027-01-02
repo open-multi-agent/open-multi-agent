@@ -276,6 +276,31 @@ describe('a piece of work', () => {
     expect(result.output).toMatch(/^re: write to lin.*be quick$/s)
   })
 
+  it.each<readonly [string, (chat: Session) => readonly Promise<unknown>[]]>([
+    ['stopped and started over', (chat) => [chat.stop(), chat.startOver()]],
+    ['started over and stopped', (chat) => [chat.startOver(), chat.stop()]],
+  ])('is done, like words are answered, when the session was %s right before, and nobody has waited for that', async (_how, both) => {
+    // It takes a moment to come to rest.
+    const work = tool('work', async (_input, { abortSignal }) => {
+      await until('it is told to stop', () => abortSignal!.aborted)
+      await sleep(20)
+      throw new Error('half of it')
+    })
+    const llm = await lab.model((messages) => last(messages) === 'begin' ? use(['work']) : answer(`re: ${last(messages)}`))
+    const oma = lab.program()
+    for (const hand of ['do', 'say'] as const) {
+      const chat = oma.openSession(hand, agentFor(llm, { customTools: [work] }))
+      await chat.say('begin')
+      await until('the tool is at work', async () => (await chat.state()).calls.length === 1)
+      const before = both(chat)
+      if (hand === 'do') expect(await chat.do('something new')).toMatchObject({ ok: true, output: 're: something new' })
+      else await chat.say('something new')
+      await Promise.all(before)
+      expect((await atRest(chat)).doing).toBe('idle')
+      expect((await lines(chat)).slice(-3)).toEqual(['fresh', 'said something new', 'answer re: something new'])
+    }
+  })
+
   it('has the model finish one after the other when nothing is left that they wait for, and says which', async () => {
     const llm = await model(
       use(['send', { to: 'lin' }]), answer('lin is asked'), use(['send', { to: 'mo' }]), answer('mo is asked'), answer('not to lin'), answer('not to mo'),

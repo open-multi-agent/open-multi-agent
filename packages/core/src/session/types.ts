@@ -16,7 +16,7 @@ import type {
   ZodSchema,
 } from '../types.js'
 import type { JournalSource } from './recording.js'
-import type { Step, StepStands } from './steps.js'
+import type { Step, StepErrorCode, StepStands } from './steps.js'
 import type { Words } from './store.js'
 
 export type { Step, StepStands, Words }
@@ -260,7 +260,8 @@ export interface SessionOptions {
    * Tokens, input and output, that the session and all that it has started may use
    * in their whole life. Checked before each model call, so several that are under
    * way at the same moment can go beyond it. It is stored: left out, it stays what
-   * it was. `Infinity` lifts it.
+   * it was. `Infinity` lifts it. What has failed for want of it goes on by itself once
+   * it is raised.
    */
   readonly maxTokenBudget?: number
   /**
@@ -453,6 +454,8 @@ export interface PendingCall {
   readonly callId: string
   readonly tool: string
   readonly input: unknown
+  /** The ask that it waits for. That can be the one of another step that has asked for the very same before. */
+  readonly askId?: string
 }
 
 export interface State {
@@ -536,7 +539,7 @@ export type Entry =
   | EntryOf<'answer'> & {
       /** Empty when the model was finished without a word. */
       readonly words: string
-      /** The round was not over with it. Without this and `cut`, it was the last of its round. */
+      /** The round was not over with it. Without this and `cut`, it was the last of its round, or with a `step`, what came of that. */
       readonly midway?: true
       /** Somebody stopped it here, in the middle. The model does not know of it. */
       readonly cut?: 'stopped'
@@ -579,6 +582,18 @@ export type Entry =
    * in it has been changed. With a `callId` it was the lead that did it, by that call.
    */
   | EntryOf<'steps'> & { readonly steps: readonly Step[]; readonly key?: string; readonly callId?: string; readonly again?: true }
+  /**
+   * A step has failed, and is not tried again by itself. Those that come after it are not
+   * begun then. When somebody has the list go on, there can be more of these for the same
+   * step, or an `answer`.
+   */
+  | EntryOf<'failed'> & {
+      /** Why. */
+      readonly words: string
+      readonly code: StepErrorCode
+      /** What its agent had come to, when others did not accept that. */
+      readonly output?: string
+    }
   /** Stopped by a person. */
   | EntryOf<'stopped'>
   /** From here on the model knows nothing of what came before, see {@link Session.startOver}. */
@@ -594,13 +609,14 @@ export interface HistoryPage {
 /**
  * What a session tells its listeners. Whatever has to be stored is stored first
  * and told after, and what is stored together is told in one go: the new entries
- * of the history, then an `answer` or an `error`, and then the `state` if it is
- * another one. It is that state already when the first of them is told, so they
- * never contradict it.
+ * of the history, then each `step` that is not what it was, then an `answer` or an
+ * `error`, and then the `state` if it is another one. It is that state already when
+ * the first of them is told, so they never contradict it.
  *
  * To show an answer while it is written, begin with the `text` of the first
  * `state` and add the pieces as they come. That ends in one of two ways: with the
- * `entry` of the answer, which has all of it, or with a `cut`.
+ * `entry` of the answer, which has all of it, or with a `cut`. An `entry` that has a
+ * `step` is not about it, because what steps say is only told when they are done.
  */
 export type SessionEvent =
   /** A piece of the answer under way, as it arrives. Summaries and thinking are left out. */
@@ -616,7 +632,7 @@ export type SessionEvent =
   | { readonly type: 'entry'; readonly entry: Entry }
   /** The round is over, or all steps of a list are done. */
   | { readonly type: 'answer'; readonly output: string }
-  /** A step of a list is new, or has come to another state, or begins or ends to wait before it asks its model again. */
+  /** A step of a list is new, has come to another state or has another title, or begins or ends to wait before it is tried again. */
   | { readonly type: 'step'; readonly step: StepStands }
   /** As the tool put it, see {@link ToolContext.progress}. */
   | { readonly type: 'progress'; readonly step?: string; readonly callId: string; readonly tool: string; readonly text: string }
@@ -635,7 +651,8 @@ export type SessionEvent =
   | { readonly type: 'state'; readonly state: State }
   /**
    * It could not go on, and has failed. Only a session that is stopped stays so,
-   * when this is about something that somebody agreed to.
+   * when this is about something that somebody agreed to. And when it is about steps
+   * while their lead is still at something, the `state` has it once that is over.
    */
   | { readonly type: 'error'; readonly error: Error }
   /** Something is missing in the `journal`. The session is not affected. */
@@ -753,9 +770,10 @@ export interface Session<T = unknown> {
  * handed in with `do()` is done after that, and not before.
  *
  * `stop()` stops the steps as well. Words after that only set the lead going, which is
- * told where the steps stand. It can go on with them, or start others in their place,
- * and {@link Session.goOn} sets both going. It cannot stop or change steps that are
- * under way. When it has failed itself, they go on.
+ * told where the steps stand, and so does any other piece of work, also one that is
+ * handed in again. The lead can go on with them, or start others in their place, and
+ * {@link Session.goOn} sets both going. It cannot stop or change steps that are under
+ * way. When it has failed itself, they go on.
  *
  * As long as the steps for a piece of work are not over, that is still at hand, even
  * when somebody has said something else since. So its id waits for it, or goes on with
@@ -774,11 +792,13 @@ export interface TeamSession extends Session {
    * done from the start, together with what comes after it.
    *
    * There is one list at a time. With an `id` it is the same list whenever the `id` is
-   * the same. What is different in it counts for steps that are still to be begun.
-   * Without one it is the same when its steps are, apart from their titles and
-   * retries. When all of them are done already, nothing is done again, and the result
-   * says when that was. When a step kept taking the program down, handing the list in
-   * again does not set it going. But what was changed in it is kept for {@link goOn}.
+   * the same. If it had come to rest, what is different in it counts for steps that are
+   * still to be begun, and a new title for any of them. If it is under way or done, that
+   * makes no difference. Without an `id` it is the same when its steps are, apart from
+   * their titles and retries. When all of them are done already, nothing is done again,
+   * and the result says when that was. When a step kept taking the program down, handing
+   * the list in again does not set it going. But what was changed in it is kept for
+   * {@link goOn}.
    *
    * @throws StepListError when something is wrong with the list, or it is none to go
    *   on with. Nothing has been stored or done then.

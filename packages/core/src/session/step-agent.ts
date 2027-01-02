@@ -157,6 +157,8 @@ export async function askAgent(
   let over: Error | undefined
   /** How many times in a row it has failed to get any further. */
   let tries = 0
+  /** What it is told before its model is asked next. */
+  let toSay: string | undefined
   /** Nobody can tell whether a request leaves. Of another program's, none leaves from here. */
   const unseen = adapter !== undefined && !honorsCallTransport(adapter)
   /** The last model call got as far as sending one, or may have. */
@@ -212,8 +214,9 @@ export async function askAgent(
             + `${maxTurns} times, which is its maxTurns, and there is still no answer.`)
         }
         if (over || !await host.mayAsk(call)) return { stop: true }
-        // It is not stored before there is an answer after it.
-        return say !== undefined && answers === 0 ? { say } : undefined
+        const words = toSay
+        toSay = undefined
+        return words !== undefined ? { say: words } : undefined
       },
       onModelUsage: ({ purpose, model, usage, estimated, outcome }) => {
         if (purpose === 'answer' && outcome === 'completed') answers++
@@ -240,6 +243,7 @@ export async function askAgent(
 
   try {
     if (reached && !host.ending.aborted) reached = await withResults(reached)
+    const beginning = reached
     for (;;) {
       // Nothing begins any more then, not even a tool that was asked for before a restart.
       if (host.ending.aborted) return resultOf()
@@ -247,6 +251,8 @@ export async function askAgent(
       if (program && !await host.mayAsk(call)) return resultOf()
       corrected = reached?.corrected ?? false
       finished = false
+      // It is not stored before there is an answer after it that it goes on from.
+      toSay = reached === beginning ? say : undefined
       if (reached) host.recording?.cover(reached.loop.conversationMessages, { taskId: step, agentName: name })
       const result = await go()
       if (over) return resultOf({ error: over })

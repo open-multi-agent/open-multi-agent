@@ -725,4 +725,15 @@ describe('going on and starting over', () => {
     await atRest(chat)
     expect(llm.asked().at(-1)).toEqual(['user: three'])
   })
+
+  it('starts over from a stop that is still going on, and goes on with what nobody has answered yet', async () => {
+    const llm = await model((_messages, n) => (n === 0 ? 'silence' : answer('ok')))
+    const chat = program().openSession('a', agentFor(llm))
+    await chat.say('one')
+    await until('the model is asked', () => llm.requests.length === 1)
+    await chat.say('two', { after: true })
+    await Promise.all([chat.stop(), chat.startOver()])
+    expect((await atRest(chat)).doing).toBe('idle')
+    expect(llm.asked().at(-1)).toEqual(['user: two'])
+  })
 })

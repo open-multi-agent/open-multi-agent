@@ -13,7 +13,7 @@ import type { Ask, BackgroundOptions, Decision, ListResult, Session, SessionAgen
 import { agentFor, answer, atRest, shape, tool, until, use, type Answer, type Model } from './helpers/session-kit.js'
 import { gate, useLab } from './helpers/session-lab.js'
 import { Program, World } from './helpers/session-lives.js'
-import { line, scripted, whole } from './helpers/session-screen.js'
+import { line, Screen, scripted, whole } from './helpers/session-screen.js'
 import { about, step, type About } from './helpers/session-steps-kit.js'
 
 const lab = useLab()
@@ -409,6 +409,25 @@ describe('a list in a program that ends over and over', () => {
     }
   })
 
+  it('tells everybody of new titles as well, although it does not go on', async () => {
+    const listOf = (mark: string): Step[] => ['good', 'bad'].map((id, i, ids) => ({ id, title: `${id} ${mark}`, description: 'work', assignee: 'p', ...(i > 0 ? { dependsOn: [ids[0]!] } : {}) }))
+    const { team: crashing, asked } = team(['bad 1'])
+    for await (const { life, release, begun } of programs(crashing, (session) => session.do(listOf('1'), { id: 'one' }))) {
+      if (life <= 5) {
+        await until('it is at the bad one', () => of(asked, 'bad 1') === life)
+        continue
+      }
+      expect(await begun).toMatchObject({ ok: false, error })
+      const window = await Screen.open(release)
+      expect(await release.do(listOf('2'), { id: 'one' })).toMatchObject({ ok: false, error: taken })
+      const now = await release.state()
+      expect(now.steps).toMatchObject([{ title: 'good 2', state: 'done' }, { title: 'bad 2', state: 'working' }])
+      expect([...window.steps!.values()]).toEqual(now.steps)
+      expect([window.disagreed, window.missed(now)]).toEqual([[], []])
+      break
+    }
+  })
+
   it('goes on where it was when what ends the program says the same, and may end it five times more', async () => {
     // It uses a tool first, and that is stored. Then it ends the program.
     const asked: number[] = []
@@ -575,6 +594,20 @@ describe('a list in a program that ends over and over', () => {
 // ---------------------------------------------------------------------------
 
 describe('what a list has with its session', () => {
+  it('is not what the one above hears of that had started it, when it was opened with a team later', async () => {
+    const llm = await model({ begin: [use(['out', { name: 'x' }])] })
+    const oma = lab.program()
+    const main = oma.openSession('main', agentFor(llm, { customTools: [sending()] }))
+    await main.say('begin')
+    await until('it has heard of the other one', async () => (await lines(main)).some((text) => text.startsWith('report')) && (await main.state()).doing === 'idle')
+    const before = await lines(main)
+    const below = oma.openSession('main/x', agentFor(llm))
+    await below.close()
+    expect(await oma.openSession('main/x', teamOf(llm, [])).do([step('A'), step('B')])).toMatchObject({ ok: true })
+    await sleep(20)
+    expect([await lines(main), (await main.state()).doing]).toEqual([before, 'idle'])
+  })
+
   it('is the budget, which others may use up, and goes on by itself once that is raised', async () => {
     const llm = await model({ A: [use(['read'])], read: [answer('30 days')] })
     const oma = lab.program()

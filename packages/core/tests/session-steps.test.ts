@@ -280,6 +280,19 @@ describe('what the engine brings along', () => {
     expect(shelf.stored[0]).not.toHaveProperty('progress')
   })
 
+  it('tells it once more what is wrong with its result when it has to begin with that again', async () => {
+    const script: Answer[] = [
+      answer('{"n": 1}'), verdict(false, 'too short'),
+      // This does not fit, and the request that has it put right fails. So it goes on from its first result.
+      answer('two'), { status: 503 }, answer('{"n": 2}'), verdict(true),
+    ]
+    const llm = await lab.model((_messages, n) => script[n]!)
+    const { result } = await run(llm, [step('a', { verify: { by: ['q'] } })], { limits: { retryDelaysMs: [1] } }, { outputSchema: z.object({ n: z.number() }) })
+    expect(result.steps[0]).toMatchObject({ state: 'done', structured: { n: 2 } })
+    expect(llm.asked()[4]).toEqual(llm.asked()[2])
+    expect(llm.asked()[4]!.at(-1)).toMatch(/^user: ## Reviewer critiques to address\n- q: too short\n/)
+  })
+
   it('has it improved as well when it was nothing, and no provider is told of that', async () => {
     const script: Answer[] = [use(['work']), answer(' '), verdict(false, 'where is it?'), answer('here'), verdict(true)]
     const llm = await lab.model((_messages, n) => script[n]!)

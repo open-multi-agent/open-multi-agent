@@ -30,6 +30,7 @@ import { toldAbove } from './report.js'
 import { isPassing, retryDelay } from './retry.js'
 import type { Sessions } from './sessions.js'
 import { conversationsIn } from './step-engine.js'
+import { standsOf } from './steps.js'
 import type {
   CommitResult,
   LoopState,
@@ -475,12 +476,19 @@ export class LiveSession implements Session {
   }
 
   async goOn(): Promise<void> {
-    await this.#ask((kept) => this.#goOnFrom(kept), { then: () => this.#goOnNow() })
+    await this.#ask((kept) => this.#goOnFrom(kept, true), { then: () => this.#goOnNow() })
   }
 
-  #goOnFrom(kept: Mirror): Change | undefined {
+  /**
+   * It is to go on, and with `steps` those that stand still are, too. Otherwise they do
+   * not, because whoever has stopped them, or does not want them any more, has not said
+   * anything else since.
+   */
+  #goOnFrom(kept: Mirror, steps: boolean): Change | undefined {
     const change = together(
-      this.#awake(kept), kept.state.error?.code === MAX_TURNS ? countAnew(kept) : undefined, this.#lists?.goOn(kept),
+      this.#awake(kept), kept.state.error?.code === MAX_TURNS ? countAnew(kept) : undefined,
+      // The lead is told that when it goes on after the stop, and not each time it has failed after that.
+      steps ? this.#lists?.goOn(kept) : kept.state.stopped ? this.#lists?.standsStill(kept) : undefined,
     )
     return Object.keys(change).length > 0 ? change : undefined
   }
@@ -493,11 +501,12 @@ export class LiveSession implements Session {
 
   async #startOver(): Promise<void> {
     this.#holds++
-    const stops = this.#stops
+    let stops = 0
     try {
       let atRest: Promise<unknown> | undefined
       let since = 0
       await this.#ask((kept) => {
+        stops = this.#stops
         since = kept.queue.at(-1)?.id ?? 0
         return together(stopCalls(kept), this.#lists?.stop(kept).change, this.#callingOff(kept, this.#helping(kept)))
       }, { first: () => { atRest = this.#comeToRest() } })
@@ -520,8 +529,8 @@ export class LiveSession implements Session {
           context: { from: 0, items: [] },
           loop: null,
         }, ended?.change, forgotten.change, listed?.change, {
-          // Unless somebody has stopped it in the meantime.
-          state: { ...AWAKE, stopped: stops !== this.#stops, work: [] },
+          // Unless somebody has stopped it in the meantime, and nobody has set it going since.
+          state: { ...AWAKE, stopped: stops !== this.#stops && kept.state.stopped, work: [] },
         })
       }, {
         first: () => {
@@ -609,7 +618,7 @@ export class LiveSession implements Session {
           known = this.#works.resultOf(key!, earlier)
         }
         if (known) return undefined
-        if (open) return this.#goOnFrom(kept)
+        if (open) return this.#goOnFrom(kept, this.#works.waitsForSteps(kept, key))
         const work = this.#works.handIn(line.words, { id: key, job })
         id = work.id
         return together(this.#awake(kept, true), {
@@ -622,8 +631,7 @@ export class LiveSession implements Session {
         then: () => {
           if (known) return
           waiter = this.#works.wait(id!)
-          if (atRest) this.#goOnNow()
-          else this.#kick()
+          this.#getGoing(atRest)
         },
       })
     } catch (error) {
@@ -770,11 +778,17 @@ export class LiveSession implements Session {
     }
   }
 
-  /** There is budget again, and that may have been all it was missing. */
+  /** There is budget again, and that may have been all it was missing, or all that the steps were. */
   async affordAgain(): Promise<void> {
-    await this.#commit((kept) => this.#affordableAgain(kept) ? this.#goOnFrom(kept) : undefined, {
+    let wakes = false
+    await this.#commit((kept) => {
+      const { itself, steps } = this.#affordableAgain(kept)
+      wakes = itself
+      const change = together(itself ? this.#awake(kept) : undefined, steps ? this.#lists?.goOn(kept) : undefined)
+      return Object.keys(change).length > 0 ? change : undefined
+    }, {
       then: (result) => {
-        if (result !== undefined) this.#goOnNow()
+        if (result !== undefined) this.#getGoing(wakes)
       },
     })
   }
@@ -889,7 +903,7 @@ export class LiveSession implements Session {
       this.#notes = { round: first?.id ?? 0, setup: loop.setup }
       if (loop.pendingToolCalls) this.#calls.expect(loop.pendingToolCalls, loop.callIds)
     } else if (mirror.context.length > 0) {
-      const answer = await mirror.newest(({ kind }) => kind === 'answer')
+      const answer = await mirror.newest(({ kind, step }) => kind === 'answer' && step === undefined)
       this.#notes = { round: 0, setup: answer?.detail?.['setup'] as string | undefined }
     }
 
@@ -900,6 +914,7 @@ export class LiveSession implements Session {
       ? new SessionError(KEEPS_CRASHING, `The program died ${crashes} times in a row while session `
         + `"${this.name}" worked on the same step, so it is not tried again until somebody calls goOn(), or says something new.`)
       : undefined
+    const affordable = this.#affordableAgain(mirror)
     let added: readonly StoredEntry[] = []
     let above: Arrived | undefined
     await mirror.commit(() => mirror.exists ? this.#withWord(together(this.#settleCalls(mirror), {
@@ -908,9 +923,9 @@ export class LiveSession implements Session {
         crashes,
         ...limit,
         ...(error ? { error: classifyRunFailure(error).errorInfo } : {}),
-        ...(this.#affordableAgain(mirror) ? { error: null } : {}),
+        ...(affordable.itself ? { error: null } : {}),
       },
-    }, error && this.#works.rest(mirror, error).change, this.#affordableAgain(mirror) ? this.#lists?.goOn(mirror) : undefined), mirror) : undefined, {
+    }, error && this.#works.rest(mirror, error).change, affordable.steps ? this.#lists?.goOn(mirror) : undefined), mirror) : undefined, {
       then: (_result, entries, _asks, word) => { [added, above] = [entries, word] },
     })
 
@@ -950,10 +965,14 @@ export class LiveSession implements Session {
     for (const ask of this.#mirror.asks.values()) this.#recording?.asked(ask, this.#scope(ask))
   }
 
-  /** It had run out of budget, and the budget has been raised since. */
-  #affordableAgain({ state, list }: Mirror): boolean {
-    return [state.error, list?.error].some((error) => error?.code === BUDGET_EXCEEDED) && !state.stopped
-      && !this.#sessions.family.usedUp(this.name)
+  /**
+   * What had run out of budget, now that it has been raised: the session itself, or the
+   * steps. Whatever has been stopped since, or has failed for another reason, is not
+   * helped by that.
+   */
+  #affordableAgain({ state, list }: Mirror): { readonly itself: boolean; readonly steps: boolean } {
+    const mayGoOn = !state.stopped && !this.#sessions.family.usedUp(this.name)
+    return { itself: mayGoOn && state.error?.code === BUDGET_EXCEEDED, steps: mayGoOn && list?.error?.code === BUDGET_EXCEEDED }
   }
 
   // -------------------------------------------------------------------------
@@ -1156,6 +1175,14 @@ export class LiveSession implements Session {
     const filed = this.#toFile(kept)
     return kept.loop !== undefined
       || wordsToTake({ queue: kept.queue.filter((item) => !filed.includes(item)), loop: undefined, work: kept.work }).length > 0
+  }
+
+  /** Go on with what has just been stored, which takes more when it was `atRest`. */
+  #getGoing(atRest: boolean): void {
+    if (atRest) return this.#goOnNow()
+    // Steps may go on while the lead is still at something.
+    this.#lists?.tell()
+    this.#kick()
   }
 
   /** Somebody wants it to go on right now, whatever it was resting or waiting for. */
@@ -1410,7 +1437,7 @@ export class LiveSession implements Session {
       ask: (build, options) => this.#ask(build, options),
       commit: (build, options) => this.#store(build, options),
       awake: (kept) => this.#atRest(kept) ? this.#awake(kept) : undefined,
-      goOn: (atRest) => atRest ? this.#goOnNow() : this.#kick(),
+      goOn: (atRest) => this.#getGoing(atRest),
       mayWork: () => !this.#closing && !this.#broken && this.#holds === 0,
       stop: (giveUp) => this.#see(this.#stop(giveUp)),
       withdrawn: (ids, note) => this.#withdrawn(ids, note),
@@ -1545,7 +1572,7 @@ export class LiveSession implements Session {
       doing,
       ...(text !== '' ? { text } : {}),
       calls: [...loop ? this.#calls.pending(loop) : [], ...this.#lists?.calls() ?? []],
-      ...(this.#mirror.list ? { steps: this.#lists?.stands() ?? [] } : {}),
+      ...(this.#mirror.list ? { steps: this.#lists?.stands() ?? this.#mirror.list.steps.map(({ step }) => standsOf(step)) } : {}),
       unread: this.#unreadOf(queue).map((item) => this.#said(item)),
       spent: { ...state.spent },
       spentInAll: this.#sessions.family.spent(this.name),
@@ -1563,8 +1590,8 @@ export class LiveSession implements Session {
     this.#onBusy?.(this, this.#working || this.#mirror.asks.size > 0 || this.#works.awaited || this.#lists?.isBusy === true)
     const state = this.#state()
     const unread = this.#unreadOf(this.#mirror.queue).map(({ id }) => id)
-    const calls = state.calls.map(({ callId }) => callId)
-    const steps = state.steps?.map((step) => [step.id, step.state, step.retryAt])
+    const calls = state.calls.map(({ callId, askId }) => [callId, askId])
+    const steps = state.steps?.map(({ id, title, state: stands, retryAt }) => [id, title, stands, retryAt])
     const shown = JSON.stringify([state.doing, state.retryAt, state.error?.message, unread, calls, steps])
     if (shown === this.#shown) return
     this.#shown = shown
@@ -1671,9 +1698,10 @@ export class LiveSession implements Session {
 
   /**
    * Words that were said before are not counted twice. But when the session is at
-   * rest and has not answered them yet, saying them again is asking it to go on.
-   * Not when it has taken the program down too often, because saying them may be what
-   * every program does that is started again.
+   * rest and has not answered them yet, saying them again is asking it to go on. Like
+   * other words that is not for steps that stand still. And not when it has taken the
+   * program down too often, because saying them may be what every program does that is
+   * started again.
    */
   async #saidAgain(id: string): Promise<void> {
     const mirror = this.#mirror
@@ -1681,7 +1709,7 @@ export class LiveSession implements Session {
     const waiting = mirror.queue.some(({ key }) => key === id)
       || (mirror.loop !== undefined
         && (await mirror.newest((entry) => entry.key === id || opens(entry)))?.key === id)
-    if (waiting) await this.goOn()
+    if (waiting) await this.#ask((kept) => this.#goOnFrom(kept, false), { then: () => this.#goOnNow() })
   }
 }
 

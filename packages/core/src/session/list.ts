@@ -14,7 +14,7 @@ import type { CommitOptions } from './attempt.js'
 import { KEEPS_CRASHING, MAX_CRASHES, asError, fromStored, stoppedError } from './errors.js'
 import { Toolbox } from './live-agent.js'
 import { reportOf, standingOf, type Begun, type Listed } from './lead.js'
-import { deadlyTool, goingOn, matchForLead, matchList, saidBy, underWay } from './list-match.js'
+import { deadlyTool, goingOn, matchForLead, matchList, saidBy, sameWork, underWay } from './list-match.js'
 import { together, type Change, type ChangeOptions, type Mirror } from './mirror.js'
 import { isOfList } from './on-turn.js'
 import type { Recording } from './recording.js'
@@ -147,8 +147,8 @@ export class Lists {
   #waiters: readonly Waiter[] = []
   /** When these steps ask their models again. */
   readonly #retryAt = new Map<string, number>()
-  /** The state of each step that those who watch have been told last. */
-  readonly #told = new Map<string, StepStands['state']>()
+  /** The state and the title of each step that those who watch have been told last. */
+  readonly #told = new Map<string, string>()
   /** The entry that the list was handed in with. */
   #round = 0
   /** How far the steps had got when they were last stored, to tell whether they have got any further. */
@@ -437,7 +437,6 @@ export class Lists {
       }),
       tell: () => {
         for (const one of its) one.last = last
-        this.#told.clear()
         settle()
       },
     }
@@ -508,7 +507,7 @@ export class Lists {
     const { list } = this.host.kept()
     if (list === undefined) return
     this.#round = (await this.host.kept().newest(({ kind, detail }) => kind === 'steps' && !detail?.['again']))?.id ?? 0
-    for (const { step } of list.steps) this.#told.set(step.id, step.state)
+    for (const { step } of list.steps) this.#told.set(step.id, shownOf(step))
     const counted: StepRecord[] = []
     if (crashed && list.state === 'working') {
       for (const record of list.steps.map(recordOf)) {
@@ -579,10 +578,12 @@ export class Lists {
         onToolCall: (call, context) => this.#tools.decide(call, context),
         aroundTool: (call, make) => this.#tools.make(call, make),
         onWait: (step, at) => {
-          if (at === undefined) this.#retryAt.delete(step)
-          else this.#retryAt.set(step, at)
-          if (abortSignal.aborted) return
-          host.emit({ type: 'step', step: this.stands().find(({ id }) => id === step)! })
+          if (at !== undefined && abortSignal.aborted) return
+          if (at !== undefined) this.#retryAt.set(step, at)
+          else if (!this.#retryAt.delete(step)) return
+          const stands = this.stands().find(({ id }) => id === step)
+          // The list may be gone by now.
+          if (stands) host.emit({ type: 'step', step: stands })
           host.changed()
         },
       })
@@ -597,16 +598,32 @@ export class Lists {
   /** Store how far it has got, with all that it means. */
   async #save({ round }: Run, { steps, calls, flush }: StepsChange): Promise<void> {
     let ending: Ending | undefined
+    let counts = steps
     await this.host.commit((kept) => {
       const { list } = kept
       if (list === undefined || this.#round !== round) throw new Error('This list was given up.')
+      const beforeOf = (id: string): StoredStepRecord => list.steps.find(({ step }) => step.id === id)!
+      // This run may have been stopped, and is still coming to rest. Somebody may have said since
+      // that a step is to do something else, and that one begins from the start, with the next run.
+      counts = steps.filter((step) => sameWork(step, beforeOf(step.id).step))
       const entries: NewEntry[] = []
       const left: string[] = []
-      const changes = steps.map((step): StepChange => {
-        const before = list.steps.find((one) => one.step.id === step.id)!
+      const changes = counts.map((step): StepChange => {
+        const before = beforeOf(step.id)
         const { rest, talks } = takeApart(step.progress)
-        const { progress: _progress, ...says } = step
-        let record: StepRecord = { ...recordOf(before), step: { ...says, ...(rest !== undefined ? { progress: rest } : {}) } }
+        const { state, output, structured, error } = step
+        let record: StepRecord = {
+          ...recordOf(before),
+          step: {
+            // The title may be another one by now as well.
+            ...saidBy(before.step),
+            state,
+            ...(output !== undefined ? { output } : {}),
+            ...(structured !== undefined ? { structured } : {}),
+            ...(error ? { error } : {}),
+            ...(rest !== undefined ? { progress: rest } : {}),
+          },
+        }
         if (calls && calls[0]?.step === step.id) {
           const told = this.#tools.store(record, calls)
           entries.push(...told.entries)
@@ -616,7 +633,11 @@ export class Lists {
         if (step.progress !== undefined && step.progress !== this.#progress.get(step.id)) record = { ...record, crashes: undefined }
         if (!isOpen(step)) {
           record = { step: record.step, ...(record.did ? { did: true } : {}) }
-          if (step.state === 'done') entries.push({ kind: 'answer', step: step.id, words: step.output })
+          if (state === 'done') entries.push({ kind: 'answer', step: step.id, words: output })
+          // Those that are skipped because of it follow from what they come after.
+          if (state === 'failed') {
+            entries.push({ kind: 'failed', step: step.id, words: error!.message, detail: { code: error!.code, ...(output !== undefined ? { output } : {}) } })
+          }
         }
         return { ...record, talks: difference(before.talks, talks) }
       })
@@ -627,8 +648,8 @@ export class Lists {
       // Nor may what somebody is told has come of the list be taken back.
       flush: flush || (this.#waiters.length > 0 && !steps.some(isOpen)),
       then: () => {
-        for (const step of steps) this.#progress.set(step.id, step.progress)
-        if (calls) this.#tools.forget(calls)
+        for (const step of counts) this.#progress.set(step.id, step.progress)
+        if (calls && counts.some(({ id }) => id === calls[0]?.step)) this.#tools.forget(calls)
         this.tell()
         ending?.tell()
       },
@@ -757,11 +778,11 @@ export class Lists {
     this.#tools.heard(asks)
   }
 
-  /** Tell of the steps that have come to another state. */
+  /** Tell of the steps that have come to another state, or have another title. */
   tell(): void {
     for (const step of this.stands()) {
-      if (this.#told.get(step.id) === step.state) continue
-      this.#told.set(step.id, step.state)
+      if (this.#told.get(step.id) === shownOf(step)) continue
+      this.#told.set(step.id, shownOf(step))
       this.host.emit({ type: 'step', step })
     }
   }
@@ -788,8 +809,8 @@ export class Lists {
 
   /** The tool calls of its steps that have no result. */
   calls(): readonly PendingCall[] {
-    return this.host.kept().list?.steps.flatMap(({ step: { id }, calls = [] }) => calls.flatMap(({ callId, tool, input, given }) =>
-      given === undefined ? { step: id, callId, tool, input } : [])) ?? []
+    return this.host.kept().list?.steps.flatMap(({ step: { id }, calls = [] }) => calls.flatMap(({ callId, tool, input, given, askId }) =>
+      given === undefined ? { step: id, callId, tool, input, ...(askId !== undefined ? { askId } : {}) } : [])) ?? []
   }
 
   /** Those of them that are told to stop when the list is. */
@@ -845,6 +866,11 @@ function checked(steps: readonly Step[], agents: readonly StepAgent[]): readonly
 /** Without what each says of its tool calls, because that is asked for where a person can be asked as well. */
 function stepAgents({ agents }: Team): readonly StepAgent[] {
   return agents.map(({ onToolCall: _onToolCall, ...agent }) => agent)
+}
+
+/** What of a step can change without anything else, as far as somebody who watches is concerned. */
+function shownOf({ state, title }: Pick<StepStands, 'state' | 'title'>): string {
+  return `${state} ${title}`
 }
 
 function recordOf({ talks: _talks, ...record }: StepRecord & Partial<Pick<StoredStepRecord, 'talks'>>): StepRecord {
