@@ -435,6 +435,11 @@ export class Works {
     return kept.list !== undefined && kept.work.some((one) => one.list === kept.list!.id && this.#matters(kept, one))
   }
 
+  /** This one is what the steps at hand are for, or one of those. */
+  waitsForSteps({ work, list }: Mirror, id: string): boolean {
+    return list !== undefined && work.some((one) => one.id === id && one.list === list.id)
+  }
+
   /** What is still at hand although somebody has said something new: that whose steps are not over. */
   stillAtHand({ work, list }: Mirror): readonly Work[] {
     return isAtHand(list) ? work.filter((one) => one.list === list!.id).map((one) => one.inHand ? { ...one, inHand: false } : one) : []

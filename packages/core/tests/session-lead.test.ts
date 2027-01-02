@@ -272,6 +272,86 @@ describe('steps that were stopped', () => {
     expect((await whole(chat)).filter(({ step }) => step)).toMatchObject([{ kind: 'tool', stopped: true, words: expect.stringMatching(/was stopped.*done$/s) }, { kind: 'answer', words: 'made a2' }])
   })
 
+  it.each<readonly [string, 'at once' | 'after a restart']>([
+    ['has stopped them', 'at once'], ['has stopped them', 'after a restart'],
+    ['does not want their goal any more', 'at once'], ['does not want their goal any more', 'after a restart'],
+  ])('stand still when somebody %s, and then hands in another goal and the same again, %s', async (why, when) => {
+    const think = gate()
+    const llm = await model(async (last) => {
+      if (/(one|three)$/.test(last)) return start({ id: last === 'one' ? 'a' : 'c' })
+      if (last.endsWith('two')) await think.passed
+      return answer(over(last) ? 'end' : last.includes('stand still') ? 'they stand still' : 'begun')
+    }, (last) => last.includes('do a') ? 'silence' : answer('made c'))
+    const first = lab.program()
+    let chat = first.openSession('a', team(llm))
+    const wanted = new AbortController()
+    const one = chat.do('one', { id: 'one', abortSignal: wanted.signal })
+    await until('a is at work', async () => askedFor(llm, 'a') === 1 && (await answers(chat)).includes('begun'))
+    if (why === 'has stopped them') await chat.stop()
+    else wanted.abort(new Error('not wanted'))
+    expect(await one).toMatchObject({ ok: false })
+    let two = chat.do('two', { id: 'two' })
+    await until('the lead is asked about the other one', () => leadsAsked(llm) === 3)
+    if (when === 'after a restart') {
+      two.catch(() => {})
+      await first.close()
+      chat = lab.program().openSession('a', team(llm))
+    }
+    two = chat.do('two', { id: 'two' })
+    await until('the lead is asked', () => leadsAsked(llm) === (when === 'at once' ? 3 : 4))
+    await sleep(20)
+    think.open()
+    expect(await two).toMatchObject({ ok: true, output: 'they stand still' })
+    // Not only has nobody done anything for it: it is not under way, so there is room for others.
+    expect([await states(chat), (await chat.state()).doing, askedFor(llm, 'a')]).toEqual(['a working', 'stopped', 1])
+    expect(await chat.do('three')).toMatchObject({ ok: true, output: 'end' })
+    expect([await states(chat), (await chat.state()).doing, askedFor(llm, 'a')]).toEqual(['c done', 'idle', 1])
+  })
+
+  it('stand still when the lead was at another goal and only that is handed in again, and it is told that they do', async () => {
+    const llm = await model((last) => last === 'one' ? start({ id: 'a' }) : last === 'two' ? 'silence' : answer(last.includes('stand still') ? 'they stand still' : 'begun'), () => 'silence')
+    const chat = lab.program().openSession('a', team(llm))
+    const one = chat.do('one', { id: 'one' })
+    await until('a is at work', async () => askedFor(llm, 'a') === 1 && (await answers(chat)).includes('begun'))
+    const two = chat.do('two', { id: 'two' })
+    await until('the lead is asked about the other one', () => leadsAsked(llm) === 3)
+    await chat.stop()
+    expect(await Promise.all([one, two])).toMatchObject([{ ok: false }, { ok: false }])
+    expect(await chat.do('two', { id: 'two' })).toMatchObject({ ok: true, output: 'they stand still' })
+    await sleep(20)
+    expect([await states(chat), (await chat.state()).doing, askedFor(llm, 'a')]).toEqual(['a working', 'stopped', 1])
+    // The one that they are for sets them going.
+    chat.do('one', { id: 'one' }).catch(() => {})
+    await until('a is at work again', () => askedFor(llm, 'a') === 2)
+  })
+
+  it('stand still when somebody only says the same again that they began with, and the lead is told that', async () => {
+    const llm = await model((last, n) => last === 'go' ? start({ id: 'a' }) : n === 2 ? 'silence' : answer(last.includes('stand still') ? 'they stand still' : 'what?'), () => 'silence')
+    const chat = lab.program().openSession('a', team(llm))
+    await chat.say('go', { id: 'w' })
+    await until('a is at work, and the lead is still at it', () => askedFor(llm, 'a') === 1 && leadsAsked(llm) === 2)
+    await chat.stop()
+    await chat.say('go', { id: 'w' })
+    await until('it has answered', async () => (await answers(chat)).length === 1)
+    await sleep(20)
+    expect([await kinds(chat), await answers(chat)]).toEqual([['said', 'steps', 'tool', 'stopped', 'note', 'answer'], ['they stand still']])
+    expect([await states(chat), (await chat.state()).doing, askedFor(llm, 'a')]).toEqual(['a working', 'stopped', 1])
+  })
+
+  it('are told of once, however often the lead fails then and the same is said again', async () => {
+    let fails = 3
+    const { chat, llm } = await held((last) => last.endsWith('hello') && fails-- > 0 ? { status: 401 } as unknown as Answer : script(last))
+    for (let i = 0; i < 3; i++) {
+      await chat.say('hello', { id: 'h' })
+      await until('it has failed', () => fails === 2 - i)
+      await atRest(chat)
+    }
+    await chat.say('hello', { id: 'h' })
+    await until('it has answered', async () => (await answers(chat)).includes('they stand still'))
+    expect((await kinds(chat)).filter((kind) => kind === 'note')).toHaveLength(1)
+    expect(lastText(llm.requests.at(-1)!.body.messages).match(/stand still/g)).toHaveLength(1)
+  })
+
   it('are gone when somebody starts over', async () => {
     const { chat, llm } = await held((last) => last.includes('new') ? answer('fresh') : script(last))
     await chat.startOver()
@@ -300,22 +380,31 @@ describe('steps that were stopped', () => {
 })
 
 describe('the lead and the steps apart', () => {
-  it('tells of steps that are tried again because a goal is handed in again that the lead is still at', async () => {
-    const { passed, open } = gate()
+  it('tells of steps that are tried again because their goal is handed in again while the lead is at something else', async () => {
+    const [work, hello] = [gate(), gate()]
     let fails = true
-    const llm = await model(async () => { await passed; return answer('four') },
-      async () => fails ? { status: 401 } : answer('made a'))
+    const llm = await model(async (last) => {
+      if (last.endsWith('hello')) await hello.passed
+      return last === 'go' ? start({ id: 'a' }, { id: 'b' }) : answer(over(last) ? 'end' : 'ok')
+    }, async (last) => {
+      if (last.includes('do b')) await work.passed
+      return last.includes('do a') && fails ? { status: 401 } : answer('made it')
+    })
     const chat = lab.program().openSession('a', team(llm))
     const window = await Screen.open(chat)
-    const goal = chat.do('2 + 2?', { id: 'g' })
-    await until('the lead is asked', () => leadsAsked(llm) === 1)
-    expect(await chat.do([{ id: 'a', title: 'T-a', description: 'do a', assignee: 'scout' }])).toMatchObject({ ok: false })
+    const goal = chat.do('go', { id: 'g' })
+    await until('a has failed, and b is at work', async () => await states(chat) === 'a failed, b working' && (await answers(chat)).includes('ok'))
+    await chat.stop()
+    expect(await goal).toMatchObject({ ok: false })
+    await chat.say('hello')
+    await until('the lead is asked', () => leadsAsked(llm) === 3)
     fails = false
-    const again = chat.do('2 + 2?', { id: 'g' })
-    await until('the step is done', async () => await states(chat) === 'a done')
-    open()
-    expect(await Promise.all([goal, again])).toMatchObject([{ output: 'four' }, { output: 'four' }])
-    expect(window.events.flatMap((event) => event.type === 'step' ? event.step.state : [])).toEqual(['waiting', 'working', 'failed', 'waiting', 'working', 'done'])
+    const again = chat.do('go', { id: 'g' })
+    work.open()
+    await until('both are done', async () => await states(chat) === 'a done, b done')
+    hello.open()
+    expect(await again).toMatchObject({ ok: true, output: 'end' })
+    expect(window.events.flatMap((event) => event.type === 'step' && event.step.id === 'a' ? event.step.state : [])).toEqual(['waiting', 'working', 'failed', 'waiting', 'working', 'done'])
     expect([window.disagreed, window.missed(await chat.state())]).toEqual([[], []])
   })
 
@@ -364,6 +453,51 @@ describe('the lead and the steps apart', () => {
     oma.openSession('a', team(llm), { maxTokenBudget: 10_000 })
     expect(await chat.do('go', { id: 'g' })).toMatchObject({ ok: true, output: 'end' })
     expect((await reports(chat)).length).toBe(1)
+  })
+
+  it.each(['while it is open', 'when it is opened again'])('goes on alone when only the lead had run out of budget, and that is raised %s', async (when) => {
+    const work = tool('work', (_input, { abortSignal }) => until('it is told to stop', () => abortSignal!.aborted))
+    const llm = await model((last) => last === 'one' ? start({ id: 'a' }) : last.endsWith('two') ? use(['check_steps', {}]) : answer(last.includes('stand still') ? 'they stand still' : 'begun'), () => use(['work']))
+    const agents = team(llm, {}, { customTools: [work] })
+    const first = lab.program()
+    let chat = first.openSession('a', agents, { maxTokenBudget: 2_100 })
+    const one = chat.do('one')
+    await until('a is at work', async () => (await chat.state()).calls.some(({ step }) => step === 'a') && (await answers(chat)).includes('begun'))
+    await chat.stop()
+    expect(await one).toMatchObject({ ok: false, error: { code: 'SESSION_STOPPED' } })
+    expect(await chat.do('two')).toMatchObject({ ok: false, error: { code: 'TOKEN_BUDGET_EXCEEDED' } })
+    if (when === 'while it is open') first.openSession('a', agents, { maxTokenBudget: 10_000 })
+    else {
+      await first.close()
+      chat = lab.program().openSession('a', agents, { maxTokenBudget: 10_000 })
+    }
+    await until('it has answered', async () => (await answers(chat)).includes('they stand still'))
+    await sleep(20)
+    expect([await states(chat), (await chat.state()).doing, askedFor(llm, 'a')]).toEqual(['a working', 'stopped', 1])
+  })
+
+  it.each(['while it is open', 'when it is opened again'])('stays as it is when only the steps had run out of budget, and that is raised %s', async (when) => {
+    const { passed, open } = gate()
+    let bad = true
+    const llm = await model((last) => last === 'go' ? start(...A_AND_B) : bad ? { status: 400 } as unknown as Answer : answer(over(last) ? 'end' : 'ok'),
+      async () => { await passed; return answer('made it') })
+    const first = lab.program()
+    let chat = first.openSession('a', team(llm), { maxTokenBudget: 1_000 })
+    expect(await chat.do('go', { id: 'g' })).toMatchObject({ ok: false, error: { message: expect.stringContaining('400') } })
+    open()
+    await until('a is done', async () => await states(chat) === 'a done, b working')
+    // There is nothing left for the other one. Nobody is told, because the session has failed already.
+    await sleep(20)
+    if (when === 'while it is open') first.openSession('a', team(llm), { maxTokenBudget: 10_000 })
+    else {
+      await first.close()
+      chat = lab.program().openSession('a', team(llm), { maxTokenBudget: 10_000 })
+    }
+    await until('b is done', async () => await states(chat) === 'a done, b done')
+    await sleep(20)
+    expect([await chat.state(), leadsAsked(llm)]).toMatchObject([{ doing: 'failed', error: { message: expect.stringContaining('400') } }, 2])
+    bad = false
+    expect(await chat.do('go', { id: 'g' })).toMatchObject({ ok: true, output: 'end' })
   })
 
   it('does not hear of what the steps have sent out until somebody speaks', async () => {

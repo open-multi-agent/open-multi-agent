@@ -260,7 +260,8 @@ export interface SessionOptions {
    * Tokens, input and output, that the session and all that it has started may use
    * in their whole life. Checked before each model call, so several that are under
    * way at the same moment can go beyond it. It is stored: left out, it stays what
-   * it was. `Infinity` lifts it.
+   * it was. `Infinity` lifts it. What has failed for want of it goes on by itself once
+   * it is raised.
    */
   readonly maxTokenBudget?: number
   /**
@@ -769,9 +770,10 @@ export interface Session<T = unknown> {
  * handed in with `do()` is done after that, and not before.
  *
  * `stop()` stops the steps as well. Words after that only set the lead going, which is
- * told where the steps stand. It can go on with them, or start others in their place,
- * and {@link Session.goOn} sets both going. It cannot stop or change steps that are
- * under way. When it has failed itself, they go on.
+ * told where the steps stand, and so does any other piece of work, also one that is
+ * handed in again. The lead can go on with them, or start others in their place, and
+ * {@link Session.goOn} sets both going. It cannot stop or change steps that are under
+ * way. When it has failed itself, they go on.
  *
  * As long as the steps for a piece of work are not over, that is still at hand, even
  * when somebody has said something else since. So its id waits for it, or goes on with
