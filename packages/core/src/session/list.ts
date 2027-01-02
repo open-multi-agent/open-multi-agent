@@ -100,6 +100,8 @@ export interface ListsHost {
   busy(job: Job): boolean
   /** That session may have this left to do, whether or not it goes on with it. */
   mayBeLeft(job: Job): boolean
+  /** That session has anything left, and may still say something. */
+  hasLeft(session: string): boolean
   /** The journal of the session, if it has one. */
   recording(): Recording | undefined
   /** What a tool is told of the session. `over`: it has come to its end, or been told to. */
@@ -339,8 +341,14 @@ export class Lists {
 
   /** What the next list has to know of those before it. */
   #jobsBefore({ list, queue }: Mirror): { readonly jobsBefore?: readonly Job[] } {
-    const jobs = [...list?.jobsBefore ?? [], ...list?.jobs ?? []]
-      .filter((job) => this.host.mayBeLeft(job) || queue.some((line) => isFrom(job, line)))
+    const all = [...list?.jobsBefore ?? [], ...list?.jobs ?? []]
+    const reports = queue.filter(({ kind }) => kind === 'report')
+    const jobs = all.filter((job) => this.host.mayBeLeft(job) || reports.some((line) => isFrom(job, line)))
+    // Of a session that is done with all of them, but not with everything, any one will do to know it by.
+    for (const job of all) {
+      if (!jobs.some(({ session }) => session === job.session)
+        && (this.host.hasLeft(job.session) || reports.some(({ detail }) => detail?.['from'] === job.session))) jobs.push(job)
+    }
     return jobs.length > 0 ? { jobsBefore: jobs } : {}
   }
 

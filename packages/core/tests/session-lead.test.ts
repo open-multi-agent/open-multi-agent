@@ -9,6 +9,7 @@ import { describe, expect, it } from 'vitest'
 import { InMemoryRunJournal } from '../src/journal/journal.js'
 import { verifyRun } from '../src/journal/verify.js'
 import { leadOf, reportOf, type StepsOfSession } from '../src/session/lead.js'
+import { MemorySessionStore } from '../src/session/memory-store.js'
 import { together } from '../src/session/mirror.js'
 import type { StepStands } from '../src/session/steps.js'
 import type { Ask, Session, SessionAgent, SessionEvent, Team, TeamSession } from '../src/session/types.js'
@@ -500,6 +501,21 @@ describe('the lead and the steps apart', () => {
     expect(await chat.do('go', { id: 'g' })).toMatchObject({ ok: true, output: 'end' })
   })
 
+  it('cannot go on without somebody who is to do a step, and does when the goal is handed in again with everybody there', async () => {
+    const llm = await model((last) => last === 'go' ? start({ id: 'a' }, { id: 'b', assignee: 'judge', dependsOn: ['a'] }) : answer(over(last) ? 'end' : 'begun'),
+      () => askedFor(llm, 'a') === 1 ? 'silence' : answer('made it'))
+    const everybody = team(llm)
+    const first = lab.program()
+    first.openSession('a', everybody).do('go', { id: 'g' }).catch(() => {})
+    await until('a is at work', () => askedFor(llm, 'a') === 1)
+    await first.close()
+    const second = lab.program()
+    expect(await second.openSession('a', { agents: everybody.agents.slice(0, 1) }).do('go', { id: 'g' })).toMatchObject({ ok: false, error: { message: expect.stringContaining('judge') } })
+    await second.close()
+    expect(await lab.program().openSession('a', everybody).do('go', { id: 'g' })).toMatchObject({ ok: true, output: 'end' })
+    expect([askedFor(llm, 'a'), askedFor(llm, 'b')]).toEqual([2, 1])
+  })
+
   it('does not hear of what the steps have sent out until somebody speaks', async () => {
     const llm = await model((last) => last === 'go' ? start({ id: 'a' }) : answer(over(last) ? 'end' : 'begun'),
       (last) => last.includes('do a') && !last.includes('sent') ? use(['send', {}]) : answer(last.includes('look') ? 'seen' : 'made a'))
@@ -830,6 +846,95 @@ describe('a list and what was said about the last one', () => {
     expect([leadsAsked(llm), (await chat.state()).doing]).toEqual([asked, 'idle'])
     await chat.say('and?')
     await until('it knows', async () => (await answers(chat)).includes('so it was seen'))
+  })
+})
+
+describe('a session that steps have sent out, and that says something for no job of theirs', () => {
+  /** A step has a helper. That has handed in a letter, which is sent after the list was stopped, so the helper has not heard of that. */
+  async function stopped(leads: (last: string) => Answer = (last) => answer(last.includes('instead') ? 'never mind' : 'I was woken')) {
+    const sending = gate()
+    const asks: Ask[] = []
+    const llm = await model(leads, (last) => last.includes('do a') ? last.includes('the contract says') ? answer('made a') : use(['read'])
+      : last.includes('read it') ? last.includes('A person agreed') ? answer('the contract says so') : last.includes('Submitted') ? answer('I have asked') : use(['mail']) : answer('made it'))
+    const read = tool('read', async (_input, { start: begin }) => (await (await begin('reader')).do('read it')).output, { repeatable: true })
+    const mail = tool('mail', async () => { await sending.passed; return 'sent' })
+    const onToolCall: SessionAgent['onToolCall'] = ({ toolName }) => ({ action: toolName === 'mail' ? 'suspend' : 'allow' })
+    const agents = team(llm, {}, { customTools: [read, mail], onToolCall })
+    const store = new MemorySessionStore()
+    const oma = lab.program({}, { store, onAsk: (ask) => void asks.push(ask) })
+    const chat = oma.openSession('a', agents)
+    const first = chat.do(list({ id: 'a' }).steps, { id: 'l' })
+    await until('the helper has asked', () => asks.length === 1)
+    const reader = oma.openSession('a/reader', { ...agents.agents[0]!, name: 'reader' } as SessionAgent)
+    await atRest(reader)
+    await oma.approve(asks[0]!.id)
+    await until('it is being sent', () => asks.at(-1)!.state === 'doing')
+    await chat.stop()
+    expect(await first).toMatchObject({ ok: false })
+    sending.open()
+    await until('it is sent', () => asks.at(-1)!.state === 'done')
+    return { llm, chat, store, reader }
+  }
+  const fromReader = async (chat: Session): Promise<unknown[]> => (await reports(chat)).filter(({ from }) => from === 'a/reader').map(({ words }) => words)
+
+  it('does not wake the lead when it first hears of something from before the list was stopped', async () => {
+    const { llm, chat, reader } = await stopped()
+    await reader.goOn()
+    await atRest(reader)
+    expect(await chat.do(list({ id: 'a' }).steps, { id: 'l' })).toMatchObject({ ok: true, output: 'made a' })
+    await sleep(20)
+    expect([leadsAsked(llm), await fromReader(chat), (await chat.state()).doing]).toEqual([0, ['the contract says so'], 'idle'])
+  })
+
+  it('does not wake the lead either once another list has taken the place of theirs, and is forgotten when it has nothing left', async () => {
+    const { llm, chat, store, reader } = await stopped()
+    const before = async (): Promise<unknown> => (await store.load('a'))!.list!.jobsBefore?.map(({ session }) => session)
+    expect(await chat.do(list({ id: 'b' }).steps, { id: 'm' })).toMatchObject({ ok: true })
+    expect(await before()).toEqual(['a/reader'])
+    await reader.goOn()
+    await until('it has reported', async () => (await fromReader(chat)).length === 1)
+    await sleep(20)
+    expect([leadsAsked(llm), (await chat.state()).doing]).toEqual([0, 'idle'])
+    expect(await chat.do(list({ id: 'c' }).steps, { id: 'n' })).toMatchObject({ ok: true })
+    expect(await before()).toBeUndefined()
+  })
+
+  it('wakes the lead when that waits for something of it as well', async () => {
+    const asks: Ask[] = []
+    const llm = await model((last) => last === 'go' ? use(['send', { what: 'look' }], ['start_steps', list({ id: 'a' })]) : answer(last.includes('hello there') ? 'I hear it' : 'begun'),
+      (last) => last.includes('do a') ? last.includes('sent') ? answer('made a') : use(['send', { what: 'more' }])
+        : last.endsWith('hi') ? answer('hello there') : last.includes('A person agreed') ? answer('it is sent') : last.includes('Submitted') ? answer('I have asked') : last.includes('look') ? use(['mail']) : answer('ok'))
+    const send = tool('send', async ({ what }, { start: begin }) => { await begin('eye', String(what)); return 'sent' }, { repeatable: true })
+    const onToolCall: SessionAgent['onToolCall'] = ({ toolName }) => ({ action: toolName === 'mail' ? 'suspend' : 'allow' })
+    const scout = { customTools: [send, tool('mail', () => 'sent')], onToolCall }
+    const oma = lab.program({}, { onAsk: (ask) => void asks.push(ask) })
+    const chat = oma.openSession('a', team(llm, { lead: agentFor(llm, { name: 'boss', systemPrompt: 'You lead a team.', ...scout }) }, scout))
+    const goal = chat.do('go')
+    await until('only what it has asked is left', async () => asks.length === 1 && await states(chat) === 'a done' && (await answers(chat)).includes('begun'))
+    const eye = oma.openSession('a/eye', agentFor(llm, { name: 'eye', ...scout }))
+    await atRest(eye)
+    await eye.say('hi')
+    await until('the lead has heard of it', async () => (await answers(chat)).includes('I hear it'))
+    await oma.approve(asks[0]!.id)
+    expect(await goal).toMatchObject({ ok: true })
+  })
+
+  it('wakes the lead with what is for a job of both', async () => {
+    const hold = gate()
+    const llm = await model((last) => last === 'go' ? use(['send', { what: 'look' }], ['start_steps', list({ id: 'a' })]) : answer(last.includes('seen by both') ? 'I hear it' : 'begun'),
+      async (last) => {
+        if (last.includes('do a')) return last.includes('sent') ? answer('made a') : use(['send', { what: 'more' }])
+        await hold.passed
+        return answer(last.includes('more') ? 'seen by both' : 'seen')
+      })
+    const send = tool('send', async ({ what }, { start: begin }) => { await begin('eye', String(what)); return 'sent' }, { repeatable: true })
+    const chat = lab.program().openSession('a', team(llm, { lead: agentFor(llm, { name: 'boss', systemPrompt: 'You lead a team.', customTools: [send] }) }, { customTools: [send] }))
+    const goal = chat.do('go')
+    await until('it is asked about both', () => llm.asked().some((lines) => lines.join().includes('look + more')))
+    hold.open()
+    expect(await goal).toMatchObject({ ok: true })
+    expect(await answers(chat)).toContain('I hear it')
+    expect((await reports(chat)).find(({ from }) => from === 'a/eye')).toMatchObject({ words: 'seen by both', opens: true })
   })
 })
 

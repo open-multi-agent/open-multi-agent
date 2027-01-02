@@ -784,7 +784,9 @@ export interface Session<T = unknown> {
  *
  * As long as the steps for a piece of work are not over, that is still at hand, even
  * when somebody has said something else since. So its id waits for it, or goes on with
- * steps that stand still, and does not say its words again.
+ * steps that stand still, and does not say its words again. But it says at once that it
+ * is not done when one of the steps kept taking the program down. Only {@link Session.goOn}
+ * or the lead sets those going.
  *
  * The session also does lists of steps that the program has written down. The lead is not
  * woken when they are over, but knows of it when somebody speaks. When nobody leads the
