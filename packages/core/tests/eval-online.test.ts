@@ -203,6 +203,60 @@ describe('OnlineEvaluator bounds and budgets', () => {
     expect(evaluator.getStats().completed).toBe(3)
   })
 
+  it('starts a sample in a free slot while another one is still being scored', async () => {
+    const release = deferred()
+    const started: string[] = []
+    const scorer: Scorer = {
+      name: 'slow',
+      async score({ evalCase }) {
+        started.push(evalCase.id)
+        await release.promise
+        return { score: 1 }
+      },
+    }
+    const evaluator = new OnlineEvaluator({ scorers: [scorer], sample: 1, maxConcurrent: 2 })
+
+    // Each run settles after the previous sample started, as in live traffic.
+    evaluator.enqueue(sample('staggered-1'))
+    await vi.waitFor(() => expect(started).toEqual(['staggered-1']))
+    evaluator.enqueue(sample('staggered-2'))
+    await vi.waitFor(() => expect(started).toEqual(['staggered-1', 'staggered-2']))
+
+    evaluator.enqueue(sample('staggered-3'))
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(started).toHaveLength(2)
+
+    release.resolve()
+    await evaluator.forceFlush()
+    expect(started).toEqual(['staggered-1', 'staggered-2', 'staggered-3'])
+    expect(evaluator.getStats()).toMatchObject({ enqueued: 3, completed: 3, dropped: 0 })
+  })
+
+  it('keeps scoring in the other slots when one scorer call never settles', async () => {
+    let calls = 0
+    const scorer: Scorer = {
+      name: 'hangs-once',
+      async score() {
+        if (++calls === 1) await new Promise<never>(() => {})
+        return { score: 1 }
+      },
+    }
+    const evaluator = new OnlineEvaluator({
+      scorers: [scorer],
+      sample: 1,
+      maxConcurrent: 2,
+      maxQueueLength: 1,
+    })
+    evaluator.enqueue(sample('hung'))
+    await vi.waitFor(() => expect(calls).toBe(1))
+
+    for (let completed = 1; completed <= 3; completed++) {
+      expect(evaluator.enqueue(sample(`later-${completed}`))).toBe(true)
+      await vi.waitFor(() => expect(evaluator.getStats().completed).toBe(completed))
+    }
+    expect(evaluator.getStats().dropped).toBe(0)
+  })
+
   it('enforces and recovers the per-minute evaluation budget', async () => {
     let now = 1_000
     const diagnostics: EvalDiagnostic[] = []
