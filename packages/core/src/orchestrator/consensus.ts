@@ -313,6 +313,8 @@ export async function runConsensusCore(params: ConsensusCoreParams): Promise<Con
 
   const verdict: 'accepted' | 'rejected' =
     accepted || (!budgetHit && onDissent === 'keep') ? 'accepted' : 'rejected'
+  // Enough judges accepted, so one that failed did not decide anything.
+  const failure = accepted ? undefined : executionFailure
   return {
     answer,
     ...(structured !== undefined ? { structured } : {}),
@@ -320,8 +322,8 @@ export async function runConsensusCore(params: ConsensusCoreParams): Promise<Con
     dissent,
     rounds,
     tokenUsage: usage,
-    ...(executionFailure?.status ? { status: executionFailure.status } : {}),
-    ...(executionFailure?.errorInfo ? { errorInfo: executionFailure.errorInfo } : {}),
+    ...(failure?.status ? { status: failure.status } : {}),
+    ...(failure?.errorInfo ? { errorInfo: failure.errorInfo } : {}),
   }
 }
 
