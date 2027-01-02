@@ -542,7 +542,10 @@ export class Attempt {
             ...this.#loopState(reached, kept.loop, heard ? setup : notes.setup),
             lost: lostAfter(kept.loop?.lost, entries),
             review: reviewAfter(kept.loop?.review ?? { turn: this.#turn }, {
-              said: said.some((item) => !fromNobody(item)), nudged: nudge !== undefined, heard,
+              // What came of an ask in the meantime is part of this round. A program that answers
+              // by itself, and a model that asks again each time, would never be noticed otherwise.
+              said: said.some((item) => !fromNobody(item) && (kept.loop === undefined || item.kind !== 'report')),
+              nudged: nudge !== undefined, heard,
             }),
             ...(asks ? { answer } : {}),
           },
@@ -599,11 +602,14 @@ export class Attempt {
  * The queued words that go into the next model call. Those that wait for the work
  * at hand begin a round of their own, once nobody has said anything else. But a
  * report goes along with whatever somebody says, who may just have asked about it.
+ * And what came of an ask does not wait for the end of the round that it is for.
+ * Otherwise a model that waits for that would wait for good.
  */
 export function wordsToTake({ queue, loop, work }: Pick<Mirror, 'queue' | 'loop' | 'work'>): readonly StoredQueued[] {
   const said = queue.filter(({ kind }) => kind !== 'note')
   let taken: readonly StoredQueued[] = []
   if (said.some(({ after }) => !after)) taken = said.filter(({ kind, after }) => !after || kind === 'report')
+  else if (loop !== undefined) taken = said.filter((item) => isForThisRound(item, work))
   if (loop === undefined) taken = taken.length > 0 ? withWork(said, taken) : oneByOne(said, work)
   if (loop === undefined && taken.length === 0) return []
   /** What a person has withdrawn is told along with the nudge that the work gets for that, unless this round has to know it, too. */
@@ -613,6 +619,18 @@ export function wordsToTake({ queue, loop, work }: Pick<Mirror, 'queue' | 'loop'
       && !its.some((one) => one.inHand || taken.some((line) => isAbout(one, line)))
   }
   return queue.filter((item) => item.kind === 'note' ? !isForLater(item) : taken.includes(item))
+}
+
+/**
+ * It is what came of an ask, and the round under way is about the work that this was
+ * handed in for. Or neither is about any. So whoever waits for one piece of work does
+ * not get what the model says about another.
+ */
+function isForThisRound({ kind, detail }: StoredQueued, work: readonly Work[]): boolean {
+  const ask = detail?.['askId'] as string | undefined
+  if (kind !== 'report' || ask === undefined) return false
+  const its = work.filter(({ asks }) => asks.includes(ask))
+  return its.length > 0 ? its.every(({ inHand }) => inHand) : !work.some(({ inHand }) => inHand)
 }
 
 /** What somebody has said after they handed in a piece of work may be about that, so the model has to know of it. */

@@ -79,6 +79,19 @@ describe('what the model is told next', () => {
     expect(next(report(1, 'painter', 'one'), report(2, 'clerk', 'one'))).toEqual([1])
   })
 
+  it('is what came of an ask for the work at hand, also in the middle of it, and nothing else that waits for its turn', () => {
+    const came = (id: number, askId: string) => ({ id, at: 0, kind: 'report', words: '', after: true, detail: { askId } })
+    const its = (id: string, inHand: boolean, ...asks: string[]) => ({ ...work(id), inHand, asks })
+    const queue = [came(1, 'of a'), came(2, 'of b'), came(3, 'of both'), came(4, 'of none'), report(5, 'clerk', 'one'), { ...came(6, 'of a'), detail: { steps: 'list' } }]
+    const during = (...all: readonly ReturnType<typeof its>[]): number[] =>
+      wordsToTake({ queue, loop: {}, work: all } as unknown as Mirror).map(({ id }) => id)
+    expect(during(its('a', true, 'of a', 'of both'), its('b', false, 'of b', 'of both'))).toEqual([1])
+    expect(during(its('a', true, 'of a', 'of both'), its('b', true, 'of b', 'of both'))).toEqual([1, 2, 3])
+    // When somebody has only said something, it is not for whoever waits for their work.
+    expect(during(its('a', false, 'of a', 'of both'), its('b', false, 'of b', 'of both'))).toEqual([4])
+    expect(during()).toEqual([1, 2, 3, 4])
+  })
+
   it('only has that one finished with what it has that the nudge is about, whoever else has waited for the same', () => {
     const works = new Works({ nameless: false, spent: () => cost(0), busy: () => false, isStopped: () => false })
     const nudge = { id: 1, at: 0, kind: 'nudge' as const, words: '', after: true as const, detail: { about: 'a' } }
@@ -172,6 +185,50 @@ describe('a piece of work', () => {
       'said hello', 'answer re: hello', 'said one', 'answer re: one', 'said two', 'answer re: two', 'said three', 'answer re: three',
     ])
     expect(history.filter((entry) => entry.kind === 'said' && entry.opens)).toHaveLength(4)
+  })
+
+  it('is done in the round in which the model hears of all that it has handed in, if that is still under way', async () => {
+    const held = gate()
+    const llm = await model(use(['send', { to: 'lin' }], ['work']), answer('it is out'))
+    const { oma } = office()
+    const { asks, sent } = post()
+    const chat = oma.openSession('a', agentFor(llm, {
+      customTools: [...asks.customTools, tool('work', () => held.passed)],
+      onToolCall: ({ toolName }) => ({ action: toolName === 'send' ? 'suspend' : 'allow' }),
+    }))
+    const result = chat.do('write to lin')
+    await oma.approve((await only(oma)).id)
+    await until('it is out', async () => (await oma.asks()).items.length === 0)
+    held.open()
+    expect(await result).toEqual({ ok: true, output: 'it is out', tokens: cost(2) })
+    expect(sent).toEqual(['lin'])
+    expect((await chat.state()).doing).toBe('idle')
+  })
+
+  it.each(['another piece of work', 'something that somebody has said'])('hears of what was handed in for it once %s is done, and that hears nothing of it', async (what) => {
+    const held = gate()
+    const llm = await lab.model((messages) => {
+      const words = last(messages)
+      return words === 'write to lin' ? use(['send', { to: 'lin' }]) : words === 'add it up' ? use(['work']) : answer(`re: ${words.slice(0, 9)}`)
+    })
+    const { oma } = office()
+    const { asks } = post()
+    const chat = oma.openSession('a', agentFor(llm, {
+      customTools: [...asks.customTools, tool('work', () => held.passed)],
+      onToolCall: ({ toolName }) => ({ action: toolName === 'send' ? 'suspend' : 'allow' }),
+    }))
+    const letter = chat.do('write to lin')
+    const ask = await only(oma)
+    await until('it only waits for that', async () => (await chat.state()).doing === 'waiting')
+    const sum = what === 'another piece of work' ? chat.do('add it up') : chat.say('add it up')
+    await until('that is under way', async () => (await chat.state()).calls.length === 1)
+    await oma.reject(ask.id)
+    held.open()
+    if (what === 'another piece of work') expect(await sum).toMatchObject({ ok: true, output: 're: [done]' })
+    expect(await letter).toMatchObject({ ok: true, output: `re: Ask ${ask.id.slice(0, 5)}` })
+    expect((await lines(chat)).slice(-4)).toEqual([
+      'tool work: done', 'answer re: [done]', `report Ask ${ask.id}, "send" with {"to":"lin"}. A person rejected it. Nothing was done.`, `answer re: Ask ${ask.id.slice(0, 5)}`,
+    ])
   })
 
   it('does not hold up the next one while it only waits for somebody', async () => {

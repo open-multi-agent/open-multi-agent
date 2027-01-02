@@ -298,9 +298,9 @@ export interface Turn {
   readonly session: string
   /**
    * How many there were, this one included, since somebody last spoke. Notes, what
-   * this function had to say, and what background sessions report do not count as
-   * speaking. It goes on counting after a restart, a stop, or a failure, but not
-   * after this function said to stop.
+   * this function had to say, what background sessions report, and what came of an ask
+   * in the middle of a round do not count as speaking. It goes on counting after a
+   * restart, a stop, or a failure, but not after this function said to stop.
    */
   readonly turns: number
   /** What the model said this time. */
@@ -562,7 +562,10 @@ export type Entry =
   | EntryOf<'halt'> & { readonly words: string; readonly data?: unknown }
   /** Somebody was asked. This is how the ask stands by now. Whoever has an `onAsk` hears when that changes. */
   | EntryOf<'ask'> & { readonly ask: Ask }
-  /** Told to the model, but not by a person. A round can begin with it. */
+  /**
+   * Told to the model, but not by a person. A round can begin with it. What came of an
+   * ask also comes in the middle of the round that it was handed in for.
+   */
   | EntryOf<'report'> & FromBackground & OfList & {
       /**
        * What came of an ask, or with `steps`, of a list of steps. With `from`, the last

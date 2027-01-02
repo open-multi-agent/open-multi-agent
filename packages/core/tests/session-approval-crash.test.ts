@@ -125,6 +125,39 @@ function agentOf(program: Program, labels: Labels): SessionAgent {
   }
 }
 
+/**
+ * One that does not rest before it has heard what came of its letter, and looks around
+ * until then. Somebody answers by then, so that is in the middle of its round.
+ */
+function waiting(program: Program, labels: Labels): SessionAgent {
+  const agent = agentOf(program, labels)
+  const answers = async (): Promise<void> => {
+    for (const { id, state } of (await program.oma.asks()).items) {
+      if (await (state === 'unsure' && program.world.sent(id) > 0 ? program.oma.alreadyDone(id) : program.oma.approve(id))) program.world.answered.add(id)
+    }
+  }
+  return {
+    ...agent,
+    maxTurns: 60,
+    adapter: scripted(async function* (_n, messages) {
+      await program.moment()
+      const problems = flaws(messages)
+      if (problems.length > 0) throw new Error(problems.join())
+      const all = JSON.stringify(messages)
+      const calls = messages.some(({ content }) => content.some(({ type }) => type === 'tool_use'))
+      if (!calls) return { calls: [['ask for it', { to: 'lin' }], ['send', { to: 'wu' }]] }
+      if (!/it was done|that it was done/.test(all)) return { calls: [['look']] }
+      yield 'it is out'
+      await program.moment()
+      return {}
+    }),
+    customTools: [...agent.customTools!.filter(({ name }) => name !== 'look'), tool('look', async () => {
+      await answers()
+      return 'a key'
+    }, { consequential: false })],
+  }
+}
+
 const atRest = (chat: Session): Promise<void> => new Promise((resolve) => {
   chat.on((event) => { if (event.type === 'state' && event.state.doing !== 'working') resolve() })
 })
@@ -140,7 +173,7 @@ interface Ending {
  * one, and looks into the letter box when nobody knows. Returns what there is to
  * see once there is nothing left to do, or nothing when this program has ended.
  */
-async function live(program: Program, labels: Labels): Promise<Ending | undefined> {
+async function live(program: Program, labels: Labels, agent: typeof agentOf = agentOf): Promise<Ending | undefined> {
   const { world } = program
   const living = (async (): Promise<Ending> => {
     await program.start()
@@ -149,7 +182,7 @@ async function live(program: Program, labels: Labels): Promise<Ending | undefine
       // Nobody is asked about something that could be gone after a power cut.
       onAsk: ({ state }) => { if (state === 'waiting' && world.safe < world.written.length) world.hasty++ },
     })
-    const chat = oma.openSession('a', agentOf(program, labels))
+    const chat = oma.openSession('a', agent(program, labels))
     await chat.say('write to them', { id: 'm-1' })
     for (let looked = 0; ;) {
       await atRest(chat)
@@ -182,23 +215,23 @@ interface Life {
 }
 
 /** Programs that end at these moments, and one that lives. Nothing when one of them had nothing left to do by then. */
-async function lives(how: End, ends: readonly number[], labels: Labels): Promise<Life | undefined> {
+async function lives(how: End, ends: readonly number[], labels: Labels, agent?: typeof agentOf): Promise<Life | undefined> {
   const world = new World()
   for (const endsAt of ends) {
-    if (await live(new Program(world, how, endsAt), labels)) return undefined
+    if (await live(new Program(world, how, endsAt), labels, agent)) return undefined
     if (how === 'power cut') world.cutPower()
   }
   const program = new Program(world, how)
-  return { world, ending: (await live(program, labels))!, program, ends }
+  return { world, ending: (await live(program, labels, agent))!, program, ends }
 }
 
 /** One after the other for each moment there is, and then some that end two or three times. */
-async function everyLife(how: End, labels: Labels, check: (life: Life) => Promise<void>): Promise<number> {
+async function everyLife(how: End, labels: Labels, check: (life: Life) => Promise<void>, agent?: typeof agentOf): Promise<number> {
   let last = 1
-  for (let life; (life = await lives(how, [last], labels)); last++) await check(life)
+  for (let life; (life = await lives(how, [last], labels, agent)); last++) await check(life)
   const some = (): number => 1 + Math.floor(Math.random() * last)
   for (let i = 0; i < 150; i++) {
-    const life = await lives(how, Array.from({ length: 2 + i % 2 }, some), labels)
+    const life = await lives(how, Array.from({ length: 2 + i % 2 }, some), labels, agent)
     if (life) await check(life)
   }
   return last - 1
@@ -288,6 +321,33 @@ describe('at every moment there is, and then again at some', () => {
       expect([send.unsure, life.ending.looked], at).toEqual([undefined, 0])
     })
     expect(twice).toBeGreaterThan(5)
+  }, 60_000)
+})
+
+describe('a model that waits for what comes of its letter, at every moment there is', () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['setTimeout'] })
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it.each<End>(['killed', 'power cut', 'closed'])('%s: hears of it once, before its round is over, and the letter is sent once', async (how) => {
+    const moments = await everyLife(how, () => ({}), async ({ world, ending: { history }, program, ends }) => {
+      const at = `ended at ${ends.join(', ')}`
+      const { context, queue, loop, asks } = (await program.load('a'))!
+      expect([queue, loop, asks, world.hasty], at).toEqual([[], undefined, [], 0])
+      const { items: [ask] } = await program.asks({ all: true })
+      expect([ask!.state, world.sent(ask!.id)], at).toEqual(['done', 1])
+      const reports = history.filter((entry) => entry.kind === 'report' && !String(entry.words).includes('it is not known whether it was'))
+      expect(reports, at).toHaveLength(1)
+      expect(JSON.stringify(context).split(JSON.stringify(reports[0]!.words).slice(1, -1)), at).toHaveLength(2)
+      // All of it was one round, which began with what somebody said.
+      expect(history.filter((entry) => 'opens' in entry).map(({ kind }) => kind), at).toEqual(['said'])
+      expect(history.at(-1), at).toMatchObject({ kind: 'answer', words: 'it is out' })
+    }, waiting)
+    expect(moments).toBeGreaterThan(40)
   }, 60_000)
 })
 

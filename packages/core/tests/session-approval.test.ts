@@ -55,8 +55,10 @@ const only = async (oma: OpenMultiAgent): Promise<Ask> => {
   expect(items).toHaveLength(1)
   return items[0]!
 }
+const UNTIL_THEN = 'That can take minutes or days. A new message will tell you what came of it, also when you have ended your turn. Waiting, sleeping, or checking '
+  + 'does not bring it any sooner. So do what does not depend on it, then say what you are waiting for and end your turn.'
 const submitted = (id: string, reason = ''): string => `Submitted, and not done yet: a person has to agree first. This is ask ${id}. `
-  + `You will be told what comes of it. Until then go on with something else, or finish, and do not submit it again.${reason}`
+  + `${UNTIL_THEN} Do not submit it again.${reason}`
 
 // ---------------------------------------------------------------------------
 
@@ -204,7 +206,7 @@ describe('a call that somebody has to agree to', () => {
     const [wu, lin] = items.map(({ id }) => id)
     const calls = (await whole(chat)).filter((entry) => entry.kind === 'tool')
     expect(calls.map(({ askId, ok }) => [askId, ok])).toEqual([[lin, true], [lin, true], [wu, true], [lin, true]])
-    expect(calls[3]!.words).toBe(`This has been submitted already, as ask ${lin}, and is not settled yet. It was not submitted again. You will be told what comes of it.`)
+    expect(calls[3]!.words).toBe(`This has been submitted already, as ask ${lin}, and is not settled yet. It was not submitted again. ${UNTIL_THEN}`)
     for (const { id } of items) await oma.approve(id)
     await atRest(chat)
     expect(sent.map(({ to }) => to)).toEqual(['wu', 'lin'])
@@ -527,7 +529,7 @@ describe('what came of it', () => {
     return { llm, oma, chat, held, lin, wu }
   }
 
-  it('waits for the work at hand, and is told all at once in a round of its own', async () => {
+  it('goes along with the results of the tools at work, all at once and in the same round', async () => {
     const { llm, oma, chat, held, lin, wu } = await busy()
     await oma.reject(lin.id)
     await oma.reject(wu.id)
@@ -535,10 +537,87 @@ describe('what came of it', () => {
     expect((await chat.state()).unread).toEqual([])
     held.open()
     await atRest(chat)
-    expect(asked(llm).slice(3)).toEqual(['user: [undefined]', `user: ${report(lin)} + ${report(wu)}`].map((text) => text.replace('undefined', 'done')))
+    expect(asked(llm).slice(3)).toEqual([`user: [done] + ${report(lin)} + ${report(wu)}`])
     const history = await whole(chat)
-    expect(history.slice(-4).map(line)).toEqual(['answer answer 3', `report ${report(lin)}`, `report ${report(wu)}`, 'answer answer 4'])
-    expect(history.slice(-3, -1).map((entry) => (entry as { opens?: true }).opens)).toEqual([true, undefined])
+    expect(history.slice(-4).map(line)).toEqual(['tool work: done', `report ${report(lin)}`, `report ${report(wu)}`, 'answer answer 3'])
+    expect(history.slice(-3).map((entry) => (entry as { opens?: true }).opens)).toEqual([undefined, undefined, undefined])
+  })
+
+  it('has the model put it right at once, while it is still at something else', async () => {
+    const held = gate()
+    const llm = await model(use(['send', { to: 'lin' }], ['work']), use(['send', { to: 'mo' }]), answer('I have asked again'), answer('it is out'))
+    const { oma } = office()
+    const { send, sent } = post()
+    const chat = oma.openSession('a', agentFor(llm, {
+      customTools: [send, tool('work', () => held.passed)], onToolCall: ({ toolName }) => ({ action: toolName === 'send' ? 'suspend' : 'allow' }),
+    }))
+    const result = chat.do('write to lin')
+    await until('somebody is asked while it works', async () => (await oma.asks()).items.length === 1 && (await chat.state()).calls.length === 1)
+    const first = await only(oma)
+    await oma.reject(first.id, { note: 'Lin has left. Write to mo.' })
+    expect(llm.requests).toHaveLength(1)
+    held.open()
+    await until('it has asked again', async () => llm.requests.length === 3 && (await chat.state()).doing === 'waiting')
+    const no = `${report(first)}\nThe person who rejected it said: Lin has left. Write to mo.`
+    const second = await only(oma)
+    expect(asked(llm)).toEqual(['user: write to lin', `user: [${submitted(first.id)}] + [done] + ${no}`, `user: [${submitted(second.id)}]`])
+    await oma.approve(second.id)
+    expect(await result).toMatchObject({ ok: true, output: 'it is out' })
+    expect(sent.map(({ to }) => to)).toEqual(['mo'])
+    // One round up to here, and one for what came after it was over.
+    expect((await whole(chat)).filter((entry) => (entry as { opens?: true }).opens).map(line)).toEqual([
+      'said write to lin', `report ${report(second, 'A person agreed, and it was done.')}\nIt returned: sent`,
+    ])
+  })
+
+  it.each(['wants a tool', 'has finished'])('does not cut the model short while it is asked, and comes after that when it %s', async (then) => {
+    const held = gate()
+    const llm = await lab.model(async (_messages, n) => {
+      if (n === 0) return use(['send', { to: 'lin' }])
+      if (n === 1) await held.passed
+      return n === 1 && then === 'wants a tool' ? use(['work']) : answer(`answer ${n}`)
+    })
+    const { oma } = office()
+    const chat = oma.openSession('a', agentFor(llm, {
+      customTools: [post().send, tool('work', () => 'done')], onToolCall: ({ toolName }) => ({ action: toolName === 'send' ? 'suspend' : 'allow' }),
+    }))
+    const seen = follow(chat)
+    await chat.say('write to lin')
+    await until('the model is asked once more', () => llm.requests.length === 2)
+    const ask = await only(oma)
+    await oma.reject(ask.id)
+    await sleep(20)
+    expect(llm.requests).toHaveLength(2)
+    held.open()
+    await until('it has heard of that', async () => (await lines(chat)).some((text) => text.startsWith('report')) && (await atRest(chat)).doing === 'idle')
+    expect(seen.events.filter(({ type }) => type === 'cut')).toEqual([])
+    const [first, ...rest] = (await whole(chat)).slice(3).map((entry) => `${(entry as { opens?: true }).opens ? 'opens: ' : ''}${line(entry)}`)
+    if (then === 'wants a tool') {
+      expect(asked(llm)[2]).toBe(`user: [done] + ${report(ask)}`)
+      expect([first, ...rest]).toEqual(['tool work: done', `report ${report(ask)}`, 'answer answer 2'])
+    } else {
+      expect(asked(llm)[2]).toBe(`user: ${report(ask)}`)
+      expect([first, ...rest]).toEqual(['answer answer 1', `opens: report ${report(ask)}`, 'answer answer 2'])
+    }
+    expect(llm.requests).toHaveLength(3)
+  })
+
+  it('does not have the turns counted anew, so a model that asks again for ever is noticed', async () => {
+    const llm = await lab.model((_messages, n) => use(['send', { to: n }], ['work']))
+    const turns: number[] = []
+    // Somebody, or a program, that says no before the other tool is done.
+    const oma = lab.program({}, { onAsk: ({ id, state }) => { if (state === 'waiting') void oma.reject(id) } })
+    const chat = oma.openSession('a', agentFor(llm, {
+      customTools: [post().send, tool('work', async () => {
+        await until('that is settled', async () => (await oma.asks()).items.length === 0)
+      })],
+      maxTurns: 6, onToolCall: ({ toolName }) => ({ action: toolName === 'send' ? 'suspend' : 'allow' }),
+    }), { onTurn: (turn) => void turns.push(turn.turns) })
+    await chat.say('write to somebody')
+    expect(await atRest(chat)).toMatchObject({ doing: 'failed' })
+    expect(turns).toEqual([1, 2, 3, 4, 5, 6])
+    expect(llm.requests).toHaveLength(6)
+    expect((await lines(chat)).filter((text) => text.startsWith('report')).length).toBeGreaterThanOrEqual(5)
   })
 
   it('goes along with what somebody says in the meantime, who may have asked about it', async () => {
