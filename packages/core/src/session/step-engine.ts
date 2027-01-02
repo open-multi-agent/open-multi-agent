@@ -28,10 +28,10 @@ import { TaskQueue } from '../task/queue.js'
 import { Team } from '../team/team.js'
 import { ToolExecutor } from '../tool/executor.js'
 import { ToolRegistry } from '../tool/framework.js'
-import type { AgentRunResult, LLMMessage, Task, TaskStatus, ToolResult } from '../types.js'
+import type { AgentRunResult, LLMMessage, Task, TaskStatus } from '../types.js'
 import { RETRY_DELAYS_MS } from './retry.js'
 import {
-  MAX_TIMER_MS, askAgent, resultOf, type AgentRun, type RunProgress, type StepHost,
+  MAX_TIMER_MS, afterAnswer, askAgent, resultOf, type AgentRun, type RunProgress, type StepHost,
 } from './step-agent.js'
 import {
   StepError,
@@ -42,12 +42,16 @@ import {
   standsOf,
   type AnyTool,
   type RunStepsOptions,
+  type RunTool,
   type StepAgent,
+  type StepCall,
   type StepLimits,
   type StepModelCall,
   type StepState,
   type StepToolContext,
+  type StepToolOutcome,
   type StepUsage,
+  type StepWaits,
   type StepsResult,
   type StoredStep,
 } from './steps.js'
@@ -67,7 +71,7 @@ export async function runSteps(options: RunStepsOptions): Promise<StepsResult> {
 /** What the models of these steps have been told so far, as far as it is needed to go on. */
 export function conversationsIn(steps: readonly StoredStep[]): readonly (readonly LLMMessage[])[] {
   return steps.flatMap(({ progress }) => ((progress ?? []) as StepProgress)
-    .flatMap((run) => run && 'loop' in run ? [run.loop.conversationMessages] : []))
+    .flatMap((run) => run?.loop ? [run.loop.conversationMessages] : []))
 }
 
 /** One step from the moment its turn has come. */
@@ -80,7 +84,7 @@ interface Turn {
   counted: boolean
   /** How many runs of an agent it has taken so far. */
   runs: number
-  /** Its tool calls under way, each with the answers of people it waits for. */
+  /** What it has under way, such as tool calls, each with the answers of people it waits for. */
   readonly calls: Set<ReadonlySet<unknown>>
 }
 
@@ -91,9 +95,34 @@ interface Turn {
  */
 export type StepProgress = readonly (StepAnswer | RunProgress | null)[]
 
-interface StepAnswer {
+/** What a run came to, and how, for when it is not accepted and has to be improved. */
+interface StepAnswer extends Partial<RunProgress> {
   readonly output: string
   readonly structured?: unknown
+}
+
+/**
+ * A progress without the conversations in it, one for each run. They only grow, as
+ * a rule, so a store can keep them message by message, and need not write all of
+ * them again for each new one. Messages are never changed in place.
+ */
+export function takeApart(progress: unknown): { readonly rest?: unknown; readonly talks: readonly (readonly LLMMessage[])[] } {
+  if (progress === undefined) return { talks: [] }
+  const runs = progress as StepProgress
+  return {
+    rest: runs.map((run) => {
+      if (!run?.loop) return run
+      const { loop: { conversationMessages: _talk, ...loop }, ...more } = run
+      return { ...more, loop }
+    }),
+    talks: runs.map((run) => run?.loop?.conversationMessages ?? []),
+  }
+}
+
+/** And the same progress again. */
+export function putTogether(rest: unknown, talks: readonly (readonly LLMMessage[])[]): unknown {
+  return (rest as StepProgress | undefined)?.map((run, i) =>
+    run?.loop ? { ...run, loop: { ...run.loop, conversationMessages: talks[i] ?? [] } } : run)
 }
 
 class StepRun {
@@ -184,7 +213,7 @@ class StepRun {
     this.#why ??= why
     this.#ending.abort()
     for (const turn of this.#turns) {
-      if (cut) turn.cut.abort()
+      if (cut) turn.cut.abort(why)
       else this.#letGo(turn)
     }
     if (cut) this.#timer ??= setTimeout(this.#leave, this.#limits.stopWaitMs)
@@ -199,13 +228,13 @@ class StepRun {
    * Store what becomes of some steps, all in one write. `change` works it out from
    * what the last write left, and it counts once it is stored.
    */
-  #store(change: () => readonly StoredStep[], flush = false): Promise<void> {
+  #store(change: () => readonly StoredStep[], flush = false, calls?: readonly StepCall[]): Promise<void> {
     const done = this.#tail.then(async () => {
       const steps = change()
       if (steps.length === 0) return
       if (this.#broken || this.#left) throw new Error('Nothing more is stored of this list.')
       try {
-        await this.#options.save({ steps, flush })
+        await this.#options.save({ steps, flush, ...(calls ? { calls } : {}) })
       } catch (error) {
         this.#broken = true
         this.#end(asError(error), true)
@@ -303,26 +332,36 @@ class StepRun {
       return (progress ? !anew : step.state === 'working') ? [] : [{ ...step, state: 'working' }]
     })
     const { assignee, verify } = this.#kept.get(turn.id)!
-    const result = await this.#ask(turn, this.#agents.get(assignee)!, prompt)
+    const result = await this.#ask(turn, this.#agents.get(assignee)!, prompt, { doing: true })
     return result.success && verify ? this.#verify(turn, prompt, result) : result
   }
 
   /**
    * One run of an agent. One that was done before a restart is not made again, and
-   * one that was cut off goes on from where it was.
+   * one that was cut off goes on from where it was. With `doing` it is the one who
+   * does the step, and not one who verifies it. With `from` it gets the `prompt` in
+   * the conversation that led to that answer.
    */
-  async #ask(turn: Turn, agent: StepAgent, prompt: string): Promise<AgentRunResult> {
+  async #ask(
+    turn: Turn, agent: StepAgent, prompt: string, { doing = false, from }: { readonly doing?: boolean; readonly from?: RunProgress } = {},
+  ): Promise<AgentRunResult> {
     const at = turn.runs++
     const { verify, progress } = this.#kept.get(turn.id)!
     const runs = (progress ?? []) as StepProgress
     const before = runs[at]
-    if (before && 'output' in before) return resultOf({ success: true, ...before })
-    const keep = (now: StepAnswer | RunProgress, flush = false): Promise<void> => this.#store(() => [{
+    if (before && 'output' in before) return resultOf({ success: true, output: before.output, structured: before.structured })
+    if (!before && !from && doing) {
+      const more = await this.#beforeStep(turn)
+      if (this.#why) return resultOf()
+      if (more) prompt = `${prompt}\n\n${more}`
+    }
+    const keep = (now: StepAnswer | RunProgress, flush = false, calls?: readonly StepCall[]): Promise<void> => this.#store(() => [{
       ...this.#now(turn),
       progress: Array.from({ length: Math.max(runs.length, at + 1) }, (_, i) => (i === at ? now : runs[i] ?? null)),
-    }], flush)
-    const result = await askAgent(
-      { step: turn.id, agent, prompt, ids: turn.ids, keep, ...(before ? { progress: before } : {}) }, this.#host(turn),
+    }], flush, calls)
+    const { reached, ...result } = await askAgent(
+      { step: turn.id, agent, prompt, ids: turn.ids, keep, ...(before ? { progress: before } : from ? { progress: afterAnswer(from), say: prompt } : {}) },
+      this.#host(turn),
     )
     // The engine would never have this done over, but another answer may well fit its schema.
     if (result.error instanceof StructuredOutputValidationError) return resultOf({ error: errorOf(turn.id, result) })
@@ -335,7 +374,7 @@ class StepRun {
       return resultOf({ ...answer, error })
     }
     // With nobody to verify it, this is the end of the step, and that is stored next.
-    if (verify) await keep(answer)
+    if (verify) await keep({ ...(doing ? reached : {}), ...answer })
     return resultOf({ success: true, ...answer })
   }
 
@@ -373,7 +412,12 @@ class StepRun {
         const why = `Step "${id}" failed, because its result was not accepted.\n${dissent.join('\n')}`
         return resultOf({ output: result.output, error: new StepError('STEP_REJECTED', id, why) })
       }
-      const better = await this.#ask(turn, this.#agents.get(assignee)!, buildRevisePrompt(prompt, result.output, dissent))
+      // It knows what it did and found out. Only another program does not go on, and has to be told all of it once more.
+      const [from] = this.#kept.get(id)!.progress as readonly [StepAnswer]
+      const agent = this.#agents.get(assignee)!
+      const better = from.loop
+        ? await this.#ask(turn, agent, toImprove(dissent), { from: from as StepAnswer & RunProgress })
+        : await this.#ask(turn, agent, buildRevisePrompt(prompt, result.output, dissent), { doing: true })
       if (!better.success) return better
       result = better
     }
@@ -440,7 +484,35 @@ class StepRun {
       recording: this.#options.recording,
       mayAsk: (call) => this.#mayAsk(turn, call),
       spent: (usage) => this.#spent(usage),
-      use: (tool, input, context) => this.#use(turn, tool, input, context),
+      waits: (at) => this.#waits(turn.id, at),
+      cameOf: async (call) => this.#options.cameOf?.({ ...call, abortSignal: turn.cut.signal }),
+      gateOf: (agent, callId) => {
+        const { onToolCall } = this.#options
+        return onToolCall && ((context) => onToolCall({ step: turn.id, agent, callId, abortSignal: turn.cut.signal }, context))
+      },
+      use: (agent, tool, input, context) => this.#use(turn, agent, tool, input, context),
+    }
+  }
+
+  /** See {@link #tell}. */
+  #waits(step: string, at?: number): void {
+    try {
+      if (!this.#left) this.#options.onWait?.(step, at)
+    } catch {
+      // It is only told.
+    }
+  }
+
+  async #beforeStep(turn: Turn): Promise<string | undefined> {
+    const { beforeStep } = this.#options
+    if (!beforeStep) return undefined
+    try {
+      return await this.#during(turn, `The beginning of step "${turn.id}"`, turn.cut.signal, ({ waitFor }) =>
+        beforeStep({ step: turn.id, abortSignal: turn.cut.signal, waitFor }))
+    } catch (error) {
+      // What ends the list ends this, too. Anything else would not be any better for another step.
+      if (!this.#why) this.#end(asError(error), false)
+      return undefined
     }
   }
 
@@ -470,31 +542,49 @@ class StepRun {
     }
   }
 
-  async #use(turn: Turn, tool: AnyTool, input: unknown, context: StepToolContext): Promise<ToolResult<unknown>> {
+  #use(turn: Turn, agent: string, tool: AnyTool, input: unknown, context: StepToolContext): Promise<StepToolOutcome> {
     const { step, callId, abortSignal } = context
+    return this.#during(turn, `This call of tool "${tool.name}"`, abortSignal, ({ waitFor, inTime, goOn }) => {
+      const run: RunTool = (more, begin = (act) => act()) => inTime(async () => {
+        await goOn()
+        // Whoever is around it may have taken their time, and nothing begins once the list has been stopped.
+        abortSignal?.throwIfAborted()
+        return begin(() => tool.execute(input, { ...context, ...more }))
+      })
+      const { aroundTool } = this.#options
+      return aroundTool ? aroundTool({ step, agent, callId, tool, input, context, waitFor }, run) : run()
+    })
+  }
+
+  /** Something that a step has under way, and that may wait for people. */
+  async #during<T>(
+    turn: Turn, what: string, signal: AbortSignal | undefined,
+    work: (during: StepWaits & {
+      /** Once this is over, whatever is still going on around it comes too late. */
+      inTime<S>(begin: () => Promise<S>): Promise<S>
+      /** It goes on without the answers that are missing. */
+      goOn(): Promise<void>
+    }) => Promise<T>,
+  ): Promise<T> {
     const answers = new Set<unknown>()
     let end = (): void => {}
     const over = unheard(new Promise<never>((_resolve, reject) => {
-      end = () => reject(new Error(`This call of tool "${tool.name}" is over.`))
+      end = () => reject(new Error(`${what} is over.`))
     }))
-    /** Once the call has a result, whatever is still going on around it comes too late. */
-    const inTime = <T>(begin: () => Promise<T>): Promise<T> => (turn.calls.has(answers) ? unheard(begin()) : over)
-    const waitFor = <T>(answer: Promise<T>): Promise<T> => {
-      const asked = unheard(Promise.race([answer, over]))
-      return inTime(() => this.#waitFor(turn, answers, asked, abortSignal))
-    }
-    const run = (more: object = {}): Promise<ToolResult<unknown>> => inTime(async () => {
-      // It goes on without those that are missing.
-      answers.clear()
-      await this.#stand(turn)
-      // Whoever is around it may have taken their time, and nothing begins once the list has been stopped.
-      abortSignal?.throwIfAborted()
-      return tool.execute(input, { ...context, ...more })
-    })
-    const { aroundTool } = this.#options
+    const inTime = <S>(begin: () => Promise<S>): Promise<S> => (turn.calls.has(answers) ? unheard(begin()) : over)
     turn.calls.add(answers)
     try {
-      return await (aroundTool ? aroundTool({ step, callId, tool, input, context, waitFor }, run) : run())
+      return await work({
+        inTime,
+        waitFor: (answer) => {
+          const asked = unheard(Promise.race([answer, over]))
+          return inTime(() => this.#waitFor(turn, answers, asked, signal))
+        },
+        goOn: () => {
+          answers.clear()
+          return this.#stand(turn)
+        },
+      })
     } finally {
       turn.calls.delete(answers)
       end()
@@ -581,6 +671,16 @@ class VerifyPool extends AgentPool {
   override runEphemeral({ config }: Agent, prompt: string): Promise<AgentRunResult> {
     return this.ask(config as StepAgent, prompt)
   }
+}
+
+/** What an agent is told when its result is not accepted. */
+function toImprove(dissent: readonly string[]): string {
+  return [
+    '## Reviewer critiques to address',
+    ...dissent.map((one) => `- ${one}`),
+    '',
+    'Revise your last answer to address every critique above. Respond with the improved answer only.',
+  ].join('\n')
 }
 
 const NO_DEFAULTS: Parameters<typeof runConsensusCore>[0]['defaults'] = {

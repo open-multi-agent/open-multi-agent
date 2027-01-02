@@ -28,6 +28,7 @@ import {
   type EncodedLine,
   type EncodedQueued,
   type EncodedRecord,
+  type EncodedStep,
 } from './encoding.js'
 import { FORMATS, OPEN_ASK, isInUse, openDatabase, toStoreError } from './sqlite-format.js'
 import {
@@ -133,10 +134,15 @@ export class SqliteSessionStore implements SessionStore {
       const loop = this.#get<{ state: string }>('SELECT state FROM loop WHERE session = ?', row.id)
       const asks = this.#all<AskRow>(`${ASK} WHERE a.session = ? AND ${OPEN_ASK} ORDER BY a.number`, row.id)
       const acts = this.#all<EncodedAct>('SELECT id, begun, tries, system FROM act WHERE session = ?', row.id)
-      return decodeSession(row, queue, loop?.state ?? null, asks.map((ask) => this.#ask(ask)), acts, (list) =>
+      const list = this.#get<{ value: string }>('SELECT value FROM list WHERE session = ?', row.id)
+      return decodeSession(row, queue, loop?.state ?? null, asks.map((ask) => this.#ask(ask)), acts, (name) =>
         this.#all<{ value: string }>(
-          'SELECT value FROM list_item WHERE session = ? AND list = ? ORDER BY position', row.id, list,
-        ).map(({ value }) => value))
+          'SELECT value FROM list_item WHERE session = ? AND list = ? ORDER BY position', row.id, name,
+        ).map(({ value }) => value), list && {
+        list: list.value,
+        steps: this.#all<EncodedStep>('SELECT id, value FROM step WHERE session = ? ORDER BY position', row.id),
+        talks: this.#all('SELECT step, run, value FROM talk WHERE session = ? ORDER BY step, run, position', row.id),
+      })
     })
   }
 
@@ -156,6 +162,7 @@ export class SqliteSessionStore implements SessionStore {
       if (filter.unfinished) {
         where.push(`(EXISTS (SELECT 1 FROM loop WHERE session = s.id)
           OR EXISTS (SELECT 1 FROM queue WHERE session = s.id AND kind <> 'note')
+          OR EXISTS (SELECT 1 FROM list WHERE session = s.id AND unfinished)
           OR EXISTS (SELECT 1 FROM json_each(s.work) WHERE json_extract(value, '$.named'))
           OR ${asking})`)
       }
@@ -291,6 +298,39 @@ export class SqliteSessionStore implements SessionStore {
       ))
     }
     this.#applyAsks(session, change)
+    this.#applyList(session, change)
+  }
+
+  #applyList(session: number, { newList, list, steps, talks }: EncodedChange): void {
+    if (newList !== undefined) {
+      for (const table of ['list', 'step', 'talk']) this.#run(`DELETE FROM ${table} WHERE session = ?`, session)
+    }
+    if (newList) {
+      this.#run('INSERT INTO list (session, unfinished, value) VALUES (?, ?, ?)', session, newList.unfinished, newList.value)
+      newList.steps.forEach(({ id, value }, position) => this.#run(
+        'INSERT INTO step (session, id, position, value) VALUES (?, ?, ?, ?)', session, id, position, value,
+      ))
+    }
+    if (list) {
+      const { changes } = this.#run('UPDATE list SET unfinished = ?, value = ? WHERE session = ?', list.unfinished, list.value, session)
+      if (changes === 0) throw refuse.noList()
+    }
+    for (const { id, value } of steps) {
+      const { changes } = this.#run('UPDATE step SET value = ? WHERE session = ? AND id = ?', value, session, id)
+      if (changes === 0) throw refuse.unknownStep(id)
+    }
+    for (const { step, run, from, items } of talks) {
+      const { length } = this.#get<{ length: number }>(
+        'SELECT coalesce(max(position) + 1, 0) AS length FROM talk WHERE session = ? AND step = ? AND run = ?', session, step, run,
+      )!
+      if (from > length) throw refuse.gap('talks', from, length)
+      if (from < length) {
+        this.#run('DELETE FROM talk WHERE session = ? AND step = ? AND run = ? AND position >= ?', session, step, run, from)
+      }
+      items.forEach((value, i) => this.#run(
+        'INSERT INTO talk (session, step, run, position, value) VALUES (?, ?, ?, ?, ?)', session, step, run, from + i, value,
+      ))
+    }
   }
 
   #applyAsks(session: number, { newAsks, asks, acts, over }: EncodedChange): void {

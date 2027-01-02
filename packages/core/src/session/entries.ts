@@ -6,14 +6,16 @@ import type { StoredAsk, StoredEntry } from './store.js'
 import type { Ask, Entry } from './types.js'
 
 /** What of the `detail` is for others too. The rest is only of use to the engine. */
-const SHOWN = new Set(['opens', 'midway', 'cut', 'callId', 'tool', 'input', 'ok', 'stopped', 'unsure', 'askId', 'from', 'replaced'])
+const SHOWN = new Set([
+  'opens', 'midway', 'cut', 'callId', 'tool', 'input', 'ok', 'stopped', 'unsure', 'askId', 'from', 'replaced', 'steps', 'again',
+])
 
 /** `ask`: the one that the entry is about, if it is about one. */
-export function asEntry({ id, at, kind, key, words, data, detail = {} }: StoredEntry, ask?: StoredAsk): Entry {
-  if (kind === 'ask') return { id, at, kind, ask: asAsk(ask!) }
+export function asEntry({ id, at, kind, step, key, words, data, detail = {} }: StoredEntry, ask?: StoredAsk): Entry {
+  const line = { id, at, ...(step !== undefined ? { step } : {}) }
+  if (kind === 'ask') return { ...line, kind, ask: asAsk(ask!) }
   return {
-    id,
-    at,
+    ...line,
     kind,
     ...(key !== undefined ? { key } : {}),
     ...(words !== undefined ? { words } : {}),
@@ -23,6 +25,6 @@ export function asEntry({ id, at, kind, key, words, data, detail = {} }: StoredE
 }
 
 /** An ask without what only the engine has use for. */
-export function asAsk({ round: _round, own: _own, ...ask }: StoredAsk): Ask {
+export function asAsk({ round: _round, own: _own, agent: _agent, ...ask }: StoredAsk): Ask {
   return ask
 }

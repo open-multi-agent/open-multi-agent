@@ -59,43 +59,10 @@ interface Built extends CurrentAgent {
   readonly all: string
 }
 
-export class LiveAgent {
-  readonly connection = new Connection()
-  #source: AgentSource
-  #current: Built | undefined
-
-  constructor(source: AgentSource, private readonly calls: ToolCalls) {
-    this.#source = checkSource(source)
-  }
-
-  /** The one the last model call was made with, or nothing before the first. */
-  get current(): CurrentAgent | undefined {
-    return this.#current
-  }
-
-  replace(source: AgentSource): void {
-    this.#source = checkSource(source)
-  }
-
-  /** The one to make the next model call with. */
-  async next(): Promise<CurrentAgent> {
-    const config = this.newest()
-    const { outputSchema } = config
-    const setup = digest([
-      config.model, config.systemPrompt, shownTools(config), ...(outputSchema ? [zodToJsonSchema(outputSchema)] : []),
-    ])
-    const all = digest([setup, otherData(config)])
-
-    let current = this.#current
-    // A shell may hold a remote machine, so another one is never taken for the same.
-    if (current?.all === all && current.config.shellExecutor === config.shellExecutor) {
-      current.config = config
-    } else {
-      this.#current = current = this.#build(config, setup, all)
-    }
-    await this.connection.use(config)
-    return current
-  }
+/** The tools of an agent, for calls that do not come from its loop. They are whatever the program gives it by now. */
+export abstract class Toolbox {
+  /** The agent as the program describes it by now. */
+  abstract newest(): SessionAgent
 
   /** The newest tool of this name, unless the agent may not use it. */
   tool(name: string): AnyTool | undefined {
@@ -164,8 +131,48 @@ export class LiveAgent {
       await shell?.release().catch(() => {})
     }
   }
+}
 
-  /** What it is at this moment. */
+export class LiveAgent extends Toolbox {
+  readonly connection = new Connection()
+  #source: AgentSource
+  #current: Built | undefined
+
+  constructor(source: AgentSource, private readonly calls: ToolCalls) {
+    super()
+    this.#source = checkSource(source)
+  }
+
+  /** The one the last model call was made with, or nothing before the first. */
+  get current(): CurrentAgent | undefined {
+    return this.#current
+  }
+
+  replace(source: AgentSource): void {
+    this.#source = checkSource(source)
+  }
+
+  /** The one to make the next model call with. */
+  async next(): Promise<CurrentAgent> {
+    const config = this.newest()
+    const { outputSchema } = config
+    const setup = digest([
+      config.model, config.systemPrompt, shownTools(config), ...(outputSchema ? [zodToJsonSchema(outputSchema)] : []),
+    ])
+    const all = digest([setup, otherData(config)])
+
+    let current = this.#current
+    // A shell may hold a remote machine, so another one is never taken for the same.
+    if (current?.all === all && current.config.shellExecutor === config.shellExecutor) {
+      current.config = config
+    } else {
+      this.#current = current = this.#build(config, setup, all)
+    }
+    await this.connection.use(config)
+    return current
+  }
+
+  /** As the program describes it by now. */
   newest(): SessionAgent {
     return typeof this.#source === 'function' ? checkAgent(this.#source()) : this.#source
   }
@@ -212,7 +219,7 @@ export class LiveAgent {
 }
 
 /** When nobody decides about the calls of an agent: what may change something needs a person to agree. */
-function byDefault({ consequential }: AnyTool): Decision {
+export function byDefault({ consequential }: Pick<AnyTool, 'consequential'>): Decision {
   // Not saying is not enough, because then it could be anything.
   return { action: consequential === false ? 'allow' : 'suspend' }
 }

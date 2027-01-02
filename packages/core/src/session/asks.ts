@@ -81,8 +81,8 @@ export interface AsksHost {
     build: () => AsksChange | undefined,
     options?: { readonly flush?: boolean; readonly first?: () => void },
   ): Promise<unknown>
-  /** The newest tool of this name, unless the agent may not use it any more. */
-  tool(name: string): AnyTool | undefined
+  /** The newest tool of this name, for this ask, unless the agent may not use it any more. */
+  tool(name: string, ask: StoredAsk): AnyTool | undefined
   /** Calls `carryOut`, or else `execute`. An error is an outcome too, so this never rejects. */
   carryOut(tool: AnyTool, ask: StoredAsk, abortSignal: AbortSignal): Promise<Outcome>
   /** Calls `lookBack`. An error means that it cannot tell, so this never rejects. */
@@ -133,9 +133,7 @@ export class Asks {
    * have handed in, which are not stored yet.
    */
   handIn(
-    { id, round, tool, input }: {
-      readonly id: string
-      readonly round: number
+    { id, round, tool, input, ...step }: Pick<NewAsk, 'id' | 'round' | 'step' | 'agent'> & {
       readonly tool: AnyTool
       readonly input: unknown
     },
@@ -154,6 +152,7 @@ export class Asks {
         plan: shown,
         own: plan !== undefined && !same(shown, input),
         round,
+        ...step,
         at: Date.now(),
         ...(reason !== undefined ? { reason } : {}),
         ...asData(data),
@@ -284,7 +283,7 @@ export class Asks {
 
   /** The tool as it is now. Throws `SESSION_ASK_STALE` unless it would do what was agreed to, and whatever the program does when it has no agent. */
   #toolFor(ask: StoredAsk): AnyTool {
-    const tool = this.host.tool(ask.tool)
+    const tool = this.host.tool(ask.tool, ask)
     try {
       if (tool === undefined) throw new Error(`there is no tool "${ask.tool}" any more.`)
       checkTool(tool, ask)
@@ -441,14 +440,36 @@ const SAID: Readonly<Record<Answer['kind'], string>> = {
 
 /** The change, and what the model is told of it. `last` is what the tool said, which can be anything, like the notes of people. */
 function told(ask: StoredAsk, change: AskChange, story: string, wakes: boolean, last?: string): AsksChange {
-  // What somebody said before they agreed once more has been told.
-  const answers = change.answer ? [change.answer] : ask.answers.slice(ask.answers.map(({ kind }) => kind).lastIndexOf('approved'))
   const words = [
     `Ask ${ask.id}, "${ask.tool}" with ${excerpt(ask.plan)}. ${story}`,
-    ...answers.flatMap(({ kind, note }) => note ? `${SAID[kind]}: ${note}` : []),
+    ...notesOf(change.answer ? [change.answer] : ask.answers),
     ...(last !== undefined ? [last] : []),
   ].join('\n')
   return { asks: [change], report: { ask: ask.id, words, wakes } }
+}
+
+/** What people had to say. What somebody said before they agreed once more has been told. */
+function notesOf(answers: readonly Answer[]): readonly string[] {
+  return answers.slice(Math.max(0, answers.map(({ kind }) => kind).lastIndexOf('approved')))
+    .flatMap(({ kind, note }) => note ? `${SAID[kind]}: ${note}` : [])
+}
+
+/** What came of an ask, for a call that has waited for it. Nothing as long as it is open. */
+export function outcomeOfAsk({ state, answers, result }: StoredAsk): Outcome | undefined {
+  if (state === 'waiting' || state === 'doing' || state === 'unsure') return undefined
+  const notes = notesOf(answers)
+  if (result === undefined) {
+    const story = state === 'done' ? `${CUT_OFF}, but a person has found out that it was done.`
+      : `${state === 'refused' ? 'A person rejected it' : 'It was withdrawn'}. Nothing was done.`
+    return { ok: state === 'done', words: [story, ...notes].join('\n') }
+  }
+  const { at: _at, words, ...data } = result
+  const told = notes.map((text) => ({ type: 'text' as const, text }))
+  return {
+    ok: state === 'done', ...data,
+    words: notes.length === 0 ? words
+      : typeof words === 'string' ? [...notes, `It returned: ${words}`].join('\n') : [...told, ...words],
+  }
 }
 
 function textOf({ words }: Outcome): string {
@@ -459,7 +480,7 @@ function outcomeData(outcome: Outcome | undefined): { readonly data?: unknown } 
   return outcome?.data === undefined ? {} : { data: outcome.data }
 }
 
-/** Enough of a plan, or of words, to tell them from others: it may be long ago that the model has seen them. */
+/** Enough of a plan, of an input, or of words, to tell them from others: it may be long ago that the model has seen them. */
 export function excerpt(of: unknown): string {
   const text = JSON.stringify(of)
   // Not in the middle of a character, which providers would not take.

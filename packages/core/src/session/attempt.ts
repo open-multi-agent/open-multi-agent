@@ -663,7 +663,7 @@ function blocks(words: StoredQueued['words']): readonly ContentBlock[] {
  * Leave out an answer the model did not give. Providers refuse an empty message
  * or drop it, and then two messages of the user's would follow each other.
  */
-function withoutSilence(messages: readonly LLMMessage[]): readonly LLMMessage[] {
+export function withoutSilence(messages: readonly LLMMessage[]): readonly LLMMessage[] {
   const last = messages.at(-1)
   const silent = last?.role === 'assistant'
     && last.content.every((block) => block.type === 'reasoning' || (block.type === 'text' && block.text.trim() === ''))

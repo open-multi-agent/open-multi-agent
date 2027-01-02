@@ -132,6 +132,29 @@ export const FORMATS: readonly ((db: DatabaseSync) => void)[] = [
       system TEXT NOT NULL,
       PRIMARY KEY (session, id)
     ) STRICT, WITHOUT ROWID;
+
+    CREATE TABLE list (
+      session INTEGER PRIMARY KEY REFERENCES session(id),
+      unfinished INTEGER NOT NULL,
+      value TEXT NOT NULL
+    ) STRICT;
+
+    CREATE TABLE step (
+      session INTEGER NOT NULL REFERENCES session(id),
+      id TEXT NOT NULL,
+      position INTEGER NOT NULL,
+      value TEXT NOT NULL,
+      PRIMARY KEY (session, id)
+    ) STRICT, WITHOUT ROWID;
+
+    CREATE TABLE talk (
+      session INTEGER NOT NULL REFERENCES session(id),
+      step TEXT NOT NULL,
+      run INTEGER NOT NULL,
+      position INTEGER NOT NULL,
+      value TEXT NOT NULL,
+      PRIMARY KEY (session, step, run, position)
+    ) STRICT, WITHOUT ROWID;
   `),
 ]
 

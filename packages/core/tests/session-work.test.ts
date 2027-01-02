@@ -14,6 +14,7 @@ import { MemorySessionStore } from '../src/session/memory-store.js'
 import type { Mirror } from '../src/session/mirror.js'
 import { OpenMultiAgent } from '../src/session/open-multi-agent.js'
 import { SessionStoreError } from '../src/session/store.js'
+import { cannotStore } from '../src/session/work.js'
 import { SessionError, type Ask, type Decision, type Result, type Session, type SessionAgent, type Tool } from '../src/session/types.js'
 import { agentFor, answer, atRest, follow, shape, stored, tool, until, use, type Answer, type Model } from './helpers/session-kit.js'
 import { gate, useLab } from './helpers/session-lab.js'
@@ -74,6 +75,8 @@ describe('what the model is told next', () => {
     expect(next(report(1, 'clerk', 'one'), report(2, 'clerk', 'two'), report(3, 'clerk', 'three'))).toEqual([1])
     // Or about none.
     expect(next(report(2, 'painter', 'walls'), report(3, 'clerk', 'three'), report(4, 'painter', 'doors'))).toEqual([2, 4])
+    // What another session does may have been given the same id.
+    expect(next(report(1, 'painter', 'one'), report(2, 'clerk', 'one'))).toEqual([1])
   })
 })
 
@@ -543,7 +546,9 @@ describe('work that is not done', () => {
     full = false
   })
 
-  it.each(['gone on with', 'closed and opened again', 'handed in again'])('says words once that were given up for want of room, when that is over and the session is %s', async (how) => {
+  it.each([
+    ['gone on with', 'w'], ['closed and opened again', 'w'], ['handed in again', 'w'], ['gone on with', undefined], ['closed and opened again', undefined],
+  ] as const)('says words once that were given up for want of room, when that is over and the session is %s, and they had the id %s', async (how, id) => {
     let full = false
     const store = new class extends MemorySessionStore {
       override async commit(...args: Parameters<MemorySessionStore['commit']>): ReturnType<MemorySessionStore['commit']> {
@@ -556,7 +561,7 @@ describe('work that is not done', () => {
     const agent = agentFor(llm)
     const first = lab.program({}, { store })
     let chat = first.openSession('a', agent)
-    const results = [chat.do('one'), chat.do('two', { id: 'w' })]
+    const results = [chat.do('one'), chat.do('two', { id })]
     await until('the model is asked', () => llm.requests.length === 1)
     await until('the other one waits', async () => (await chat.state()).unread.length === 1)
     full = true
@@ -571,8 +576,23 @@ describe('work that is not done', () => {
     await sleep(20)
     await atRest(chat)
     // Whoever was told that it is not done hands it in again.
-    expect(await chat.do('two', { id: 'w' })).toMatchObject({ ok: true, output: expect.stringMatching(/two$/) as string })
+    expect(await chat.do('two', { id })).toMatchObject({ ok: true, output: expect.stringMatching(/two$/) as string })
     expect((await lines(chat)).filter((text) => text === 'said two')).toHaveLength(1)
+  })
+
+  it('is not taken for done when the session is stopped without its agent, because nobody knows whether it is what was asked for', async () => {
+    const store = new class extends MemorySessionStore { override async close(): Promise<void> {} }()
+    const llm = await model(answer('first'), answer('again'))
+    const first = lab.program({ stopWaitMs: 10 }, { store })
+    // The program has not said whether that is the end of it.
+    first.openSession('a', agentFor(llm), { onTurn: () => new Promise(() => {}) }).do('plan it', { id: 'p' }).catch(() => {})
+    await until('it has answered', async () => (await store.load('a'))?.loop?.state.answer !== undefined)
+    await first.close()
+    const second = lab.program({}, { store })
+    await second.openSession('a', () => { throw new Error('there is none any more') }).stop()
+    await second.close()
+    const result = await lab.program({}, { store }).openSession('a', agentFor(llm)).do('plan it', { id: 'p' })
+    expect([result.ok, result.output, result.doneBefore]).toEqual([true, 'again', undefined])
   })
 
   it('is no result at all when the session is closed, or the words are wrong', async () => {
@@ -591,6 +611,12 @@ describe('work that is not done', () => {
 })
 
 // ---------------------------------------------------------------------------
+
+it('is only the fault of the store when the store has failed, and not when it was given something that it cannot hold', () => {
+  const codes = ['SESSION_STORE_FULL', 'SESSION_STORE_IO', 'SESSION_STORE_INVALID'] as const
+  expect(codes.map((one) => cannotStore(new SessionStoreError(one, 'no')))).toEqual([true, true, false])
+  expect(cannotStore(new Error('no'))).toBe(false)
+})
 
 describe('the same id', () => {
   it('has what came of it, and is not done again, also by another program', async () => {
@@ -1504,6 +1530,20 @@ describe('an answer that has to fit a schema', () => {
     await atRest(planner)
     expect(llm.requests).toHaveLength(3)
     expect((await lines(planner)).filter((text) => text.startsWith('answer'))).toEqual(['answer I have asked', `answer ${fits}`])
+  })
+
+  it('is not asked for again in a round that is over, also when there are words for the next one', async () => {
+    let planner!: Session
+    const llm = await lab.model(async (_messages, n) => {
+      if (n === 1) await planner.say('and then?', { after: true })
+      return [answer('first'), answer('stuck'), answer(fits)][n] ?? 'silence'
+    })
+    planner = lab.program().openSession('a', { ...agentFor(llm), outputSchema: plan.pick({ people: true }) }, {
+      onTurn: ({ text }) => text === 'first' ? { say: 'Finish now.', last: true } : undefined,
+    })
+    await planner.say('plan it')
+    await until('it has answered both', async () => (await lines(planner)).at(-1) === `answer ${fits}`)
+    expect(asked(llm)).toEqual(['user: plan it', 'user: Finish now.', 'user: and then?'])
   })
 
   it('is looked at once the program has nothing to say to it, and not when that wanted it to be the last', async () => {
