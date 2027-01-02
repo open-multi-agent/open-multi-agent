@@ -5,7 +5,7 @@
  */
 
 import { describe, expect, it } from 'vitest'
-import type { Ask, AskPage, Entry, State } from '../src/session/types.js'
+import type { Ask, AskPage, Entry, Result, State } from '../src/session/types.js'
 import type { Settings } from './fixtures/session-story-child.js'
 import { answer, outOfTurn, resultsIn, shape, until, use, type WireMessage } from './helpers/session-kit.js'
 import { place, start, starts, type Place, type Program } from './helpers/session-program.js'
@@ -291,6 +291,109 @@ describe('work in the background', () => {
     await second.ask('goOn@main/a')
     await until('it says so', () => second.answers().some((text) => report('a').test(text)))
     expect(read(at).slice(5)).toEqual(['a3'])
+  })
+})
+
+// ---------------------------------------------------------------------------
+
+/**
+ * `main` has as many helpers as it is told names, all at once, and passes on what they
+ * say. Each writes to whom it is named after, or reads something if that is `archive`.
+ */
+const helpers = (messages: readonly WireMessage[]) => {
+  const names = /^user: ask (.*)$/.exec(firstOf(messages))?.[1]!.split(' ')
+  if (names) {
+    return resultsIn(messages) === 0
+      ? use(...names.map((name) => ['help', { name, words: `find out from ${name}` }] as const))
+      : answer(`heard: ${lastOf(messages).slice('user: '.length)}`)
+  }
+  const name = /^user: find out from (\w+)$/.exec(firstOf(messages))![1]!
+  if (resultsIn(messages) === 0) return name === 'archive' ? use(['read', { name }]) : use(['send', { to: name }])
+  const last = lastOf(messages)
+  return answer(last.includes('it was done') ? `${name} has it` : last.includes('rejected') ? `${name} gets nothing` : `I have asked about ${name}`)
+}
+const asked = ({ model }: Place): number => model.requests.length
+const standing = (program: Story, ...names: string[]): Promise<string[]> =>
+  Promise.all(names.map(async (name) => (await program.ask<State>(`state@${name}`)).doing))
+/** Before it has been told what to do, a helper has nothing to do. */
+const waits = (program: Story, name: string): Promise<void> =>
+  until(`${name} waits for somebody`, async () => (await standing(program, name))[0] === 'waiting')
+
+describe('a helper that the model waits for', () => {
+  it('can have people agree, and is done when they have and not when it has asked', async () => {
+    const at = await place(helpers)
+    const program = await open(at)
+    await program.ask('say', 'ask lin wu')
+    for (const name of ['main/lin', 'main/wu']) await waits(program, name)
+    const shown = await program.asks()
+    expect(shown.map(({ session, plan }) => [session, plan['to']]).sort()).toEqual([['main/lin', 'lin'], ['main/wu', 'wu']])
+    const of = (name: string): string => shown.find(({ plan }) => plan['to'] === name)!.id
+
+    expect(await program.ask('approve', of('lin'), { by: ann })).toBe(true)
+    await until('one is through', () => program.answers().includes('main/lin: lin has it'))
+    expect(await standing(program, 'main')).toEqual(['working'])
+    expect(await program.ask('reject', of('wu'), { by: ann })).toBe(true)
+    expect((await program.rest()).doing).toBe('idle')
+
+    // It has never heard that they had only asked, and is not told again when they are through.
+    expect(program.answers().at(-1)).toBe('main: heard: [lin has it] + [wu gets nothing]')
+    expect((await program.history()).map(({ kind }) => kind).sort()).toEqual(['answer', 'said', 'tool', 'tool'])
+    expect(post(at)).toMatchObject([{ session: 'main/lin', input: { to: 'lin' } }])
+    expect(asked(at)).toBe(2 + 2 * 3)
+  })
+
+  it('still waits for them when the program is there again, however often it dies, and then goes on with what it has', async () => {
+    const at = await place(helpers)
+    let shown: readonly Ask[] = []
+    // More often than a program may die with the same step at hand.
+    for (let i = 0; i < 7; i++) {
+      const program = await open(at)
+      // As a program does that is started again and again.
+      program.ask('do', 'ask lin', { id: 'p-1' }).catch(() => {})
+      await until('the helper is waited for', () => begun(at).filter(({ tool }) => tool === 'help').length === i + 1)
+      await waits(program, 'main/lin')
+      expect(await standing(program, 'main')).toEqual(['working'])
+      const asks = await program.asks()
+      if (i === 0) shown = asks
+      expect(asks).toEqual(shown)
+      await program.kill()
+    }
+    expect(shown).toMatchObject([{ session: 'main/lin', state: 'waiting', plan: { to: 'lin' } }])
+    expect([asked(at), post(at)]).toEqual([3, []])
+
+    const last = await open(at)
+    const result = last.ask<Result>('do', 'ask lin', { id: 'p-1' })
+    expect(await last.ask('approve', shown[0]!.id, { by: bo })).toBe(true)
+    expect(await result).toEqual({ ok: true, output: 'heard: [lin has it]', tokens: { input_tokens: 2_500, output_tokens: 500 } })
+    expect(post(at)).toEqual([{ tool: 'send', input: shown[0]!.plan, session: 'main/lin', callId: shown[0]!.id }])
+    await last.kill()
+
+    const after = await open(at)
+    expect(await after.ask('do', 'ask lin', { id: 'p-1' })).toEqual({ ...await result, doneBefore: expect.any(Number) })
+    expect([asked(at), post(at).length]).toEqual([5, 1])
+  }, 60_000)
+
+  it('is stopped along with it, whatever it is at, and nobody goes on with it when the program is there again', async () => {
+    const at = await place(helpers)
+    const first = await open(at, { stuck: 'archive' })
+    await first.ask('say', 'ask lin archive')
+    await until('one is at work', () => read(at).includes('archive'))
+    await waits(first, 'main/lin')
+    const [{ id }] = await first.asks() as [Ask]
+    await first.ask('stop')
+    const all = ['main', 'main/lin', 'main/archive']
+    expect(await standing(first, ...all)).toEqual(['stopped', 'stopped', 'stopped'])
+    expect(await first.asks({ all: true })).toMatchObject([{ id, state: 'cancelled' }])
+    await first.kill()
+
+    const second = await open(at)
+    expect(await standing(second, ...all)).toEqual(['stopped', 'stopped', 'stopped'])
+    expect(await second.ask('approve', id)).toBe(false)
+    await second.ask('say', 'never mind')
+    expect((await second.rest()).doing).toBe('idle')
+    expect(told(at)).toMatch(/^user: \[Tool "help" was stopped by the user .*\] \+ \[Tool "help" was stopped by the user .*\] \+ never mind$/)
+    expect(await standing(second, ...all)).toEqual(['idle', 'stopped', 'stopped'])
+    expect([post(at), read(at)]).toEqual([[], ['archive']])
   })
 })
 
