@@ -313,7 +313,7 @@ describe('a step that sends out others', () => {
 
 describe('a list in a program that ends over and over', () => {
   /** One program after the other on what the last one has left, each of which does this with the list. */
-  async function* programs(team: Team, begins: (release: TeamSession, oma: OpenMultiAgent) => Promise<ListResult>, world = new World()) {
+  async function* programs<T>(team: Team, begins: (release: TeamSession, oma: OpenMultiAgent) => Promise<T>, world = new World()) {
     for (let life = 1; ; life++) {
       const program = new Program(world, 'killed')
       await program.start()
@@ -405,6 +405,37 @@ describe('a list in a program that ends over and over', () => {
       expect(steps).toMatchObject([{ steps: [{}, { description: 'the first way' }, {}] }, { again: true, steps: [{}, { description: 'another way' }, { description: 'as agreed' }] }])
       const { list: kept } = (await program.load('release'))!
       expect([kept!.state, kept!.edited, kept!.error]).toEqual(['done', undefined, undefined])
+      break
+    }
+  })
+
+  it.each([
+    ['', false], [', also after the lead has gone on with something else', true],
+  ] as const)('is not gone on with because the goal that it is for is handed in again, by this program or the next%s', async (_when, goesOn) => {
+    const { team: crashing, asked } = team(['bad'])
+    const lead: SessionAgent = { name: 'boss', model: 'scripted-1', adapter: scripted(async function* (_n, messages) {
+      const last = messages.at(-1)!.content.map((block) => block.type === 'text' ? block.text : '').join('')
+      if (last === 'go') return { calls: [['start_steps', { steps: [{ id: 'bad', title: 'bad', description: 'do bad', assignee: 'p' }] }]] }
+      yield last.includes('stand still') ? 'they stand still' : 'begun'
+      return {}
+    }) }
+    for await (const { life, release, begun } of programs({ ...crashing, lead }, (session) => session.do('go', { id: 'goal' }))) {
+      if (life <= 5) {
+        await until('it is at the bad one, and the lead has nothing to do', async () => of(asked, 'bad') === life && (await lines(release)).includes('answer begun'))
+        continue
+      }
+      expect(await begun).toMatchObject({ ok: false, error })
+      if (life === 6 && goesOn) {
+        // The steps are not for this one, so that can be handed in again as well.
+        const other = [1, 2].map(() => release.do('what is wrong?', { id: 'other' }))
+        expect(await Promise.all(other)).toMatchObject([{ ok: true, output: 'they stand still' }, { ok: true, output: 'they stand still' }])
+      }
+      expect(await release.do('go', { id: 'goal' })).toMatchObject({ ok: false, error })
+      await sleep(20)
+      expect([of(asked, 'bad'), (await release.state()).doing]).toEqual([5, 'failed'])
+      if (life === 6) continue
+      await release.goOn()
+      await until('it is at the bad one once more', () => of(asked, 'bad') === 6)
       break
     }
   })

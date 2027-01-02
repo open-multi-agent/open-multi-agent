@@ -610,15 +610,18 @@ export class LiveSession implements Session {
         atRest = this.#atRest(kept)
         // Words that the model has not seen are taken back when it is set going again after the store has failed.
         const open = key !== undefined && (this.#broken ? kept.work.some(({ id: one }) => one === key) : this.#works.isOpen(kept, key))
+        const waitsForSteps = open && this.#works.waitsForSteps(kept, key)
+        // It has taken the program down too often, or its steps have. Every program that is started again may hand it in.
+        const held = kept.state.error?.code === KEEPS_CRASHING ? this.#error ?? fromStored(kept.state.error)
+          : waitsForSteps && kept.list!.error?.code === KEEPS_CRASHING ? this.#lists!.error : undefined
         if (earlier?.work === 'done') known = this.#works.resultOf(key!, earlier)
-        else if (earlier && kept.state.error?.code === KEEPS_CRASHING) {
-          known = { ...nothing(this.#error ?? fromStored(kept.state.error)), ...(earlier.work === 'open' ? {} : { tokens: earlier.tokens }) }
+        else if (earlier && held) known = { ...nothing(held), ...(earlier.work === 'open' ? {} : { tokens: earlier.tokens }) }
         // The call is made again after a crash, and comes to what it came to before.
-        } else if (earlier?.work === 'not done' && (atRest || !open) && job !== undefined && earlier.job === job && !caller?.again) {
+        else if (earlier?.work === 'not done' && (atRest || !open) && job !== undefined && earlier.job === job && !caller?.again) {
           known = this.#works.resultOf(key!, earlier)
         }
         if (known) return undefined
-        if (open) return this.#goOnFrom(kept, this.#works.waitsForSteps(kept, key))
+        if (open) return this.#goOnFrom(kept, waitsForSteps)
         const work = this.#works.handIn(line.words, { id: key, job })
         id = work.id
         return together(this.#awake(kept, true), {
