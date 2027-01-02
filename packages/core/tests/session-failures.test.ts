@@ -524,6 +524,22 @@ describe('when nothing can be stored', () => {
     expect(llm.asked()[1]!.at(-1)).toBe('user: [all of it]')
   })
 
+  it('does not wait for a tool that is still at a call that can be made again', async () => {
+    const { passed, open } = gate()
+    const look = vi.fn(() => (look.mock.calls.length === 1 ? passed : Promise.resolve('found it')))
+    const llm = await lab.model((_messages, n) => (n === 0 ? use(['look']) : answer('ok')))
+    const chat = lab.program({ stopWaitMs: 10 }).openSession('a', agentFor(llm, { customTools: [tool('look', look, { repeatable: true })] }))
+    await chat.say('go')
+    await until('the tool runs', () => look.mock.calls.length === 1)
+    const disk = breakDisk(() => true)
+    await expect(chat.stop()).rejects.toMatchObject({ code: 'SESSION_STORE_FULL' })
+    disk.mend()
+    await chat.goOn()
+    expect((await atRest(chat)).doing).toBe('idle')
+    open()
+    expect(lines((await chat.history()).items)).toEqual(['said go', 'tool found it', 'answer ok'])
+  })
+
   it.each(['goes on', 'is stopped once more'] as const)('makes no call twice that its tool is still at, when it %s after a stop that could not be stored', async (what) => {
     const { passed, open } = gate()
     const send = vi.fn(() => passed.then(() => 'sent'))

@@ -439,7 +439,7 @@ export class LiveSession implements Session {
   /** What the calls that are told to stop have others do for them. */
   #helping({ loop }: Mirror): readonly Job[] {
     const { family } = this.#sessions
-    const calls = [...loop ? openCalls(loop) : [], ...this.#lists?.calls().map(({ callId }) => callId) ?? []]
+    const calls = [...loop ? openCalls(loop) : [], ...this.#lists?.stoppable() ?? []]
     return calls.length === 0 ? [] : family.children(this.name).flatMap((session) =>
       calls.map((id) => ({ session, key: jobKey.call(id) })).filter((job) => family.isLeft(job)))
   }
