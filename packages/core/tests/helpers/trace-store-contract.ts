@@ -12,6 +12,7 @@ import type { RunStatusCode, TraceLink } from '../../src/index.js'
 import {
   TraceStoreError,
   type SpanEndRecord,
+  type SpanEventName,
   type SpanEventRecord,
   type SpanStartRecord,
   type TraceRecord,
@@ -288,6 +289,55 @@ export function runTraceStoreContractSuite(name: string, createStore: TraceStore
         .toMatchObject({ futureMinorField: { preserved: true } })
       await expect(store.queryRuns({ limit: 0 })).rejects.toMatchObject({ code: 'INVALID_ARGUMENT', field: 'limit' })
       await expect(store.queryRuns({ startedAfter: 'not-a-date' })).rejects.toMatchObject({ code: 'INVALID_ARGUMENT', field: 'startedAfter' })
+    })
+
+    it('accepts every supported SpanEventName including recovery events and rejects unknown names', async () => {
+      const store = createStore()
+      const allEventNames: readonly SpanEventName[] = [
+        'retry_scheduled',
+        'budget_exhausted',
+        'first_chunk',
+        'approval_decision',
+        'checkpoint_failed',
+        'telemetry_diagnostic',
+        'loop_detected',
+        'stream_chunk',
+        'consensus_verdict',
+        'recovery_decision',
+        'plan_revision_applied',
+      ]
+      const span = attemptRecords({ runId: 'all-events' })
+      const events: SpanEventRecord[] = allEventNames.map((eventName, index) => ({
+        ...recordBase({ runId: 'all-events' }, index + 4),
+        recordType: 'span_event',
+        name: eventName,
+        attributes: {},
+      }))
+      await expect(store.append([span[0]!, ...events, span[1]!])).resolves.toMatchObject({
+        written: allEventNames.length + 2,
+        deduplicated: 0,
+      })
+      const run = await store.getRun('all-events', { includeRecords: true })
+      expect(run?.spans[0]?.events.map((item) => item.name)).toEqual(allEventNames)
+
+      const invalidEvent = {
+        ...events[0]!,
+        recordId: `contract-record-${++id}`,
+        name: 'unknown_event',
+      } as unknown as TraceRecord
+      await expect(store.append([invalidEvent])).rejects.toMatchObject({
+        code: 'INVALID_ARGUMENT',
+        field: 'records[0].name',
+      })
+      const emptyNameEvent = {
+        ...events[0]!,
+        recordId: `contract-record-${++id}`,
+        name: '',
+      } as unknown as TraceRecord
+      await expect(store.append([emptyNameEvent])).rejects.toMatchObject({
+        code: 'INVALID_ARGUMENT',
+        field: 'records[0].name',
+      })
     })
   })
 }

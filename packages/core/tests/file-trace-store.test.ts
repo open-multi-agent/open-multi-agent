@@ -108,6 +108,51 @@ describe('FileTraceStore file format and recovery', () => {
     await reopened.close()
   })
 
+  it('persists and recovers recovery_decision and plan_revision_applied events across reopen', async () => {
+    const path = await temporaryPath()
+    const store = await FileTraceStore.open(path)
+    const span = attemptRecords({ runId: 'recovery-reopen' })
+    const recoveryEvents: TraceRecord[] = [
+      {
+        schemaVersion: 2,
+        recordId: 'recovery-reopen-evt-1',
+        sequence: 2,
+        timestampUnixMs: 1_002,
+        runId: 'recovery-reopen',
+        attempt: 1,
+        traceId: span[0]!.traceId,
+        spanId: span[0]!.spanId,
+        recordType: 'span_event',
+        name: 'recovery_decision',
+        attributes: { 'oma.recovery.proposed': true },
+      },
+      {
+        schemaVersion: 2,
+        recordId: 'recovery-reopen-evt-2',
+        sequence: 4,
+        timestampUnixMs: 1_004,
+        runId: 'recovery-reopen',
+        attempt: 1,
+        traceId: span[0]!.traceId,
+        spanId: span[0]!.spanId,
+        recordType: 'span_event',
+        name: 'plan_revision_applied',
+        attributes: { 'oma.recovery.revision': 1 },
+      },
+    ]
+    await store.append([span[0]!, ...recoveryEvents, span[1]!])
+    await store.flush()
+    await store.close()
+
+    const reopened = await FileTraceStore.open(path)
+    const run = await reopened.getRun('recovery-reopen', { includeRecords: true })
+    expect(run?.spans[0]?.events.map((item) => item.name)).toEqual([
+      'recovery_decision',
+      'plan_revision_applied',
+    ])
+    await reopened.close()
+  })
+
   it('serializes concurrent same-instance appends in invocation order', async () => {
     const path = await temporaryPath()
     const store = await FileTraceStore.open(path)
