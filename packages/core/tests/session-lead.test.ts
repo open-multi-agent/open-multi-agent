@@ -14,7 +14,7 @@ import type { StepStands } from '../src/session/steps.js'
 import type { Ask, Session, SessionAgent, SessionEvent, Team, TeamSession } from '../src/session/types.js'
 import { agentFor, answer, atRest, tool, until, use, type Answer, type Model, type WireMessage } from './helpers/session-kit.js'
 import { gate, useLab } from './helpers/session-lab.js'
-import { whole } from './helpers/session-screen.js'
+import { Screen, whole } from './helpers/session-screen.js'
 import { about } from './helpers/session-steps-kit.js'
 
 const lab = useLab()
@@ -243,6 +243,35 @@ describe('steps that were stopped', () => {
     expect(history.flatMap((one) => one.kind === 'answer' && one.step ? [one.words] : [])).toEqual(['made a2'])
   })
 
+  it('do what another plan says that somebody agrees to while they still come to rest', async () => {
+    const { passed, open } = gate()
+    let working = false
+    const work = tool('work', async () => { working = true; await passed })
+    const llm = await model((last) => last === 'go' ? start({ id: 'a' }) : last.endsWith('or rather') ? start({ id: 'a', description: 'do a2' }) : answer(over(last) ? 'end' : 'ok'),
+      (last) => last.includes('do a2') ? answer('made a2') : working ? answer('made a') : use(['work']))
+    const asks: Ask[] = []
+    const oma = lab.program({ stopWaitMs: 10_000 }, { onAsk: (ask) => { if (ask.state === 'waiting') asks.push(ask) } })
+    const lead = agentFor(llm, { name: 'boss', systemPrompt: 'You lead a team.', onToolCall: ({ toolName }) => ({ action: toolName === 'start_steps' ? 'suspend' : 'allow' }) })
+    const chat = oma.openSession('a', team(llm, { lead }, { customTools: [work] }))
+    await chat.say('go')
+    await until('the first plan is there', () => asks.length === 1)
+    await oma.approve(asks[0]!.id)
+    await until('the tool is at work', () => working)
+    await chat.say('or rather')
+    await until('the other one is there', () => asks.length === 2)
+    const stopped = chat.stop()
+    await until('it is stopped', async () => (await chat.state()).doing === 'stopped')
+    await oma.approve(asks[1]!.id)
+    await until('it is taken up', async () => await states(chat) === 'a waiting')
+    open()
+    await stopped
+    await until('it is done', async () => await states(chat) === 'a done')
+    expect((await chat.state()).steps).toMatchObject([{ output: 'made a2' }])
+    // Nobody has gone on with what it was to do before, and what its tool came to belongs to that.
+    expect([askedFor(llm, 'a'), askedFor(llm, 'a', 'do a2')]).toEqual([1, 1])
+    expect((await whole(chat)).filter(({ step }) => step)).toMatchObject([{ kind: 'tool', stopped: true, words: expect.stringMatching(/was stopped.*done$/s) }, { kind: 'answer', words: 'made a2' }])
+  })
+
   it('are gone when somebody starts over', async () => {
     const { chat, llm } = await held((last) => last.includes('new') ? answer('fresh') : script(last))
     await chat.startOver()
@@ -271,6 +300,25 @@ describe('steps that were stopped', () => {
 })
 
 describe('the lead and the steps apart', () => {
+  it('tells of steps that are tried again because a goal is handed in again that the lead is still at', async () => {
+    const { passed, open } = gate()
+    let fails = true
+    const llm = await model(async () => { await passed; return answer('four') },
+      async () => fails ? { status: 401 } : answer('made a'))
+    const chat = lab.program().openSession('a', team(llm))
+    const window = await Screen.open(chat)
+    const goal = chat.do('2 + 2?', { id: 'g' })
+    await until('the lead is asked', () => leadsAsked(llm) === 1)
+    expect(await chat.do([{ id: 'a', title: 'T-a', description: 'do a', assignee: 'scout' }])).toMatchObject({ ok: false })
+    fails = false
+    const again = chat.do('2 + 2?', { id: 'g' })
+    await until('the step is done', async () => await states(chat) === 'a done')
+    open()
+    expect(await Promise.all([goal, again])).toMatchObject([{ output: 'four' }, { output: 'four' }])
+    expect(window.events.flatMap((event) => event.type === 'step' ? event.step.state : [])).toEqual(['waiting', 'working', 'failed', 'waiting', 'working', 'done'])
+    expect([window.disagreed, window.missed(await chat.state())]).toEqual([[], []])
+  })
+
   it('fails, and the steps go on', async () => {
     const hold = gate()
     let bad = true
@@ -408,6 +456,60 @@ describe('a list and what was said about the last one', () => {
     await oma.approve(others!.id)
     expect(await other).toMatchObject({ ok: true })
     expect(begun).toEqual(['work'])
+  })
+
+  it('leaves alone the next one, which was handed in while it was still coming to rest', async () => {
+    const [rest, later] = [gate(), gate()]
+    let working = false
+    const deaf = tool('work', async () => { working = true; await rest.passed })
+    const llm = await model((last) => last === 'go' ? start({ id: 'a' }) : last === 'else' ? use(['mail']) : answer('ok'), async (last) => {
+      if (last.includes('do y')) { await later.passed; return answer('made y') }
+      return last.includes('do a') ? use(['work']) : 'silence'
+    })
+    const lead = agentFor(llm, {
+      name: 'boss', systemPrompt: 'You lead a team.', customTools: [tool('mail', () => 'sent')], onToolCall: ({ toolName }) => ({ action: toolName === 'mail' ? 'suspend' : 'allow' }),
+    })
+    const oma = lab.program({ stopWaitMs: 10_000 }, { onAsk: () => {} })
+    const chat = oma.openSession('a', team(llm, { lead }, { customTools: [deaf] }))
+    const wanted = new AbortController()
+    const goal = chat.do('go', { abortSignal: wanted.signal })
+    await until('a is at work', () => working)
+    // So the session goes on, and the list is dropped for good.
+    void chat.do('else').catch(() => {})
+    await until('the other one has asked', async () => (await oma.asks()).items.length === 1)
+    const window = await Screen.open(chat)
+    wanted.abort(new Error('not wanted'))
+    await until('the list is gone', async () => !(await chat.state()).steps)
+    const next = chat.do(['z', 'y'].map((id) => ({ id, title: `T-${id}`, description: `do ${id}`, assignee: 'scout' })))
+    await until('the next one is there', async () => await states(chat) === 'z waiting, y waiting')
+    rest.open()
+    expect(await goal).toMatchObject({ ok: false, error: { message: 'not wanted' } })
+    later.open()
+    await until('one of them is done', async () => await states(chat) === 'z working, y done')
+    await chat.stop()
+    expect(await next).toMatchObject({ ok: false, output: 'made y', error: { code: 'SESSION_STOPPED' }, steps: [{ id: 'z', state: 'working' }, { id: 'y', state: 'done' }] })
+    // And each of them is told of once.
+    expect(window.events.flatMap((event) => event.type === 'step' && event.step.id === 'z' ? event.step.state : [])).toEqual(['waiting', 'working'])
+    expect(window.disagreed).toEqual([])
+  })
+
+  it('is not told of any more once it is dropped, also when a step was just waiting to be tried again', async () => {
+    const llm = await model((last) => last === 'go' ? start({ id: 'a' }) : last === 'else' ? use(['mail']) : answer('ok'), () => ({ status: 503 }))
+    const lead = agentFor(llm, {
+      name: 'boss', systemPrompt: 'You lead a team.', customTools: [tool('mail', () => 'sent')], onToolCall: ({ toolName }) => ({ action: toolName === 'mail' ? 'suspend' : 'allow' }),
+    })
+    const oma = lab.program({ retryDelaysMs: [60_000] }, { onAsk: () => {} })
+    const chat = oma.openSession('a', team(llm, { lead }))
+    const window = await Screen.open(chat)
+    const wanted = new AbortController()
+    const goal = chat.do('go', { abortSignal: wanted.signal })
+    void chat.do('else').catch(() => {})
+    await until('a waits, and the other one has asked', async () => window.steps?.get('a')?.retryAt !== undefined && (await oma.asks()).items.length === 1)
+    wanted.abort(new Error('not wanted'))
+    expect(await goal).toMatchObject({ ok: false, error: { message: 'not wanted' } })
+    const state = await chat.state()
+    expect([state.steps, window.steps, window.missed(state)]).toEqual([undefined, undefined, []])
+    expect(window.events.flatMap((event) => event.type === 'step' ? [event.step?.state] : [])).toEqual(['waiting', 'working', 'working'])
   })
 
   it('is not over because somebody was told that it stands still', async () => {

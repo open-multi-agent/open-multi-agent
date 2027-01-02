@@ -11,7 +11,7 @@ import type { StoredSession } from '../src/session/store.js'
 import type { Ask, Decision, Session, Step, StepStands, Team, Tool } from '../src/session/types.js'
 import { agentFor, answer, follow, shape, tool, until, use, type Answer, type Model, type WireMessage } from './helpers/session-kit.js'
 import { gate, useLab } from './helpers/session-lab.js'
-import { line, whole } from './helpers/session-screen.js'
+import { line, Screen, whole } from './helpers/session-screen.js'
 import { about, step, type About } from './helpers/session-steps-kit.js'
 
 const lab = useLab()
@@ -197,6 +197,25 @@ describe('a call in a step that somebody has to agree to', () => {
     expect(output).toContain('sent')
     expect(output).toContain(`The very same thing had been submitted already, as ask ${ask!.id}, and was not submitted again. This came of it:\nsent`)
     expect((await whole(release)).flatMap((entry) => entry.kind === 'tool' ? entry.askId : [])).toEqual([ask!.id, ask!.id])
+  })
+
+  it('is known by its ask as long as it waits, and that can be the one of another step', async () => {
+    const llm = await model((of, messages) => of.used === 0 ? use(['send', { to: 'lin' }]) : letters(of, messages))
+    const { send } = post()
+    const { oma } = office()
+    const release = oma.openSession('release', teamOf(llm, send))
+    const window = await Screen.open(release)
+    const result = release.do([step('A'), step('B')])
+    await until('both wait', async () => await now(release) === 'A asking, B asking')
+    const [ask] = await asking(oma, 1)
+    const state = await release.state()
+    expect(state.calls.map(({ askId }) => askId)).toEqual([ask!.id, ask!.id])
+    expect(state.calls.find(({ step: of }) => of === ask!.step)!.callId).toBe(ask!.id)
+    expect(new Set(state.calls.map(({ callId }) => callId)).size).toBe(2)
+    expect(window.missed(state)).toEqual([])
+    await oma.approve(ask!.id)
+    await result
+    expect(window.disagreed).toEqual([])
   })
 
   it('can still be answered while the list is stopped, and the step finds that when it goes on', async () => {

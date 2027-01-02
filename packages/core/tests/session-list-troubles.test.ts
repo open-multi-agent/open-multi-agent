@@ -12,11 +12,11 @@ import { InMemoryRunJournal } from '../src/index.js'
 import { MemorySessionStore } from '../src/session/memory-store.js'
 import { OpenMultiAgent } from '../src/session/open-multi-agent.js'
 import { SessionStoreError, type StoredSession } from '../src/session/store.js'
-import { SessionError, type Ask, type Decision, type ListResult, type Session, type SessionEvent, type StepStands, type Team, type TeamAgent, type TeamSession, type Tool } from '../src/session/types.js'
+import { SessionError, type Ask, type Decision, type ListResult, type Session, type SessionEvent, type Step, type StepStands, type Team, type TeamAgent, type TeamSession, type Tool } from '../src/session/types.js'
 import { agentFor, answer, atRest, countingFetch, shape, stored, tool, until, use, type Answer, type Model } from './helpers/session-kit.js'
 import { gate, useLab } from './helpers/session-lab.js'
 import { Program, World } from './helpers/session-lives.js'
-import { scripted, whole } from './helpers/session-screen.js'
+import { Screen, scripted, whole } from './helpers/session-screen.js'
 import { about, stands, step, type About } from './helpers/session-steps-kit.js'
 
 const lab = useLab()
@@ -256,6 +256,17 @@ describe('a list that is stopped', () => {
     expect(seen.map((text) => text.trim())).toEqual(['idle', 'step waiting', 'working', 'step working', 'working', 'stopped'])
   })
 
+  it.each(['stop', 'startOver'] as const)('says that it does not try again any more when it was going to, and somebody calls %s()', async (how) => {
+    const release = lab.program({ retryDelaysMs: [60_000] }).openSession('release', teamOf(await model(() => ({ status: 503 }))))
+    const window = await Screen.open(release)
+    void release.do([step('A')])
+    await until('it waits', () => window.steps?.get('A')?.retryAt !== undefined)
+    await release[how]()
+    const told = window.events.flatMap((event) => event.type === 'step' ? event.step : [])
+    expect(told.at(-1)).toEqual({ id: 'A', title: 'A', state: 'working' })
+    expect([window.disagreed, window.missed(await release.state())]).toEqual([[], []])
+  })
+
   it('is no longer one that has failed', async () => {
     const oma = lab.program()
     const release = oma.openSession('release', teamOf(await model(() => ({ status: 401 }))))
@@ -351,6 +362,53 @@ describe('when what goes with giving something up is refused by the store', () =
     expect(await result).toMatchObject({ ok: false, error: { message: 'not wanted' } })
     await sleep(20)
     expect([errors, (await chat.state()).doing, signals.map(({ aborted }) => aborted)]).toEqual([['There is no such ask.'], 'failed', [true]])
+  })
+})
+
+describe('a list that is handed in again while it is still coming to rest', () => {
+  const listOf = (how: string, words = how): Step[] => ['A', 'B'].map((id) => ({ id, title: `${id} ${how}`, description: `do ${id} ${words}`, assignee: 'p' }))
+  const newest = async (session: Session): Promise<readonly Step[]> => (await whole(session)).flatMap((entry) => entry.kind === 'steps' ? [entry.steps] : []).at(-1)!
+
+  it('has a step do what it says now, also when it was just about to begin with what it said before', async () => {
+    const prompts: string[] = []
+    const llm = await model(({ prompt }) => {
+      prompts.push(prompt.split('\n').at(-1)!)
+      return answer('done')
+    })
+    const release = lab.program().openSession('release', teamOf(llm))
+    let again: Promise<ListResult> | undefined
+    release.on((event) => {
+      // In this moment the other one begins as well.
+      if (event.type !== 'step' || event.step.state !== 'working' || again) return
+      void release.stop()
+      again = release.do(listOf('now'), { id: 'one' })
+    })
+    await release.do(listOf('before'), { id: 'one' })
+    expect(await again).toMatchObject({ ok: true })
+    // The first one had begun already, so that one is done as it was.
+    const [first, second] = await newest(release)
+    expect([first, second]).toMatchObject([{ title: 'A now', description: 'do A before' }, { title: 'B now', description: 'do B now' }])
+    expect([...new Set(prompts)].sort()).toEqual(['do A before', 'do B now'])
+  })
+
+  it('keeps the titles that it was given last, whatever comes of the steps at work', async () => {
+    const { passed, open } = gate()
+    let working = false
+    const work = tool('work', async () => { working = true; await passed })
+    const release = lab.program({ stopWaitMs: 10_000 }).openSession('release', teamOf(await using('work'), { customTools: [work] }))
+    const seen: string[][] = []
+    release.on((event) => { if (event.type === 'state') seen.push((event.state.steps ?? []).map(({ title }) => title)) })
+    void release.do([{ ...step('A'), id: 'a' }, { ...step('B'), id: 'b' }], { id: 'one' })
+    await until('the tool is at work', () => working)
+    void release.stop()
+    await until('it is stopped', async () => (await release.state()).doing === 'stopped')
+    const again = release.do([{ ...step('A'), id: 'a', title: 'First' }, { ...step('B'), id: 'b', title: 'Second' }], { id: 'one' })
+    await until('it goes on', async () => (await release.state()).doing === 'working')
+    open()
+    expect((await again).steps).toMatchObject([{ title: 'First', state: 'done' }, { title: 'Second', state: 'done' }])
+    expect((await newest(release)).map(({ title }) => title)).toEqual(['First', 'Second'])
+    // Once they were told, the old ones do not come back.
+    expect(new Set(seen.slice(seen.findIndex(([title]) => title === 'First')).map(String))).toEqual(new Set(['First,Second']))
   })
 })
 

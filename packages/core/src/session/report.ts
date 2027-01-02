@@ -42,7 +42,7 @@ export function inWords({ words, detail = {} }: NewEntry, above: string): string
   return ok ? `${who} has finished. ${said}` : `${who} was told to come to an end, so it may not have done all of it. ${said}`
 }
 
-/** The last answer of a round. */
-function endsRound({ kind, detail }: NewEntry): boolean {
-  return kind === 'answer' && !detail?.['midway'] && !detail?.['cut']
+/** The last answer of a round, and not of a step. */
+function endsRound({ kind, step, detail }: NewEntry): boolean {
+  return kind === 'answer' && step === undefined && !detail?.['midway'] && !detail?.['cut']
 }

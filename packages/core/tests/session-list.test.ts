@@ -8,11 +8,13 @@
 import { setTimeout as sleep } from 'node:timers/promises'
 import { describe, expect, it } from 'vitest'
 import { z } from 'zod'
+import { MemorySessionStore } from '../src/session/memory-store.js'
 import { StepListError } from '../src/session/steps.js'
+import type { SessionChange } from '../src/session/store.js'
 import type { ListResult, Session, SessionEvent, Step, StepStands, Team, TeamSession, ToolContext } from '../src/session/types.js'
 import { agentFor, answer, atRest, follow, shape, tool, until, use, type Answer, type Model, type WireMessage } from './helpers/session-kit.js'
 import { gate, useLab } from './helpers/session-lab.js'
-import { line, told, whole } from './helpers/session-screen.js'
+import { line, Screen, told, whole } from './helpers/session-screen.js'
 import { about, step, type About } from './helpers/session-steps-kit.js'
 
 const lab = useLab()
@@ -141,6 +143,40 @@ describe('a list of steps', () => {
     expect((await release.state()).steps?.[0]).not.toHaveProperty('retryAt')
   })
 
+  it('says so as well when a step is going to be done over, and has nothing of that in the history once it is done', async () => {
+    // What does not fit, and does not when it is put right either, is not asked for again, but the step is done over.
+    const llm = await lab.model((_messages, n) => answer(n < 2 ? 'nine' : '{"n": 9}'))
+    const release = lab.program({ retryDelaysMs: [80] }).openSession('release', teamOf(llm, { outputSchema: z.object({ n: z.number() }) }))
+    const window = await Screen.open(release)
+    let wait: number | undefined
+    release.on((event) => { if (event.type === 'step' && event.step.retryAt !== undefined) wait = event.step.retryAt - Date.now() })
+    expect(await release.do([step('A', { retries: 1 })])).toMatchObject({ ok: true })
+    expect(wait).toBeGreaterThan(20)
+    expect(wait).toBeLessThanOrEqual(80)
+    const told = window.events.flatMap((event) => event.type === 'step' ? `${event.step.state}${event.step.retryAt === undefined ? '' : ' again soon'}` : [])
+    expect(told).toEqual(['waiting', 'working', 'working again soon', 'working', 'done'])
+    expect([window.disagreed, await lines(release)]).toEqual([[], ['steps A', 'A: answer {"n": 9}', expect.stringMatching(/^note /)]])
+  })
+
+  it('copies what a step has come to once for all who look at it, and none of them can change what is kept', async () => {
+    const llm = await model(({ step: of }) => answer(`{"rows": ["${of}"]}`))
+    const first = lab.program()
+    const team = teamOf(llm, { outputSchema: z.object({ rows: z.array(z.string()) }) })
+    const release = first.openSession('release', team)
+    const seen: { rows: string[] }[] = []
+    release.on((event) => {
+      if (event.type !== 'step' || event.step.id !== 'A' || event.step.state !== 'done') return
+      seen.push(event.step.structured as { rows: string[] })
+      seen[0]!.rows.push('made up')
+    })
+    await release.do([step('A', { pass: 'structured' }), step('B', { dependsOn: ['A'] })])
+    // It can be big, and is looked at with each change.
+    expect((await release.state()).steps![0]!.structured).toBe(seen[0])
+    expect(about(llm.requests[1]!.body.messages).prompt).toContain('{"rows":["A"]}')
+    await first.close()
+    expect((await lab.program().openSession('release', team).state()).steps).toMatchObject([{ structured: { rows: ['A'] } }, { structured: { rows: ['B'] } }])
+  })
+
   it('has nobody who listens when no agent of the team could', async () => {
     const llm = await model()
     const outside: Team = { agents: [{ name: 'x', backend: { kind: 'claude-code' } }] }
@@ -238,6 +274,47 @@ describe('a list that is not done', () => {
     expect(await oma.unfinished()).toEqual([])
     // Nobody waited for that, and still it is there.
     expect(await release.do(list)).toMatchObject({ ok: true, output: 'did C\n\ndid D', doneBefore: expect.any(Number) })
+  })
+
+  it('has in the history which step has failed each time, and why, whatever list comes after it', async () => {
+    let troubles = 2
+    const llm = await model(({ step: of }) => of === 'B' && troubles-- > 0 ? { status: 401 } : answer(`did ${of}`))
+    const release = lab.program().openSession('release', teamOf(llm))
+    const window = await Screen.open(release)
+    const list = [step('A'), step('B', { dependsOn: ['A'] }), step('C', { dependsOn: ['B'] })]
+    const { steps } = await release.do(list)
+    const why = steps[1]!.error!.message
+    expect(why).toMatch(/^Step "B" failed: 401/)
+    // It is told like everything else: first what is new in the history, and then how the steps stand.
+    const told = window.events.slice(window.events.findLastIndex(({ type }) => type === 'usage') + 1)
+    expect(told.map((event) => event.type === 'entry' ? event.entry.kind : event.type === 'step' ? `${event.step.id} ${event.step.state}` : event.type))
+      .toEqual(['answer', 'A done', 'state', 'B working', 'state', 'failed', 'note', 'B failed', 'C skipped', 'error', 'state'])
+    expect((await release.do(list)).ok).toBe(false)
+    expect((await release.do(list)).ok).toBe(true)
+    expect(await release.do([step('Z')])).toMatchObject({ ok: true })
+    const failed = { id: expect.any(Number), at: expect.any(Number), step: 'B', kind: 'failed', words: why, code: 'STEP_FAILED' }
+    const history = (await whole(release)).filter(({ kind }) => kind !== 'note')
+    expect(history.filter(({ kind }) => kind === 'failed')).toEqual([failed, failed])
+    expect(history.map(({ kind, step: of }) => `${of ?? ''} ${kind}`.trim())).toEqual(['steps', 'A answer', 'B failed', 'B failed', 'B answer', 'C answer', 'steps', 'Z answer'])
+    expect([window.disagreed, window.history()]).toEqual([[], await whole(release)])
+  })
+
+  it('has there what others did not accept, and what they said, and both in the very write that has the step failed', async () => {
+    const llm = await model(({ step: of, role }) => answer(role === 'verifying' ? '{"accept": false, "critique": "made up"}' : `did ${of}`))
+    const written: (readonly SessionChange[])[] = []
+    const store = new class extends MemorySessionStore {
+      override async commit(...args: Parameters<MemorySessionStore['commit']>): ReturnType<MemorySessionStore['commit']> {
+        written.push(args[0])
+        return super.commit(...args)
+      }
+    }()
+    const release = lab.program({}, { store }).openSession('release', { agents: ['p', 'q'].map((name) => agentFor(llm, { name })) })
+    const { steps } = await release.do([step('A', { verify: { by: ['q'] } })])
+    const [failed] = (await whole(release)).filter(({ kind }) => kind === 'failed')
+    expect(failed).toMatchObject({ step: 'A', code: 'STEP_REJECTED', words: steps[0]!.error!.message, output: 'did A' })
+    expect(failed).toMatchObject({ words: expect.stringContaining('made up') })
+    const changes = written.flat().filter(({ entries = [] }) => entries.some(({ kind }) => kind === 'failed'))
+    expect(changes.map(({ steps: stored = [] }) => stored.map(({ step: { id, state } }) => `${id} ${state}`))).toEqual([['A failed']])
   })
 
   it('comes to nothing of what others have not accepted, which is only to be seen with the step', async () => {
@@ -381,6 +458,15 @@ describe('a list that is not done', () => {
     const oma = lab.program()
     expect(await oma.openSession('talk', teamOf(llm)).state()).toMatchObject({ doing: 'working' })
     await expect(oma.openSession('release', agentFor(llm)).state()).rejects.toMatchObject({ code: 'SESSION_AGENT_UNSUPPORTED', message: expect.stringContaining('opened with its team') })
+  })
+
+  it('is still to be seen once it is done, when the session is opened with one agent', async () => {
+    const llm = await model()
+    const first = lab.program()
+    const { steps } = await first.openSession('release', teamOf(llm)).do([step('A'), step('B')])
+    await first.close()
+    const talk = lab.program().openSession('release', agentFor(llm))
+    expect((await talk.state()).steps).toEqual(steps)
   })
 
   it('is not for a conversation with one agent, which says what to do instead', async () => {

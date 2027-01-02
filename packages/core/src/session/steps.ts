@@ -113,7 +113,11 @@ export interface StepStands {
   readonly structured?: unknown
   /** Why it failed or was skipped. */
   readonly error?: StepError
-  /** When it asks its model again after a failure that may pass, in milliseconds since the epoch. Only while it waits for that. */
+  /**
+   * When it is tried again, in milliseconds since the epoch: a model call that has failed
+   * for a reason that may pass, or all of it from the start, see {@link Step.retries}.
+   * Only while it waits for that.
+   */
   readonly retryAt?: number
 }
 
@@ -494,6 +498,16 @@ function shown(value: unknown): string {
 // From what is stored
 // ---------------------------------------------------------------------------
 
+/** What others have been given in place of what is stored. */
+const copies = new WeakMap<object, unknown>()
+
+/** A copy, and the same one each time: it can be big, and with each change of the list somebody is shown all of its steps. */
+function copyOnce(stored: unknown): unknown {
+  if (typeof stored !== 'object' || stored === null) return stored
+  if (!copies.has(stored)) copies.set(stored, jsonCopy(stored, 'structured'))
+  return copies.get(stored)
+}
+
 /** How a step stands, for whoever wants to know. `error` is the one that was thrown, if it still is at hand. */
 export function standsOf(
   { id, title, state, output, structured, error }: StoredStep, thrown?: StepError,
@@ -503,7 +517,7 @@ export function standsOf(
     title,
     state,
     ...(output !== undefined ? { output } : {}),
-    ...(structured !== undefined ? { structured: jsonCopy(structured, 'structured') } : {}),
+    ...(structured !== undefined ? { structured: copyOnce(structured) } : {}),
     ...(error !== undefined ? { error: thrown ?? fromStored(id, error) } : {}),
   }
 }
@@ -620,7 +634,7 @@ export interface RunStepsOptions {
   readonly aroundTool?: (call: StepToolCall, run: RunTool) => Promise<StepToolOutcome>
   /** Told whenever a step has come to another state and that is stored. An error it throws is ignored. */
   readonly onStep?: (step: StepStands) => void
-  /** Told when a step waits before it asks its model again, until `at`, and with nothing when that is over. */
+  /** Told when a step waits before it asks its model again or begins from the start once more, until `at`, and with nothing when that is over. */
   readonly onWait?: (step: string, at?: number) => void
   readonly limits?: Partial<StepLimits>
   /** Keeps what the models of these steps are told, and how the steps go on. */

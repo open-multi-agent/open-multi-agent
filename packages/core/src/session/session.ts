@@ -30,6 +30,7 @@ import { toldAbove } from './report.js'
 import { isPassing, retryDelay } from './retry.js'
 import type { Sessions } from './sessions.js'
 import { conversationsIn } from './step-engine.js'
+import { standsOf } from './steps.js'
 import type {
   CommitResult,
   LoopState,
@@ -493,11 +494,12 @@ export class LiveSession implements Session {
 
   async #startOver(): Promise<void> {
     this.#holds++
-    const stops = this.#stops
+    let stops = 0
     try {
       let atRest: Promise<unknown> | undefined
       let since = 0
       await this.#ask((kept) => {
+        stops = this.#stops
         since = kept.queue.at(-1)?.id ?? 0
         return together(stopCalls(kept), this.#lists?.stop(kept).change, this.#callingOff(kept, this.#helping(kept)))
       }, { first: () => { atRest = this.#comeToRest() } })
@@ -520,8 +522,8 @@ export class LiveSession implements Session {
           context: { from: 0, items: [] },
           loop: null,
         }, ended?.change, forgotten.change, listed?.change, {
-          // Unless somebody has stopped it in the meantime.
-          state: { ...AWAKE, stopped: stops !== this.#stops, work: [] },
+          // Unless somebody has stopped it in the meantime, and nobody has set it going since.
+          state: { ...AWAKE, stopped: stops !== this.#stops && kept.state.stopped, work: [] },
         })
       }, {
         first: () => {
@@ -622,8 +624,10 @@ export class LiveSession implements Session {
         then: () => {
           if (known) return
           waiter = this.#works.wait(id!)
-          if (atRest) this.#goOnNow()
-          else this.#kick()
+          if (atRest) return this.#goOnNow()
+          // Steps that had failed go on with it, while the lead is still at something.
+          this.#lists?.tell()
+          this.#kick()
         },
       })
     } catch (error) {
@@ -889,7 +893,7 @@ export class LiveSession implements Session {
       this.#notes = { round: first?.id ?? 0, setup: loop.setup }
       if (loop.pendingToolCalls) this.#calls.expect(loop.pendingToolCalls, loop.callIds)
     } else if (mirror.context.length > 0) {
-      const answer = await mirror.newest(({ kind }) => kind === 'answer')
+      const answer = await mirror.newest(({ kind, step }) => kind === 'answer' && step === undefined)
       this.#notes = { round: 0, setup: answer?.detail?.['setup'] as string | undefined }
     }
 
@@ -1541,7 +1545,7 @@ export class LiveSession implements Session {
       doing,
       ...(text !== '' ? { text } : {}),
       calls: [...loop ? this.#calls.pending(loop) : [], ...this.#lists?.calls() ?? []],
-      ...(this.#mirror.list ? { steps: this.#lists?.stands() ?? [] } : {}),
+      ...(this.#mirror.list ? { steps: this.#lists?.stands() ?? this.#mirror.list.steps.map(({ step }) => standsOf(step)) } : {}),
       unread: this.#unreadOf(queue).map((item) => this.#said(item)),
       spent: { ...state.spent },
       spentInAll: this.#sessions.family.spent(this.name),
@@ -1559,8 +1563,8 @@ export class LiveSession implements Session {
     this.#onBusy?.(this, this.#working || this.#mirror.asks.size > 0 || this.#works.awaited || this.#lists?.isBusy === true)
     const state = this.#state()
     const unread = this.#unreadOf(this.#mirror.queue).map(({ id }) => id)
-    const calls = state.calls.map(({ callId }) => callId)
-    const steps = state.steps?.map((step) => [step.id, step.state, step.retryAt])
+    const calls = state.calls.map(({ callId, askId }) => [callId, askId])
+    const steps = state.steps?.map(({ id, title, state: stands, retryAt }) => [id, title, stands, retryAt])
     const shown = JSON.stringify([state.doing, state.retryAt, state.error?.message, unread, calls, steps])
     if (shown === this.#shown) return
     this.#shown = shown

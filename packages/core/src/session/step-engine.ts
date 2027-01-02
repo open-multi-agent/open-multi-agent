@@ -29,6 +29,7 @@ import { Team } from '../team/team.js'
 import { ToolExecutor } from '../tool/executor.js'
 import { ToolRegistry } from '../tool/framework.js'
 import type { AgentRunResult, LLMMessage, Task, TaskStatus } from '../types.js'
+import { abortableDelay } from '../utils/abort.js'
 import { RETRY_DELAYS_MS } from './retry.js'
 import {
   MAX_TIMER_MS, afterAnswer, askAgent, resultOf, type AgentRun, type RunProgress, type StepHost,
@@ -314,7 +315,7 @@ class StepRun {
         // All it reads of a task.
         { maxRetries: retries, retryDelayMs: this.#limits.retryDelaysMs[0] ?? 0 } as Task,
         undefined,
-        undefined,
+        (ms, signal) => this.#pause(id, ms, signal),
         { abortSignal: this.#ending.signal },
       )
       return await this.#settle(id, result)
@@ -322,6 +323,13 @@ class StepRun {
       this.#turns.delete(turn)
       this.#makeRoom(turn)
     }
+  }
+
+  /** Before it begins from the start once more. */
+  async #pause(id: string, ms: number, signal?: AbortSignal): Promise<void> {
+    this.#waits(id, Date.now() + ms)
+    await abortableDelay(ms, signal)
+    this.#waits(id)
   }
 
   async #attempt(turn: Turn, prompt: string, anew: boolean): Promise<AgentRunResult> {

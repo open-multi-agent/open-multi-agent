@@ -7,7 +7,7 @@
 import { existsSync } from 'node:fs'
 import { describe, expect, it, vi } from 'vitest'
 import { OpenMultiAgent } from '../src/session/open-multi-agent.js'
-import { REFUSED_AGENT_FIELDS, type SessionAgent, type ToolContext } from '../src/session/types.js'
+import { REFUSED_AGENT_FIELDS, type SessionAgent, type Team, type ToolContext } from '../src/session/types.js'
 import type { LLMAdapter } from '../src/types.js'
 import {
   agentFor, answer, atRest, follow, lines, stored, tool, until, use, type Model, type WireMessage,
@@ -250,6 +250,23 @@ describe('an agent that comes from a function', () => {
     await chat.say('once more')
     await atRest(chat)
     expect(thinks(llm.requests[3]!.body.messages)).toHaveLength(1)
+  })
+
+  it('is the same agent when it leads a team, and the last who has said something before a restart was one of the others', async () => {
+    const llm = await lab.model(() => ({ ...answer('ok'), reasoning: ['hm'] }))
+    const lead = agentFor(llm, { name: 'boss', model: MODEL })
+    const team: Team = { agents: [agentFor(llm, { name: 'scout' })], lead }
+    const first = lab.program()
+    const chat = first.openSession('a', team)
+    await chat.say('hello')
+    await atRest(chat)
+    await chat.do([{ title: 'look', description: 'look', assignee: 'scout' }])
+    await first.close()
+    const again = lab.program().openSession('a', team)
+    await again.say('and now')
+    await atRest(again)
+    expect(llm.requests).toHaveLength(3)
+    expect(thinks(llm.requests[2]!.body.messages)).toHaveLength(1)
   })
 
   it('does not bring old thinking back when the first call to the new agent is cut', async () => {
