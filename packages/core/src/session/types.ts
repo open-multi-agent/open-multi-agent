@@ -1,8 +1,8 @@
 /**
  * @fileoverview What a session looks like to whoever uses it.
  *
- * Experimental and internal: nothing here is exported from the package yet, and
- * all of it may still change.
+ * Experimental: programs get these from `@open-multi-agent/core/next`, and all of it
+ * may still change.
  */
 
 import type {
@@ -92,8 +92,15 @@ export interface ToolContext extends ToolUseContext {
   readonly start: Session['start']
 }
 
-export interface Tool<I = Record<string, unknown>> extends Omit<ToolDefinition<I, unknown>, 'execute'> {
+export interface Tool<I = Record<string, unknown>> extends Omit<ToolDefinition<I, unknown>, 'execute' | 'consequential'> {
   execute(input: I, context: ToolContext): Promise<ToolResult<unknown>>
+  /**
+   * `false` when a call changes nothing, such as one that only reads. Then nobody
+   * has to agree to it, and it is made again when a crash cuts it off. Left out is
+   * not the same as `false`: nobody knows what the tool does, so unless the agent
+   * has an `onToolCall` that decides, somebody has to agree to each call.
+   */
+  readonly consequential?: boolean
   /**
    * Making a call twice does no harm, so one that a crash cut off is made again.
    * That goes without saying for a tool that has `consequential: false`. Any other

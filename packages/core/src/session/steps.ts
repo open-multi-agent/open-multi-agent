@@ -2,9 +2,8 @@
  * @fileoverview A list of steps that somebody has written down: what it looks
  * like, what can be wrong with one, and how each step is kept.
  *
- * Experimental and internal, like everything in this directory. How the steps get
- * done is up to `step-engine.ts`, and what is stored can be read without knowing
- * it, all but {@link StoredStep.progress}.
+ * Experimental, like everything in this directory. How the steps get done is up to
+ * `step-engine.ts`, and what is stored can be read without knowing it, all but {@link StoredStep.progress}.
  */
 
 import { inspect } from 'node:util'

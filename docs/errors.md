@@ -216,6 +216,42 @@ Thrown by `buildRunViewerModel()` (and therefore `renderRunViewer()`) when neith
 
 Defined in `packages/core/src/cli/oma.ts` and **not exported**. It is internal to the `oma` CLI and has no importable path. It marks bad flags, bad JSON shapes, and unloadable modules; the CLI's error mapper turns it into `kind: 'validation'` and exit code 2. `FileTraceStoreError` is mapped to exit code 2 as well, and `DashboardCliError` supplies its own exit code. See [CLI exit codes](cli.md#exit-codes).
 
+## Session errors
+
+Experimental [sessions](sessions.md) throw a `SessionError`, exported from `@open-multi-agent/core/next`, or end a round with one. A session that has failed has it in `state().error` and tells it as an `error` event, and a `do()` that waits for it returns it in its [result](sessions.md#when-it-is-not-done).
+
+| `code` | What happened | What to do |
+|---|---|---|
+| `SESSION_KEEPS_CRASHING` | The program died five times at the same step | Find out why, then `goOn()` or say something |
+| `SESSION_MAX_TURNS` | The `maxTurns` of the agent were reached in one round | `goOn()`, or a higher `maxTurns` |
+| `SESSION_HALTED` | `onTurn` said to stop, and the message is its reason, or it let the model answer one last time | `goOn()` or say something |
+| `SESSION_AGENT_UNSUPPORTED` | The agent, the team, or its `lead` has something a session cannot use. Or a list of steps was handed to a session with one agent, or is not done yet in a session that was opened with one | See the message |
+| `SESSION_ASK_UNKNOWN` | There is no ask with this `id` | |
+| `SESSION_NOT_OPEN` | The session of the ask is not open, and its agent has the tool | Open it, then answer again |
+| `SESSION_ASK_STALE` | The tool would not do any more what was agreed to. The ask goes on waiting | Give the agent the tool as it was, or reject the ask |
+| `SESSION_NAME_TAKEN` | `start()` was given the name of a session that somebody else has started | Take another name |
+| `SESSION_TOO_DEEP` | Sessions have started one another more than three levels deep | |
+| `SESSION_JOURNAL_TAKEN` | The `journal` belongs to another session that is open | Give a function, so that each session gets its own |
+| `SESSION_CLOSED` | It was used after `close()` | |
+| `SESSION_STOPPED`, `SESSION_STARTED_OVER` | In the result of `do()`: somebody stopped the session, or had it start over, before the job was done | Hand the job in again |
+| `SESSION_STEPS_FAILED` | In the result of `do()`: steps of the list have failed, and the message says which and why | Hand in the same list again, or `goOn()` |
+| `SESSION_ID_TAKEN` | The `id` given to `do()` is one that `say()` or `note()` has used | Take another `id` |
+| `SESSION_NOBODY_LISTENS` | Words for a team that nobody leads, because all of its agents have a `backend` and it has no `lead` | Give it a list of steps, or a `lead` |
+
+A [list of steps](sessions.md#lists-of-steps) that cannot be taken is refused with a `StepListError`, and nothing of it is stored or done. The message has every problem there is, and so has `problems`, one by one.
+
+| `code` | What happened | What to do |
+|---|---|---|
+| `STEPS_INVALID` | Something is wrong with the list, such as an agent that is not in the team or steps that wait for each other | See the message |
+| `STEPS_CHANGED` | It is not the list that the session has, which is not done yet or says something else. See [the same list again](sessions.md#the-same-list-again) | `goOn()` for the stored one, or hand in the new one with an `id` that no other list had |
+| `STEPS_UNDER_WAY` | Another list is being done, and there is one at a time | Stop that one, or wait until it is done |
+
+Each step that is not done says why in its `error`, a `StepError` with the `step` and one of these codes: `STEP_FAILED` with the error of its agent as the `cause`, `STEP_MAX_TURNS`, `STEP_REJECTED` by those who were to verify it, and `STEP_SKIPPED` because a step that it comes after has failed. Each time a step fails, the history gets an entry of the kind `failed` with the code and the reason.
+
+Opening or writing a file can fail with an error whose `code` begins with `SESSION_STORE_`: `IN_USE` by another program, `TOO_NEW` for this version, `NOT_A_STORE`, `UNSUPPORTED` by this version of Node, `NO_ACCESS`, `FULL`, `CORRUPT`, `IO`, `INVALID` for a value that cannot be stored, and `CLOSED`. What could not be stored has not happened.
+
+Errors of the model call are the same as elsewhere on this page. Those that may pass are tried again first.
+
 ## Other exported error classes
 
 Two more error classes ship on the public surface but belong to their own subsystems:

@@ -10,6 +10,8 @@ The agent loop calls `adapter.chat()`, never `adapter.stream()`
 streaming is therefore **turn-granular**: you see a turn's text as soon as that
 turn's model call returns, plus each tool call and each tool result as they
 happen. Token-by-token deltas exist one layer down, on the adapter itself.
+Experimental [sessions](sessions.md#showing-a-session-on-a-screen) are the
+exception: they tell each piece of an answer as it arrives.
 
 ## Streaming surfaces
 

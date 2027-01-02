@@ -1,5 +1,7 @@
 # Shared memory
 
+Experimental [sessions](sessions.md#coming-from-the-main-entry-point) have no shared memory. There, results go from step to step through `dependsOn`.
+
 Teams can share a namespaced key-value store so later agents see earlier agents' findings. Enable it with a boolean for the default in-process store:
 
 ```typescript

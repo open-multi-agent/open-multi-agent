@@ -164,7 +164,9 @@ filesystem tools (`file_read`, `grep`, `glob`) are not, and neither is
 `runTeam()` / `runTasks()` paths: a delegated run is classified by the tools the
 target agent itself holds. Custom and MCP tools remain benign unless their
 registered `ToolDefinition` explicitly opts in through the `consequential` field
-on `defineTool()`.
+on `defineTool()`. In experimental [sessions](sessions.md#what-to-write-on-tools)
+leaving it out is not the same as `false`: nobody has said what the tool does, so a
+person is asked.
 
 For `runAgent()` and an automatic `runTeam()` call that omits
 `governanceIntent`, OMA checks the final grant set after preset, allowlist,
@@ -305,7 +307,9 @@ const customAgent: AgentConfig = {
 `delegate_to_agent` is the built-in that lets one agent hand a sub-task to
 another roster agent and get that agent's final text back as a tool result. It
 follows the default-deny rule like every other built-in, and it has one extra
-condition on top: it is only *registered* during orchestration.
+condition on top: it is only *registered* during orchestration. Experimental
+[sessions](sessions.md#helpers) do not have it: a tool starts a helper there and
+returns its result.
 
 **Registration.** `registerBuiltInTools()` adds it only when called with
 `{ includeDelegateTool: true }`. The orchestrator passes that flag when it

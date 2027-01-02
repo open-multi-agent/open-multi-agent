@@ -85,6 +85,8 @@ Reusable shapes for common multi-agent problems.
 | [`patterns/risk-gated-bash`](patterns/risk-gated-bash.ts) | Per-call `onToolCall` gate + `classifyBashCommand`: auto-pass read-only bash, human-review ambiguous, block destructive. |
 | [`patterns/durable-approval`](patterns/durable-approval.ts) | No-key suspend → atomic reviewer decision → fresh-orchestrator restore of the exact approved task. |
 | [`patterns/suspend-after`](patterns/suspend-after.ts) | No-key `suspendAfter()` gate: hold the call past a tool-call limit, continue on approval, change course on a rejection with a reason. |
+| [`patterns/session-approval`](patterns/session-approval.ts) | No-key conversation that stays open ([session](../../../docs/sessions.md), experimental): a letter waits for a person across a restart and is sent once. |
+| [`patterns/session-steps`](patterns/session-steps.ts) | No-key list of steps for three agents in a [session](../../../docs/sessions.md) (experimental): after a restart, what was done is not done again. |
 | [`patterns/plan-replay`](patterns/plan-replay.ts) | Pin a coordinator plan with `createPlanArtifact`, then replay it with `runFromPlan`, no coordinator re-run. |
 | [`patterns/consensus`](patterns/consensus.ts) | Proposer→judge refutation loop via `runConsensus()`: default judge prompt and per-judge `judgePrompt` function. |
 | [`patterns/cross-provider-reasoning`](patterns/cross-provider-reasoning.ts) | Preserve a reasoning model's thought stream across providers via `preserveReasoningAsText`. |

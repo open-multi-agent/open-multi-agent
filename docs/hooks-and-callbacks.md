@@ -1,6 +1,6 @@
 # Hooks and callbacks
 
-OMA has no single "middleware" concept. Instead, function-typed fields are spread across `OrchestratorConfig`, `AgentConfig`, `CoordinatorConfig`, the per-call options objects, and `Task`. This page is the map: what each one is called with, when it fires, which of the three run modes reaches it, what a return value can change, and what happens when it throws. It is deliberately shallow; each entry links to the page that owns the behavior.
+OMA has no single "middleware" concept. Instead, function-typed fields are spread across `OrchestratorConfig`, `AgentConfig`, `CoordinatorConfig`, the per-call options objects, and `Task`. This page is the map: what each one is called with, when it fires, which of the three run modes reaches it, what a return value can change, and what happens when it throws. It is deliberately shallow; each entry links to the page that owns the behavior. Experimental [sessions](sessions.md) have two of their own, `onAsk` and `onTurn`.
 
 ## All callbacks at a glance
 

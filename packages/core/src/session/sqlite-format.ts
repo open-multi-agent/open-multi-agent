@@ -22,7 +22,8 @@ export const OPEN_ASK = "state IN ('waiting', 'doing', 'unsure')"
 /**
  * Step `n` turns format `n` into format `n + 1`; the first one starts from an
  * empty file. A format that has been released is never edited: what comes next
- * is another step, and it only adds.
+ * is another step, and it only adds. `tests/fixtures/` has a file of each that every
+ * later version has to read.
  */
 export const FORMATS: readonly ((db: DatabaseSync) => void)[] = [
   (db) => db.exec(`
