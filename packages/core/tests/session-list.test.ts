@@ -157,10 +157,14 @@ describe('a list of steps', () => {
     const release = lab.program().openSession('release', teamOf(llm))
     const wrong = release.do([step('A', { dependsOn: ['Z'] }), step('B', { assignee: 'nobody' })], { id: 'w' })
     await expect(wrong).rejects.toThrow(StepListError)
-    await expect(wrong).rejects.toMatchObject({ code: 'STEPS_INVALID', message: expect.stringMatching(/"Z"[^]*|"nobody"/) })
+    await expect(wrong).rejects.toMatchObject({ code: 'STEPS_INVALID', problems: [expect.stringContaining('"Z"'), expect.stringContaining('"nobody"')] })
     await expect(release.do([])).rejects.toMatchObject({ code: 'STEPS_INVALID' })
+    await expect(release.do([step('A'), step('B', { assignee: 'nobody' })], { id: 'w' })).rejects.toMatchObject({
+      code: 'STEPS_INVALID', problems: ['Step "B" is for agent "nobody", but there is no such agent.'],
+    })
     expect(await whole(release)).toEqual([])
     expect(await release.state()).not.toHaveProperty('steps')
+    expect(llm.requests).toEqual([])
     expect(await release.do([step('A')], { id: 'w' })).toMatchObject({ ok: true })
   })
 
@@ -184,6 +188,22 @@ describe('a list of steps', () => {
     expect(await release.state()).toMatchObject({ doing: 'failed', error: { code: 'TOKEN_BUDGET_EXCEEDED' } })
     oma.openSession('release', teamOf(llm), { maxTokenBudget: 60_000 })
     expect(await release.do(list)).toMatchObject({ ok: true, output: 'did B', tokens: cost(2) })
+  })
+
+  it('goes on by itself when it is opened with a higher one the next time', async () => {
+    const llm = await model()
+    const first = lab.program()
+    const list = [step('A'), step('B', { dependsOn: ['A'] })]
+    expect(code(await first.openSession('release', teamOf(llm), { maxTokenBudget: 600 }).do(list))).toBe('TOKEN_BUDGET_EXCEEDED')
+    await first.close()
+    const release = lab.program().openSession('release', teamOf(llm), { maxTokenBudget: 60_000 })
+    const told = new Set<string>()
+    release.on((event) => { if (event.type === 'state') told.add(event.state.doing) })
+    await until('it is done', async () => (await release.state()).doing === 'idle')
+    expect(stands((await release.state()).steps!)).toBe('A done, B done')
+    expect(llm.requests).toHaveLength(2)
+    // Nobody hears that it has failed.
+    expect([...told]).toEqual(['working', 'idle'])
   })
 })
 

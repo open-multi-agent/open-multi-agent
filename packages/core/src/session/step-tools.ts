@@ -325,7 +325,7 @@ export class StepTools {
   /** From here on these are not to be made again. What waits for a person or is being done because one agreed goes on. */
   stop(steps: readonly StepRecord[]): readonly StepRecord[] {
     return steps.flatMap(({ calls = [], ...record }) => {
-      const open = calls.filter(({ given, askId, stopping }) => !given && !askId && !stopping)
+      const open = calls.filter((call) => endsWithList(call) && !call.stopping)
       return open.length === 0 ? [] : { ...record, calls: calls.map((call) => open.includes(call) ? { ...call, stopping: true } : call) }
     })
   }
@@ -434,6 +434,11 @@ export class StepTools {
     })
     this.#calls.delete(callId)
   }
+}
+
+/** It is being made, and not what somebody has to agree to. */
+export function endsWithList({ given, askId }: PendingStepCall): boolean {
+  return given === undefined && askId === undefined
 }
 
 function asResult({ words, ok }: NonNullable<StepCall['result']>, data?: unknown): ToolResult<unknown> {

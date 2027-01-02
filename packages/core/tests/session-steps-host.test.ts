@@ -185,6 +185,26 @@ describe('what is stored of a step', () => {
   })
 })
 
+it('does not say that a step waits when the list has ended meanwhile, for another reason', async () => {
+  const { passed, open } = gate()
+  const llm = await lab.model(async () => {
+    await passed
+    return { status: 503 }
+  })
+  const told: string[] = []
+  const { result, states } = await run(llm, [step('a'), step('b')], {
+    limits: { retryDelaysMs: [20] },
+    beforeModelCall: async ({ step: id }) => {
+      if (id === 'a') return
+      await until('the other one is asked', () => llm.requests.length === 1)
+      setTimeout(open, 20)
+      throw new Error('there is no money left')
+    },
+    onWait: (id) => { told.push(id) },
+  })
+  expect([states, result.error?.message, told]).toEqual(['a working, b working', 'there is no money left', []])
+})
+
 it('tells when a step waits before its model is asked again, and when that is over', async () => {
   const llm = await lab.model((_messages, n) => n < 2 ? { status: 503 } : answer('ok'))
   const told: string[] = []

@@ -17,7 +17,7 @@ import { deadlyTool, goingOn, matchList, saidBy } from './list-match.js'
 import { together, type Change, type ChangeOptions, type Mirror } from './mirror.js'
 import type { Recording } from './recording.js'
 import { putTogether, runSteps, takeApart } from './step-engine.js'
-import { StepTools } from './step-tools.js'
+import { StepTools, endsWithList } from './step-tools.js'
 import {
   agentProblems,
   isOpen,
@@ -249,7 +249,7 @@ export class Lists {
     if (known) return known
     return whileWanted(waiter!, signals, async () => {
       // Somebody else who waits for it still wants it, so only this one is told that it is not done.
-      if (this.#waiters.some((other) => other !== waiter && other.why === undefined)) return this.#settling(waiter!.why!, [waiter!])()
+      if (this.#waiters.some((other) => other !== waiter && other.round === waiter!.round && other.why === undefined)) return this.#settling(waiter!.why!, [waiter!])()
       // Another one may have taken its place while it was coming to rest, and that is for somebody else.
       await this.host.stop((kept) => waiter!.round === this.#round ? this.#givenUp(kept) : undefined)
     })
@@ -616,6 +616,11 @@ export class Lists {
   calls(): readonly PendingCall[] {
     return this.host.kept().list?.steps.flatMap(({ step: { id }, calls = [] }) => calls.flatMap(({ callId, tool, input, given }) =>
       given === undefined ? { step: id, callId, tool, input } : [])) ?? []
+  }
+
+  /** Those of them that are told to stop when the list is. */
+  stoppable(): readonly string[] {
+    return this.host.kept().list?.steps.flatMap(({ calls = [] }) => calls.filter(endsWithList).map(({ callId }) => callId)) ?? []
   }
 
   get error(): Error | undefined {

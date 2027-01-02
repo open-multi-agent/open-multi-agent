@@ -100,6 +100,65 @@ describe('a step that has a helper', () => {
     expect((await lines(other))[1]).toBe('A: tool read: Somebody stopped the session before this was done.')
   })
 
+  it('goes on with its part of what somebody has agreed to, which is waited for when nobody wants the list any more', async () => {
+    const { passed, open } = gate()
+    const llm = await model({ A: [use(['send'])], write: [async () => { await passed; return answer('Dear Lin') }] })
+    const sent: string[] = []
+    const send = tool('send', async (_input, { start }) => {
+      sent.push((await (await start('writer')).do('write to lin')).output)
+      return 'sent'
+    })
+    const { oma } = office()
+    const release = oma.openSession('release', teamOf(llm, [send], { onToolCall: () => ({ action: 'suspend' }) }))
+    const unwanted = new AbortController()
+    const result = release.do([step('A')], { abortSignal: unwanted.signal })
+    await oma.approve((await only(oma)).id)
+    await until('it writes', () => times(llm, 'write') === 1)
+    unwanted.abort(new Error('no more'))
+    const waiting = watch(result)
+    await until('the list is stopped', async () => (await release.state()).doing === 'stopped')
+    await sleep(20)
+    expect([waiting.settled, sent]).toEqual([false, []])
+    open()
+    expect(await result).toMatchObject({ ok: false, error: { message: 'no more' } })
+    expect([sent, (await (await release.start('writer')).state()).doing]).toEqual([['Dear Lin'], 'idle'])
+  })
+
+  it.each(['is stopped', 'is not wanted any more'] as const)('goes on with that also after a restart, when the list %s before its tool has come to wait for it again', async (what) => {
+    const [written, waits] = [gate(), gate()]
+    const llm = await model({ A: [use(['send'])], write: [async () => { await written.passed; return answer('Dear Lin') }] })
+    let begun = 0
+    const sent: string[] = []
+    const send = tool('send', async (_input, { start }) => {
+      if (++begun === 2) await waits.passed
+      sent.push((await (await start('writer')).do('write to lin')).output)
+      return 'sent'
+    }, { repeatable: true })
+    const team = teamOf(llm, [send], { onToolCall: () => ({ action: 'suspend' }) })
+    const first = office()
+    first.oma.openSession('release', team).do([step('A')], { id: 'one' }).catch(() => {})
+    await first.oma.approve((await only(first.oma)).id)
+    await until('it writes', () => times(llm, 'write') === 1)
+    await first.oma.close()
+
+    const { oma } = office()
+    const writer = oma.openSession('release/writer', team.agents[0]!)
+    const release = oma.openSession('release', team)
+    const unwanted = new AbortController()
+    const result = release.do([step('A')], { id: 'one', abortSignal: unwanted.signal })
+    await until('both are at it again', () => times(llm, 'write') === 2 && begun === 2)
+    if (what === 'is stopped') await release.stop()
+    else unwanted.abort(new Error('no more'))
+    await until('the list is stopped', async () => (await release.state()).doing === 'stopped')
+    await sleep(20)
+    expect((await writer.state()).doing).toBe('working')
+    written.open()
+    waits.open()
+    expect(await result).toMatchObject({ ok: false })
+    await until('it is sent', () => sent.length === 1)
+    expect([sent, times(llm, 'write')]).toEqual([['Dear Lin'], 2])
+  })
+
   it('is not failed by a restart, also when it was somebody who agreed to what the helper is for', async () => {
     for (const action of ['allow', 'suspend'] as const) {
       const { passed, open } = gate()
@@ -128,6 +187,38 @@ describe('a step that has a helper', () => {
 // ---------------------------------------------------------------------------
 
 describe('a step that sends out others', () => {
+  it('is still done after the power has gone, once somebody has been told that they are', async () => {
+    const world = new World()
+    const back = gate()
+    let asked = 0
+    const agent: TeamAgent = {
+      name: 'p',
+      model: 'scripted-1',
+      adapter: scripted(async function* (_n, messages) {
+        asked++
+        const { step: of, used } = about(messages as never)
+        if (!of) await back.passed
+        yield 'ok'
+        return of && used === 0 ? { calls: [['out', { name: 'a' }]] } : {}
+      }),
+      customTools: [sending()],
+      onToolCall: () => ({ action: 'allow' }),
+    }
+    const results = []
+    for (let life = 1; life <= 2; life++) {
+      const program = new Program(world, 'power cut')
+      await program.start()
+      const release = new OpenMultiAgent({ store: program }).openSession('release', { agents: [agent] })
+      // So that it is the last thing that is waited for.
+      release.on((event) => { if (event.type === 'step' && event.step.state === 'done') back.open() })
+      results.push(await release.do([step('A')], { id: 'one' }))
+      program.kill()
+      world.cutPower()
+    }
+    expect(results).toEqual([expect.objectContaining({ ok: true }), { ...results[0], doneBefore: expect.any(Number) }])
+    expect(asked).toBe(3)
+  })
+
   it('does not wait for them, but the list does, and what they report is in the history for whoever looks', async () => {
     const [done, back] = [gate(), gate()]
     const llm = await model({

@@ -12,8 +12,8 @@ import { InMemoryRunJournal } from '../src/index.js'
 import { MemorySessionStore } from '../src/session/memory-store.js'
 import { OpenMultiAgent } from '../src/session/open-multi-agent.js'
 import { SessionStoreError, type StoredSession } from '../src/session/store.js'
-import type { Ask, Decision, ListResult, Session, SessionEvent, StepStands, Team, TeamAgent, TeamSession, Tool } from '../src/session/types.js'
-import { agentFor, answer, atRest, shape, stored, tool, until, use, type Answer, type Model } from './helpers/session-kit.js'
+import { SessionError, type Ask, type Decision, type ListResult, type Session, type SessionEvent, type StepStands, type Team, type TeamAgent, type TeamSession, type Tool } from '../src/session/types.js'
+import { agentFor, answer, atRest, countingFetch, shape, stored, tool, until, use, type Answer, type Model } from './helpers/session-kit.js'
 import { gate, useLab } from './helpers/session-lab.js'
 import { Program, World } from './helpers/session-lives.js'
 import { scripted, whole } from './helpers/session-screen.js'
@@ -103,6 +103,7 @@ describe('a list whose store is full for a moment', () => {
       began!.push(callId)
       await passed
       sent!.push(callId)
+      return 'it has gone out'
     }, { lookBack: async (_given, { callId }) => sent!.includes(callId) ? { done: true, result: { data: 'sent' } } : { done: false } })
     const release = lab.program({ stopWaitMs: 20 }, { store }).openSession('release', teamOf(llm, { customTools: [send] }))
     expect(code(await release.do([step('A'), step('B')], { id: 'one' }))).toBe('SESSION_STORE_FULL')
@@ -112,6 +113,32 @@ describe('a list whose store is full for a moment', () => {
     open()
     await atRest(release)
     expect([await now(release), began!.length, sent!.length]).toEqual(['A done, B done', 1, 1])
+    // It has said so itself, and nobody had to find out.
+    expect((await whole(release)).flatMap((entry) => entry.kind === 'tool' ? [entry.words] : [])).toEqual(['it has gone out'])
+  })
+
+  it('makes a call again that was cut off because of that, as the same call', async () => {
+    const ids: string[] = []
+    const store = new Store()
+    const llm = await model(async ({ step: of, used }) => {
+      if (of === 'A' && used === 0) return use(['work'])
+      if (llm.requests.length === 2) {
+        await until('the tool is at work', () => ids.length === 1)
+        store.full = true
+      }
+      return answer(`did ${of}`)
+    })
+    const work = tool('work', (_input, { callId, abortSignal }) => new Promise((resolve) => {
+      ids.push(callId)
+      if (ids.length > 1) return resolve('all of it')
+      abortSignal!.addEventListener('abort', () => resolve({ data: 'interrupted', isError: true }))
+    }), { repeatable: true })
+    const release = lab.program({}, { store }).openSession('release', teamOf(llm, { customTools: [work] }))
+    expect(code(await release.do([step('A'), step('B')], { id: 'one' }))).toBe('SESSION_STORE_FULL')
+    store.full = false
+    expect(await release.do([step('A'), step('B')], { id: 'one' })).toMatchObject({ ok: true })
+    expect(ids).toEqual([ids[0], ids[0]])
+    expect((await whole(release)).flatMap((entry) => entry.kind === 'tool' ? [entry.words] : [])).toEqual(['all of it'])
   })
 })
 
@@ -191,6 +218,30 @@ describe('a list that is stopped', () => {
     expect([(await oma.asks({ all: true })).items, sessions]).toEqual([[], ['release']])
   })
 
+  it.each([['in time', 300], ['late, and in time for what is stored last', 1]])('keeps what a tool comes to after all once it was told to stop, and does not call it again: %s', async (_when, stopWaitMs) => {
+    const store = new Store()
+    let calls = 0
+    const work = tool('work', async (_input, { abortSignal }) => {
+      calls++
+      await until('it is told to stop', () => abortSignal!.aborted)
+      await sleep(20)
+      return 'found it'
+    }, { repeatable: true })
+    const llm = await using('work')
+    const first = lab.program({ stopWaitMs }, { store })
+    const team = teamOf(llm, { customTools: [work] })
+    first.openSession('release', team).do([step('A')], { id: 'one' }).catch(() => {})
+    await until('the tool is at work', () => calls === 1)
+    // Something else is being stored, and takes a while.
+    store.ms = 200
+    first.openSession('release', team, { maxTokenBudget: 1_000_000 })
+    await sleep(5)
+    await first.close()
+    store.ms = 0
+    expect(await lab.program({}, { store }).openSession('release', teamOf(llm, { customTools: [work] })).do([step('A')], { id: 'one' })).toMatchObject({ ok: true, output: 'did A' })
+    expect([calls, llm.asked().at(-1)!.at(-1)]).toEqual([1, 'user: [found it]'])
+  })
+
   it('does not say that it is going to ask its model again', async () => {
     const llm = await model(() => 'silence')
     const release = lab.program().openSession('release', teamOf(llm))
@@ -215,10 +266,11 @@ describe('a list that is stopped', () => {
   })
 
   it('says how its steps stood and what all of it has cost, also when the session is started over', async () => {
+    const counting = countingFetch()
     const llm = await model(({ step: of }) => of === 'B' ? 'silence' : answer(`did ${of}`))
-    const release = lab.program().openSession('release', teamOf(llm))
+    const release = lab.program().openSession('release', teamOf(llm, { fetch: counting.fetch }))
     const result = release.do([step('A'), step('B', { dependsOn: ['A'] })])
-    await until('B is asked', () => llm.requests.length === 2)
+    await until('the provider is at work for B', () => counting.responses === 2)
     await release.startOver()
     const { ok, steps, tokens } = await result
     expect([ok, stands(steps), tokens.output_tokens]).toEqual([false, 'A done, B working', cost(1).output_tokens])
@@ -263,7 +315,7 @@ describe('a list that is stopped', () => {
 
 describe('a list that another one comes after while it is still coming to rest', () => {
   /** Step A works until `open` is called, whatever it is told. */
-  async function stopping(signal?: AbortSignal, next = step('Z')) {
+  async function stopping(signal?: AbortSignal, next = step('Z'), ofNext?: AbortSignal) {
     const { passed, open } = gate()
     let working = false
     const work = tool('work', async () => { working = true; await passed })
@@ -273,16 +325,16 @@ describe('a list that another one comes after while it is still coming to rest',
     await until('the tool is at work', () => working)
     const stopped = release.stop()
     await until('it is stopped', async () => (await release.state()).doing === 'stopped')
-    const second = release.do([next], { id: 'two' })
+    const second = release.do([next], { id: 'two', abortSignal: ofNext })
     await until('the next one is there', async () => await now(release) === `${next.title} waiting`)
     return { release, first, second, stopped, open }
   }
 
   it('says how its own steps stood', async () => {
     const { first, second, stopped, open } = await stopping()
+    open()
     const { ok, steps } = await first
     expect([ok, stands(steps)]).toEqual([false, 'A working'])
-    open()
     await stopped
     expect(await second).toMatchObject({ ok: true, output: 'did do Z' })
   })
@@ -294,14 +346,48 @@ describe('a list that another one comes after while it is still coming to rest',
     expect((await whole(release)).map(({ kind }) => kind)).toEqual(['steps', 'stopped', 'tool', 'steps', 'answer'])
   })
 
-  it('is given up without the other one', async () => {
-    const unwanted = new AbortController()
-    const { first, second, stopped, open } = await stopping(unwanted.signal)
-    unwanted.abort(new Error('not wanted'))
-    expect(await first).toMatchObject({ ok: false })
+  it('has none of what it did told to a step of the other one that has the same name, and is done over', async () => {
+    const { passed, open } = gate()
+    let working = 0
+    const prompts: string[] = []
+    const llm = await lab.model((messages): Answer => {
+      const { used, prompt } = about(messages)
+      if (!prompt.includes('another way')) return use(['work', { n: 1 }], ['work', { n: 2 }])
+      if (used === 0) prompts.push(prompt)
+      if (prompts.length > 1) return answer('did it')
+      // For longer than the model call is made again.
+      return used === 0 ? use(['look', { n: 3 }]) : { status: 500 }
+    })
+    const tools = [tool('work', async () => { working++; await passed }), tool('look', () => 'nothing there')]
+    const release = lab.program({ stopWaitMs: 10_000 }).openSession('release', teamOf(llm, { customTools: tools }))
+    void release.do([step('A')], { id: 'one' })
+    await until('the tool is at work', () => working === 2)
+    void release.stop()
+    await until('it is stopped', async () => (await release.state()).doing === 'stopped')
+    const second = release.do([step('A', { description: 'do it another way', retries: 1 })], { id: 'two' })
+    await until('the next one is there', async () => await now(release) === 'A waiting')
     open()
-    await stopped
-    expect(await second).toMatchObject({ ok: true, output: 'did do Z' })
+    expect(await second).toMatchObject({ ok: true, output: 'did it' })
+    expect(prompts[1]!.match(/^- .* with .*?}/gm)).toEqual(['- "look" with {"n":3}'])
+  })
+
+  it.each(['somebody', 'nobody'] as const)('is given up without the other one, which %s waits for', async (who) => {
+    const [unwanted, leaving] = [new AbortController(), new AbortController()]
+    const { release, first, second, open } = await stopping(unwanted.signal, undefined, leaving.signal)
+    if (who === 'nobody') {
+      leaving.abort(new SessionError('SESSION_CLOSED', 'Whoever has handed it in is closed.'))
+      await expect(second).rejects.toMatchObject({ code: 'SESSION_CLOSED' })
+    }
+    unwanted.abort(new Error('not wanted'))
+    let told = false
+    void first.then(() => { told = true })
+    await sleep(20)
+    // Whoever has given it up can be sure that nothing of it happens any more once they are told.
+    expect(told).toBe(false)
+    open()
+    expect(await first).toMatchObject({ ok: false, error: { message: 'not wanted' } })
+    if (who === 'somebody') expect(await second).toMatchObject({ ok: true, output: 'did do Z' })
+    await until('the other one is done', async () => await now(release) === 'Z done')
   })
 
   it('does not hold up the other one with what somebody has agreed to in it, also when that is not wanted any more', async () => {
@@ -415,6 +501,31 @@ describe('a list whose team has changed since', () => {
     oma.openSession('release', people(llm, 'p', 'q'))
     await release.goOn()
     expect(await release.do(LIST, { id: 'one' })).toMatchObject({ ok: true, output: 'did B' })
+  })
+
+  it.each(['has failed', 'took the program down too often'] as const)('is refused without somebody who has to try again, and nothing of it is changed, when it %s', async (what) => {
+    const llm = await model()
+    const store = new MemorySessionStore()
+    const error = { kind: 'callback', name: 'SessionError', message: 'no luck', ...(what === 'has failed' ? {} : { code: 'SESSION_KEEPS_CRASHING' }) } as const
+    const [A, B] = LIST.map((one) => ({ ...one, id: one.title }))
+    await store.commit([{
+      session: 'release',
+      entries: [{ kind: 'steps', key: 'one', detail: { steps: [A, B] } }],
+      newList: {
+        list: { id: 'one', named: true, state: 'failed', before: cost(0), error },
+        steps: [
+          { step: { ...A!, state: what === 'has failed' ? 'done' : 'working' }, ...(what === 'has failed' ? {} : { crashes: 5 }) },
+          { step: { ...B!, state: 'failed', error: { code: 'STEP_FAILED', message: 'no luck either' } } },
+        ],
+      },
+    }])
+    const before = structuredClone(await store.load('release'))
+    const release = lab.program({}, { store }).openSession('release', people(llm, 'p'))
+    await expect(release.do([{ ...LIST[0]!, title: 'A', description: 'now like this' }, LIST[1]!], { id: 'one' })).rejects.toMatchObject({
+      code: 'STEPS_INVALID', problems: ['Step "B" is for agent "q", but there is no such agent.'],
+    })
+    expect((await store.load('release'))!.list).toEqual(before!.list)
+    expect(llm.requests).toEqual([])
   })
 
   it('has nobody asked any more about a tool that is not there any more', async () => {
@@ -606,6 +717,86 @@ describe('a call that was under way when the program died', () => {
     oma.openSession('release', teamOf(await using('work'), { customTools: [work], onToolCall: suspend }))
     await until('somebody is asked', async () => (await oma.asks()).items.length === 1)
     expect(await marks()).toBe(0)
+  })
+
+  it('is settled once when the list is stopped while its tool still finds out, and its step begins from the start', async () => {
+    const { passed, open } = gate()
+    const world = new World()
+    let [made, looks] = [0, 0]
+    const work = tool('work', () => { made++; return new Promise(() => {}) }, { lookBack: async () => { looks++; await passed; return { done: true, result: { data: 'found it' } } } })
+    const teamIn = (life: number): Team => ({
+      agents: [{
+        name: 'p',
+        model: 'scripted-1',
+        adapter: scripted(async function* () { yield 'ok'; return life === 1 ? { calls: [['work']] } : {} }),
+        customTools: [work],
+        onToolCall: () => ({ action: 'allow' }),
+      }],
+    })
+    const first = new Program(world, 'killed')
+    await first.start()
+    new OpenMultiAgent({ store: first }).openSession('release', teamIn(1)).do([step('A')], { id: 'one' }).catch(() => {})
+    await until('the tool is at work', () => made === 1)
+    first.kill()
+
+    const second = new OtherProgram(world, 'killed')
+    await second.start()
+    const release = new OpenMultiAgent({ store: second }, { stopWaitMs: 1 }).openSession('release', teamIn(2))
+    await until('the tool is asked what came of it', () => looks === 1)
+    await release.stop()
+    // It says so too late.
+    open()
+    await sleep(20)
+    await release.goOn()
+    expect(await release.do([step('A')], { id: 'one' })).toMatchObject({ ok: true, output: 'ok' })
+    expect((await whole(release)).filter(({ kind }) => kind === 'tool')).toHaveLength(1)
+  })
+
+  it('is found out about once more when that was cut short because the store had failed, and its step begins from the start', async () => {
+    const world = new World()
+    let [made, looks, full] = [0, 0, false]
+    const work = tool('work', () => { made++; return new Promise(() => {}) }, {
+      lookBack: async (_given, { abortSignal }) => {
+        if (++looks > 1) return { done: true, result: { data: 'found it' } }
+        await until('it is told to stop', () => abortSignal!.aborted)
+        throw new Error('This does not say what came of it.')
+      },
+    })
+    const teamIn = (life: number): Team => ({
+      agents: [{
+        name: 'p',
+        model: 'scripted-1',
+        adapter: scripted(async function* (_n, messages) {
+          const { step: of } = about(messages as never)
+          if (life === 1 && of === 'B') await new Promise(() => {})
+          if (life === 2 && of === 'B') await until('the tool is asked what came of it', () => looks > 0)
+          if (looks === 1) full = true
+          yield 'ok'
+          return life === 1 ? { calls: [['work']] } : {}
+        }),
+        customTools: [work],
+        onToolCall: () => ({ action: 'allow' }),
+      }],
+    })
+    const first = new Program(world, 'killed')
+    await first.start()
+    new OpenMultiAgent({ store: first }).openSession('release', teamIn(1)).do([step('A'), step('B')], { id: 'one' }).catch(() => {})
+    await until('the tool is at work', () => made === 1)
+    first.kill()
+
+    const second = new class extends OtherProgram {
+      override async commit(...args: Parameters<Program['commit']>): ReturnType<Program['commit']> {
+        if (full) throw new SessionStoreError('SESSION_STORE_FULL', 'no room left')
+        return super.commit(...args)
+      }
+    }(world, 'killed')
+    await second.start()
+    const release = new OpenMultiAgent({ store: second }).openSession('release', teamIn(2))
+    expect(code(await release.do([step('A'), step('B')], { id: 'one' }))).toBe('SESSION_STORE_FULL')
+    full = false
+    expect(await release.do([step('A'), step('B')], { id: 'one' })).toMatchObject({ ok: true })
+    expect([await call(release), looks]).toMatchObject([{ kind: 'tool', words: 'found it' }, 2])
+    expect(await call(release)).not.toHaveProperty('unsure')
   })
 
   /** What another engine has written down about a step means nothing to this one. */
