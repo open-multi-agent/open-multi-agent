@@ -5,7 +5,8 @@ collects every ceiling OMA enforces on its own execution: how many turns an
 agent may take, how long a run and a single model call may take, when a
 repeating agent is stopped, when a task stops to ask a person, and how token and
 cost budgets are accounted and enforced. For each one it states the layer it
-acts on, its default, and exactly what a caller observes when it trips.
+acts on, its default, and exactly what a caller observes when it trips. The
+limits of experimental sessions are in [Sessions](sessions.md#budgets-and-limits).
 
 Two properties hold across all of them and are easy to get wrong:
 

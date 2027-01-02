@@ -4,6 +4,15 @@
 
 ### Added
 
+- `@open-multi-agent/core/next`, a new and experimental entry point with sessions:
+  conversations that stay open, tell their answers as they are written, take words
+  while they work, start others in the background, and have people agree to tool
+  calls. With a `store`, a file that needs Node 22.13, they go on where they were
+  after a crash or a restart. A session can also do one job, a list of steps, or a
+  goal for a team, and return the result. All of it may change in any release,
+  other than what a file has in it: later versions open the files of earlier
+  ones. The main entry point is unchanged, and nothing in it is deprecated. See
+  [docs/sessions.md](docs/sessions.md).
 - `TokenUsage` has an optional `cache_read_input_tokens`, the part of
   `input_tokens` that the provider read from its prompt cache. Every built-in
   adapter fills it in when its provider reports it, usage totals keep it, and

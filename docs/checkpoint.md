@@ -2,7 +2,7 @@
 
 Long-running task workflows can persist their progress and resume after a crash, an abort, or a process restart. Checkpointing is **opt-in** and runs entirely over the existing [`MemoryStore`](shared-memory.md) interface, so the same in-memory, Redis, Postgres, or custom backend that holds shared memory also holds checkpoints — no extra storage layer.
 
-It covers the orchestration paths (`runTeam`, `runTasks`, `runFromPlan`, and `restore`). A single `runAgent` call has nothing to resume and is not checkpointed.
+It covers the orchestration paths (`runTeam`, `runTasks`, `runFromPlan`, and `restore`). A single `runAgent` call has nothing to resume and is not checkpointed. To have a conversation go on after a restart, use an experimental [session](sessions.md), which stores itself and needs no checkpoint.
 
 Checkpoint schema v4 and later also carry suspended continuation state for
 [durable approval gates](durable-approvals.md). Approval decisions live in

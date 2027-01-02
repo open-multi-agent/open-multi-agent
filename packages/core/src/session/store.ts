@@ -1,8 +1,8 @@
 /**
  * @fileoverview What a session keeps, and the seam it is kept behind.
  *
- * Internal. Nothing here is exported from the package: it is the storage layer
- * of a session API that does not exist yet, and its format may still change.
+ * Internal: nothing here is exported from the package, so this may change. What a
+ * file has in it may not, other than with a new format, see `sqlite-format.ts`.
  *
  * Two implementations run the same contract suite: {@link MemorySessionStore}
  * for sessions that end with the process, and {@link SqliteSessionStore} for

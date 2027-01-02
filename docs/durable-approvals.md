@@ -260,6 +260,10 @@ An integrator therefore supplies three things:
 
 ## Explicit limits
 
+These are about the entry points above. In an experimental
+[session](sessions.md#having-people-agree), any agent can hand in a tool call for
+a person to agree to, and the conversation goes on meanwhile.
+
 - Tool-call suspension is supported only inside checkpointed built-in LLM
   workers reached through `runTeam`, `runTasks`, or `runFromPlan`. Standalone
   `runAgent`, the `runTeam` simple-goal short circuit, agents reached

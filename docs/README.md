@@ -31,6 +31,7 @@ which question the page answers, so you can pick one without opening five.
 
 | Page | What it answers |
 |---|---|
+| [Sessions](sessions.md) (experimental) | How do I keep a conversation with an agent open, let it work in the background, have people agree to what it does, and go on after a crash? |
 | [Coordinator](coordinator.md) | What does the planning agent decide, what does it see, and how do I configure or replace it? |
 | [Task scheduling and dispatch](task-scheduling.md) | In what order do tasks run, how do dependency payloads reach them, and what happens on retry, approval, or abort? |
 | [Execution routing](execution-routing.md) | Should an automatic `runTeam()` call use one agent or a coordinator-built team plan? |

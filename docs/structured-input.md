@@ -133,7 +133,8 @@ Returning `messages` replaces the complete input. If the hook also changes
 user message's text blocks with one text block. Non-text blocks keep their
 relative order. Hook inputs and execution messages are copies, so a hook rewrite
 does not mutate caller-owned data or the original user turn stored by
-`Agent.prompt()`.
+`Agent.prompt()`. That history is in memory. An experimental
+[session](sessions.md) keeps it in a file and goes on after a restart.
 
 ## Progress and online evaluation
 

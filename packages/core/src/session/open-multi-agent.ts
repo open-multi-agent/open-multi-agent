@@ -1,8 +1,9 @@
 /**
  * @fileoverview The way in to sessions.
  *
- * Experimental and internal: not exported from the package yet. It shares its
- * name with the orchestrator it is meant to replace, and nothing else.
+ * Experimental. Programs get it from `@open-multi-agent/core/next`, where a `store`
+ * is the name of a file. It shares its name with the orchestrator in the main entry
+ * point, and nothing else.
  */
 
 import { randomUUID } from 'node:crypto'

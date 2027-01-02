@@ -373,6 +373,28 @@
       "featuredOrder": 4
     },
     {
+      "id": "session-approval",
+      "path": "patterns/session-approval.ts",
+      "title": "Session with Approval",
+      "description": "No-key conversation that stays open: a letter waits for a person across a restart and is sent once. Experimental.",
+      "section": "goal",
+      "goal": "production-controls",
+      "capabilities": ["multi-turn", "tool-gating", "custom-tools"],
+      "format": "script",
+      "level": "intermediate"
+    },
+    {
+      "id": "session-steps",
+      "path": "patterns/session-steps.ts",
+      "title": "Session with a List of Steps",
+      "description": "No-key list of steps for three agents that goes on after a restart without doing anything twice. Experimental.",
+      "section": "goal",
+      "goal": "production-controls",
+      "capabilities": ["task-dependencies", "parallel-execution"],
+      "format": "script",
+      "level": "intermediate"
+    },
+    {
       "id": "eval-offline-regression",
       "path": "patterns/eval-offline-regression.ts",
       "title": "Offline Evaluation Regression",

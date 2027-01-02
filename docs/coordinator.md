@@ -1,6 +1,6 @@
 # Coordinator
 
-`runTeam(team, goal)` is the only entry point that plans. It builds a temporary agent named `coordinator`, asks it to turn the goal into a task DAG, hands that DAG to the scheduler, and afterwards asks the same configuration to write a final answer from the completed task outputs. This page covers what the coordinator decides, what it is allowed to see, how to configure or replace it, and the paths that skip it entirely.
+`runTeam(team, goal)` is the only entry point that plans. It builds a temporary agent named `coordinator`, asks it to turn the goal into a task DAG, hands that DAG to the scheduler, and afterwards asks the same configuration to write a final answer from the completed task outputs. This page covers what the coordinator decides, what it is allowed to see, how to configure or replace it, and the paths that skip it entirely. In an experimental [session](sessions.md#a-goal-for-a-team), its place is taken by the `lead`, an agent of your own that can be talked to while the steps are done.
 
 ## What the coordinator does, and what it does not
 
