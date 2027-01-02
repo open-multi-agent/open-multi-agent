@@ -413,6 +413,11 @@ export class LiveSession implements Session {
             void this.#asks.resume()
           },
         })
+      } catch (error) {
+        // Whoever has given it up believes that it stops. So the session must not go on without a word,
+        // whether it is the store that has failed, or something is wrong with what was to be stored.
+        if (giveUp && !this.#closed) this.#break(asError(error))
+        throw error
       } finally {
         // Also when it could not be stored: it has to come to rest all the same.
         const calledOff = this.#sessions.callOff(jobs)
@@ -627,8 +632,8 @@ export class LiveSession implements Session {
     }
     if (known) return known
     try {
-      return await whileWanted(waiter!, signals, async () => {
-        if (!this.#works.quit(this.#mirror, waiter!)) await this.#giveUp(waiter!.id)
+      return await whileWanted(waiter!, signals, () => {
+        if (!this.#works.quit(this.#mirror, waiter!)) this.#see(this.#giveUp(waiter!.id))
       })
     } finally {
       // Nobody may hold on to it any more.
@@ -1403,7 +1408,7 @@ export class LiveSession implements Session {
       awake: (kept) => this.#atRest(kept) ? this.#awake(kept) : undefined,
       goOn: (atRest) => atRest ? this.#goOnNow() : this.#kick(),
       mayWork: () => !this.#closing && !this.#broken && this.#holds === 0,
-      stop: (giveUp) => this.#stop(giveUp),
+      stop: (giveUp) => this.#see(this.#stop(giveUp)),
       withdrawn: (ids, note) => this.#withdrawn(ids, note),
       isLed: () => this.#agents !== undefined,
       isBusy: (kept) => this.#wordsLeft(kept) || kept.work.length > 0,

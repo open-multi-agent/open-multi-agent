@@ -73,7 +73,7 @@ export interface ListsHost {
   /** Nothing keeps the session from working. */
   mayWork(): boolean
   /** Stop the session, because there is something that nobody wants any more, unless there is nothing left of that. */
-  stop(giveUp: (kept: Mirror) => GivenUp | undefined): Promise<unknown>
+  stop(giveUp: (kept: Mirror) => GivenUp | undefined): void
   /** See {@link Asks.withdrawal}. */
   withdrawn(ids: readonly string[], note: string): Change
   /** Somebody leads the team, and is told what comes of the lists. */
@@ -274,12 +274,12 @@ export class Lists {
       throw error
     }
     if (known) return known
-    return whileWanted(waiter!, signals, async () => {
+    return whileWanted(waiter!, signals, () => {
       // Somebody else who waits for it, or for what the lead does with it, still wants it, so only this one is told that it is not done.
       if (this.#waiters.some((other) => other !== waiter && other.round === waiter!.round && other.why === undefined)
         || (waiter!.round === this.#round && this.host.isNeeded(this.host.kept()))) return this.#settling(waiter!.why!, [waiter!])()
       // Another one may have taken its place while it was coming to rest, and that is for somebody else.
-      await this.host.stop((kept) => waiter!.round === this.#round ? this.givenUp(kept) : undefined)
+      this.host.stop((kept) => waiter!.round === this.#round ? this.givenUp(kept) : undefined)
     })
   }
 

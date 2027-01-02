@@ -640,7 +640,7 @@ function waitingFor(
  * closed, or cannot store anything, it goes on without them, and they ask again.
  */
 export async function whileWanted<T>(
-  waiter: Waiting<T>, signals: readonly AbortSignal[], giveUp: () => Promise<unknown>,
+  waiter: Waiting<T>, signals: readonly AbortSignal[], giveUp: () => void,
 ): Promise<T> {
   let fail!: (why: Error) => void
   const left = new Promise<never>((_resolve, reject) => { fail = reject })
@@ -653,7 +653,7 @@ export async function whileWanted<T>(
       return fail(why)
     }
     waiter.why = why
-    giveUp().catch(() => {})
+    giveUp()
   }
   if (reasonOf(signals)) aborted()
   else for (const signal of signals) signal.addEventListener('abort', aborted)

@@ -15,6 +15,8 @@ const RUNS = Number(process.env['OMA_SESSION_RUNS'] ?? 2)
 /** In each run. */
 const ROUNDS = 200
 const KILLS = 10
+/** One less than it takes for a session to wait until somebody says to go on. */
+const KILLS_IN_A_ROUND = 4
 
 /** Tokens. A round has up to 700, so there is a summary every few rounds. */
 const LIMIT = 2_000
@@ -42,9 +44,10 @@ async function oneRun(name: string) {
   // By what has happened and not by the clock, or a slow machine would be killed
   // while it still starts, every time.
   let strike: (() => void) | undefined
+  let inThisRound = 0
   const inAMoment = (ms: number): void => {
     const now = strike
-    if (now) setTimeout(now, Math.random() * ms)
+    if (now && inThisRound < KILLS_IN_A_ROUND) setTimeout(now, Math.random() * ms)
   }
   /** Requests for summaries by their number, and how many kills they can be put down to. */
   const asked: string[] = []
@@ -79,12 +82,14 @@ async function oneRun(name: string) {
     strike = kills < KILLS ? () => {
       strike = undefined
       kills++
+      inThisRound++
       void program.kill()
     } : undefined
     try {
       for (; round <= ROUNDS; round++) {
         await program.call('say', `round ${round}, ${filler}`, { id: `m-${round}` })
         expect((await atRest(program)).doing).toBe('idle')
+        inThisRound = 0
       }
       strike = undefined
       await program.call('close')
