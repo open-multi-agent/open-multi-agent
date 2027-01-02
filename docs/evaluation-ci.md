@@ -105,6 +105,12 @@ and `limit: 1`, while `baseline_mismatch` uses `actual: 1` and `limit: 0`.
 `insufficient_samples` uses the available sample count as `actual` and the
 required count as `limit`.
 
+A report with `aborted: true` that is missing samples always fails, because the
+scores cover only the part that ran. The failure is `insufficient_samples`
+without scorer coordinates: `actual` counts the case/repeat samples that have
+records, and `limit` is `caseCount * repeats`. A run aborted after its last
+sample started is complete and is judged normally.
+
 A baseline is an ordinary JSON `EvalRunReport`, not a second file format. The
 recommended workflow is:
 

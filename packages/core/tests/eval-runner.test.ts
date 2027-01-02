@@ -225,7 +225,7 @@ describe('runEvalSet', () => {
     const controller = new AbortController()
     const set = defineEvalSet({
       name: 'abort', version: '1',
-      cases: Array.from({ length: 5 }, (_, index) => ({ id: String(index), input: index })),
+      cases: Array.from({ length: 5 }, (_, index) => ({ id: String(index), input: index, expected: index })),
     })
     let calls = 0
     const report = await runEvalSet(set, async (input) => {
@@ -239,6 +239,13 @@ describe('runEvalSet', () => {
     expect(report.aborted).toBe(true)
     expect(report.records).toHaveLength(1)
     expect(report.records[0]?.caseId).toBe('0')
+    expect(report.aggregates[0]?.avg).toBe(1)
+    expect(evaluateGate(report, {
+      schemaVersion: 1,
+      thresholds: [{ scorer: 'exact', metric: 'avg', min: 1 }],
+    }).failures).toEqual([
+      expect.objectContaining({ kind: 'insufficient_samples', actual: 1, limit: 5 }),
+    ])
   })
 
   it.each([0.1, 0.7])('keeps repeated scores of %s on the inclusive gate boundary', async (score) => {
