@@ -48,6 +48,7 @@ import {
   toOpenAITool,
   fromOpenAICompletion,
   fromOpenAIUsage,
+  getOpenAIReasoningText,
   normalizeFinishReason,
   buildOpenAIMessageList,
   toOpenAISdkReasoningEffort,
@@ -412,6 +413,7 @@ export class CopilotAdapter implements LLMAdapter {
     const resolveToolCallSlot = createToolCallSlotResolver()
     let fullText = ''
     let fullRefusal = ''
+    let fullReasoning = ''
 
     try {
       for await (const chunk of streamResponse) {
@@ -432,6 +434,14 @@ export class CopilotAdapter implements LLMAdapter {
           fullText += delta.content
           const textEvent: StreamEvent = { type: 'text', data: delta.content }
           yield textEvent
+        }
+
+        // --- reasoning delta ---
+        const reasoningDelta = getOpenAIReasoningText(delta)
+        if (reasoningDelta.length > 0) {
+          fullReasoning += reasoningDelta
+          const reasoningEvent: StreamEvent = { type: 'reasoning', data: reasoningDelta }
+          yield reasoningEvent
         }
 
         // --- refusal delta (structured-output / safety refusals; `content` stays null) ---
@@ -502,6 +512,9 @@ export class CopilotAdapter implements LLMAdapter {
       }
 
       const doneContent: ContentBlock[] = []
+      if (fullReasoning.length > 0) {
+        doneContent.push({ type: 'reasoning', text: fullReasoning, provenance: this.name })
+      }
       if (fullText.length > 0) {
         const textBlock: TextBlock = { type: 'text', text: fullText }
         doneContent.push(textBlock)

@@ -735,5 +735,27 @@ describe('CopilotAdapter', () => {
         provenance: 'copilot',
       })
     })
+
+    it('surfaces streamed reasoning deltas as events and a ReasoningBlock in stream()', async () => {
+      globalThis.fetch = mockFetchForToken()
+      const adapter = new CopilotAdapter('gh_token')
+      mockCreate.mockResolvedValue(makeChunks([
+        { id: 'c1', model: 'gpt-4o', choices: [{ index: 0, delta: { reasoning_content: 'plan ' }, finish_reason: null }], usage: null },
+        { id: 'c1', model: 'gpt-4o', choices: [{ index: 0, delta: { reasoning_content: 'first' }, finish_reason: null }], usage: null },
+        { id: 'c1', model: 'gpt-4o', choices: [{ index: 0, delta: { content: 'Answer.' }, finish_reason: 'stop' }], usage: null },
+      ]))
+
+      const events = await collectEvents(adapter.stream([textMsg('user', 'Hi')], chatOpts()))
+
+      expect(events.filter(e => e.type === 'reasoning')).toEqual([
+        { type: 'reasoning', data: 'plan ' },
+        { type: 'reasoning', data: 'first' },
+      ])
+      const response = events.find(e => e.type === 'done')?.data as LLMResponse
+      expect(response.content).toEqual([
+        { type: 'reasoning', text: 'plan first', provenance: 'copilot' },
+        { type: 'text', text: 'Answer.' },
+      ])
+    })
   })
 })
