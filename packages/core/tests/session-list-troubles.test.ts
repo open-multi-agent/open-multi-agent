@@ -13,7 +13,7 @@ import { MemorySessionStore } from '../src/session/memory-store.js'
 import { OpenMultiAgent } from '../src/session/open-multi-agent.js'
 import { SessionStoreError, type StoredSession } from '../src/session/store.js'
 import { SessionError, type Ask, type Decision, type ListResult, type Session, type SessionEvent, type StepStands, type Team, type TeamAgent, type TeamSession, type Tool } from '../src/session/types.js'
-import { agentFor, answer, atRest, shape, stored, tool, until, use, type Answer, type Model } from './helpers/session-kit.js'
+import { agentFor, answer, atRest, countingFetch, shape, stored, tool, until, use, type Answer, type Model } from './helpers/session-kit.js'
 import { gate, useLab } from './helpers/session-lab.js'
 import { Program, World } from './helpers/session-lives.js'
 import { scripted, whole } from './helpers/session-screen.js'
@@ -266,10 +266,11 @@ describe('a list that is stopped', () => {
   })
 
   it('says how its steps stood and what all of it has cost, also when the session is started over', async () => {
+    const counting = countingFetch()
     const llm = await model(({ step: of }) => of === 'B' ? 'silence' : answer(`did ${of}`))
-    const release = lab.program().openSession('release', teamOf(llm))
+    const release = lab.program().openSession('release', teamOf(llm, { fetch: counting.fetch }))
     const result = release.do([step('A'), step('B', { dependsOn: ['A'] })])
-    await until('B is asked', () => llm.requests.length === 2)
+    await until('the provider is at work for B', () => counting.responses === 2)
     await release.startOver()
     const { ok, steps, tokens } = await result
     expect([ok, stands(steps), tokens.output_tokens]).toEqual([false, 'A done, B working', cost(1).output_tokens])
