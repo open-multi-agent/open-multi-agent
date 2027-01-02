@@ -934,8 +934,7 @@ describe('a session that steps have sent out, and that says something for no job
     hold.open()
     expect(await goal).toMatchObject({ ok: true })
     expect(await answers(chat)).toContain('I hear it')
-    // It was told once, and not to finish without that.
-    expect((await kinds(chat)).filter((kind) => kind === 'nudge')).toEqual([])
+    expect((await reports(chat)).find(({ from }) => from === 'a/eye')).toMatchObject({ words: 'seen by both', opens: true })
   })
 })
 
