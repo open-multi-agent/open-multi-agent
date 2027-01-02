@@ -500,6 +500,21 @@ describe('the lead and the steps apart', () => {
     expect(await chat.do('go', { id: 'g' })).toMatchObject({ ok: true, output: 'end' })
   })
 
+  it('cannot go on without somebody who is to do a step, and does when the goal is handed in again with everybody there', async () => {
+    const llm = await model((last) => last === 'go' ? start({ id: 'a' }, { id: 'b', assignee: 'judge', dependsOn: ['a'] }) : answer(over(last) ? 'end' : 'begun'),
+      () => askedFor(llm, 'a') === 1 ? 'silence' : answer('made it'))
+    const everybody = team(llm)
+    const first = lab.program()
+    first.openSession('a', everybody).do('go', { id: 'g' }).catch(() => {})
+    await until('a is at work', () => askedFor(llm, 'a') === 1)
+    await first.close()
+    const second = lab.program()
+    expect(await second.openSession('a', { agents: everybody.agents.slice(0, 1) }).do('go', { id: 'g' })).toMatchObject({ ok: false, error: { message: expect.stringContaining('judge') } })
+    await second.close()
+    expect(await lab.program().openSession('a', everybody).do('go', { id: 'g' })).toMatchObject({ ok: true, output: 'end' })
+    expect([askedFor(llm, 'a'), askedFor(llm, 'b')]).toEqual([2, 1])
+  })
+
   it('does not hear of what the steps have sent out until somebody speaks', async () => {
     const llm = await model((last) => last === 'go' ? start({ id: 'a' }) : answer(over(last) ? 'end' : 'begun'),
       (last) => last.includes('do a') && !last.includes('sent') ? use(['send', {}]) : answer(last.includes('look') ? 'seen' : 'made a'))
