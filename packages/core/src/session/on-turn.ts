@@ -82,7 +82,7 @@ export function textOf(message: LLMMessage | undefined): string {
 
 /** Turns are counted from these entries on. */
 function countsAnew(entry: StoredEntry): boolean {
-  return entry.kind === 'said' || entry.kind === 'halt' || (entry.detail?.['opens'] === true && !fromBackground(entry))
+  return entry.kind === 'said' || entry.kind === 'halt' || (entry.detail?.['opens'] === true && !fromNobody(entry))
 }
 
 /**
@@ -92,6 +92,16 @@ function countsAnew(entry: StoredEntry): boolean {
  */
 export function fromBackground({ detail }: NewEntry): boolean {
   return detail?.['from'] !== undefined
+}
+
+/** The same of what has come of a list of steps, which the lead may have handed in itself. */
+export function fromNobody(line: NewEntry): boolean {
+  return fromBackground(line) || isOfList(line)
+}
+
+/** What came of a list, or where it stands. With an `id`, only of that one. */
+export function isOfList({ kind, detail }: NewEntry, id?: string): boolean {
+  return kind !== 'steps' && detail?.['steps'] !== undefined && (id === undefined || detail['steps'] === id)
 }
 
 /** The number of the last turn, from a history that is read from its newest entry back. */

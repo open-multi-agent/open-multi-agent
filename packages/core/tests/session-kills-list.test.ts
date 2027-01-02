@@ -148,7 +148,8 @@ async function oneRun(name: string, forgets: boolean): Promise<Tally> {
   const settled = await asked(at.file)
   for (const one of ['main', 'main/reader of contract', 'main/prices']) {
     const { queue, loop, asks, acts, record, history, list } = await stored(at.file, one)
-    expect([queue, loop, asks, acts, record.crashes, record.work, list?.state], `${name}: ${one}`).toEqual([[], undefined, [], [], 0, undefined, one === 'main' ? 'done' : undefined])
+    // What the lead is to know once somebody speaks to it stays there.
+    expect([queue.filter(({ kind }) => kind !== 'note'), loop, asks, acts, record.crashes, record.work, list?.state], `${name}: ${one}`).toEqual([[], undefined, [], [], 0, undefined, one === 'main' ? 'done' : undefined])
     spent += record.spent.input_tokens + record.spent.output_tokens
     answers += history.filter(({ kind }) => kind === 'answer').length
     const calls = history.filter(({ kind }) => kind === 'tool').map(({ detail }) => detail as {

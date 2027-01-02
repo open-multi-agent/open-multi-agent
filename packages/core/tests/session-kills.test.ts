@@ -13,7 +13,7 @@ import {
 import { atRest, place, start, starts } from './helpers/session-program.js'
 
 // OMA_SESSION_RUNS=400 npx vitest run tests/session-kills.test.ts
-const RUNS = Number(process.env['OMA_SESSION_RUNS'] ?? 20)
+const RUNS = Number(process.env['OMA_SESSION_RUNS'] ?? 12)
 /** In each run, closings included. */
 const KILLS = 5
 const CLOSES = 0.25

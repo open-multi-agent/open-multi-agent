@@ -73,6 +73,10 @@ export interface Work extends NewWork {
   readonly jobs: readonly Job[]
   /** The model has been told to finish it with what it has. Until it has something else to wait for, what it says next is the last of it. */
   readonly nudged?: boolean
+  /** The list of steps that was begun for it, until the model has heard what came of that. */
+  readonly list?: string
+  /** It is to have steps, but others were under way. The model is told when there is room. */
+  readonly behind?: true
 }
 
 /** What the receipt of its id says about it. That of other words says nothing. */
@@ -121,9 +125,20 @@ export function workReceiptOf(receipt: Receipt | undefined): WorkReceipt | undef
 }
 
 /** The line has the model speak about something that the work waits for, or about nothing being left of that. */
-export function isAbout({ id, asks, jobs }: Work, { kind, detail = {} }: NewEntry): boolean {
+export function isAbout({ id, asks, jobs, list }: Work, { kind, detail = {} }: NewEntry): boolean {
   return kind !== 'note' && (asks.includes(detail['askId'] as string) || detail['about'] === id
-    || jobs.some(({ session, key }) => session === detail['from'] && (detail['jobs'] as readonly string[] | undefined)?.includes(key)))
+    || (list !== undefined && detail['steps'] === list)
+    || jobs.some((job) => isFrom(job, { kind, detail })))
+}
+
+/** It says that steps can be started now, which is not so any more when somebody else has. */
+export function isOfRoom({ kind, detail }: NewEntry): boolean {
+  return kind === 'nudge' && detail?.['room'] === true
+}
+
+/** A session reports about this that it was sent out to do. */
+export function isFrom({ session, key }: Job, { detail }: NewEntry): boolean {
+  return session === detail?.['from'] && (detail['jobs'] as readonly string[] | undefined)?.includes(key) === true
 }
 
 // ---------------------------------------------------------------------------
@@ -164,6 +179,8 @@ export interface GivenUp {
   readonly doing: readonly string[]
   /** What others are to do for it. */
   readonly jobs: readonly Job[]
+  /** The steps at hand are for nothing else. */
+  readonly list?: boolean
   /** The session has something else to do, and goes on with this. Left out, it stops. */
   readonly drop?: WorkChange
   /** The round at hand was about nothing else, so it ends here. */
@@ -174,6 +191,11 @@ export interface GivenUp {
 export interface AtRest {
   /** Settles once what people have agreed to, which is not disturbed by that, is done as well. */
   readonly over: Promise<unknown>
+}
+
+/** The list of steps is not over. It may stand still until somebody says to go on, and is at hand all the same. */
+export function isAtHand(list: Mirror['list']): boolean {
+  return list !== undefined && list.state !== 'done' && list.state !== 'ended'
 }
 
 /** A tool has others do something. */
@@ -310,8 +332,18 @@ export class Works {
   /** The model is told these lines. From here on the round is about the work in them, and about the work they report on. */
   takeUp(kept: Mirror, lines: readonly NewEntry[]): readonly Work[] {
     return [
-      ...kept.work.map((one) => !lines.some((line) => isAbout(one, line)) ? one
-        : { ...one, inHand: true, ...(lines.some(({ detail }) => detail?.['about'] === one.id) ? { nudged: true } : {}) }),
+      ...kept.work.map((one) => {
+        if (!lines.some((line) => isAbout(one, line))) return one
+        const { list, behind, ...rest } = one
+        // A note only says where the list stands.
+        const heard = lines.some(({ kind, detail }) => kind !== 'note' && list !== undefined && detail?.['steps'] === list)
+        const nudged = lines.some(({ detail }) => detail?.['about'] === one.id)
+        return {
+          ...rest, inHand: true,
+          ...(list !== undefined && !heard ? { list } : {}),
+          ...(nudged ? { nudged } : behind ? { behind } : {}),
+        }
+      }),
       ...lines.flatMap((line) => {
         const begun = newWorkOf(line)
         return begun ? { ...begun, inHand: true, asks: [], jobs: [] } : []
@@ -334,7 +366,7 @@ export class Works {
   }
 
   #waitFor(
-    work: readonly Work[], what: { readonly asks?: readonly string[]; readonly jobs?: readonly Job[] }, checked: boolean,
+    work: readonly Work[], what: Partial<Pick<Work, 'asks' | 'jobs' | 'list'>>, checked: boolean,
   ): readonly Work[] {
     if (checked && !work.some(({ inHand }) => inHand)) {
       return [...work, { id: randomUUID(), words: '', before: this.host.spent(), inHand: true, asks: [], jobs: [], ...what }]
@@ -355,6 +387,57 @@ export class Works {
       ...(same ? {} : { change: { state: { work } } }),
       for: kept.work.filter((one) => its(one) && this.#matters(kept, one)).map(({ id }) => id),
     }
+  }
+
+  /**
+   * The lead has begun with this list, or goes on with it, in the round under way or by
+   * what somebody has agreed to in `ask`. Work that waited for the list before it goes
+   * along, because this is what becomes of that. But not when it is for another piece of
+   * work, and then it is as with any other words that come in between.
+   */
+  waitForList({ work, list: before }: Mirror, list: string, { ask, checked }: { readonly ask?: string; readonly checked: boolean }): readonly Work[] {
+    const its = (one: Work): boolean => ask === undefined ? one.inHand : one.asks.includes(ask)
+    const waited = (one: Work): boolean => one.list !== undefined && one.list === before?.id && isAtHand(before)
+    if (!work.some(its) && !work.some(waited)) return ask === undefined ? this.#waitFor(work, { list }, checked) : work
+    const other = before?.id !== list && work.some((one) => its(one) && !waited(one) && this.isWanted(one))
+    return work.flatMap((one) => {
+      if (!its(one) && !waited(one)) return one
+      const { nudged: _nudged, behind: _behind, ...rest } = one
+      return its(one) || !other ? { ...rest, list } : []
+    })
+  }
+
+  /**
+   * The lead wanted to begin with a list while this other one is under way. So that is
+   * still to come for the work that it was for, which does not end before. Nothing when
+   * nobody waits for any such work.
+   */
+  waitForRoom({ work }: Mirror, list: string, ask?: string): readonly Work[] | undefined {
+    const its = (one: Work): boolean => (ask === undefined ? one.inHand : one.asks.includes(ask)) && this.isWanted(one)
+    if (!work.some(its)) return undefined
+    return work.map((one) => {
+      const { nudged: _nudged, ...rest } = one
+      // What is waiting for that list itself is told of its end anyway.
+      return its(one) && one.list !== list ? { ...rest, behind: true } : one
+    })
+  }
+
+  /** What it wanted steps for has come of others already. */
+  needsNoRoom({ work }: Mirror, ask?: string): readonly Work[] {
+    return work.map((one) => {
+      const { behind, ...rest } = one
+      return behind && (ask === undefined ? one.inHand : one.asks.includes(ask)) ? rest : one
+    })
+  }
+
+  /** Somebody wants something that the steps at hand are for. */
+  needsList(kept: Mirror): boolean {
+    return kept.list !== undefined && kept.work.some((one) => one.list === kept.list!.id && this.#matters(kept, one))
+  }
+
+  /** What is still at hand although somebody has said something new: that whose steps are not over. */
+  stillAtHand({ work, list }: Mirror): readonly Work[] {
+    return isAtHand(list) ? work.filter((one) => one.list === list!.id).map((one) => one.inHand ? { ...one, inHand: false } : one) : []
   }
 
   // -------------------------------------------------------------------------
@@ -403,10 +486,11 @@ export class Works {
   /**
    * Nobody wants this one any more. What goes with that, unless it is over already. A
    * round that is about nothing else ends with it. Then the session goes on with what
-   * else there is to do, or stops when that is nothing.
+   * else there is to do, or stops when that is nothing. `awaited`: the program waits
+   * for the list at hand as well.
    */
-  giveUp(kept: Mirror, id: string, atRest: boolean): GivenUp | undefined {
-    const { asks, work, queue, loop } = kept
+  giveUp(kept: Mirror, id: string, atRest: boolean, awaited: boolean): GivenUp | undefined {
+    const { asks, work, queue, loop, list } = kept
     const one = work.find((other) => other.id === id)
     const line = queue.find((item) => newWorkOf(item)?.id === id)
     const gone = one ?? (line && newWorkOf(line))
@@ -415,7 +499,8 @@ export class Works {
     const next = queue.filter((item) => item !== line && item.kind !== 'note')
     /** Nothing but this has the model go on from where it is. Before it has begun, that is when the session was at rest until it was handed in. */
     const alone = !atRest && (one === undefined ? opens(line!) : loop === undefined || (one.inHand && !others.some(({ inHand }) => inHand)))
-    const goesOn = others.length > 0 || next.some((item) => one === undefined || !isAbout(one, item))
+    const ends = !awaited && one?.list !== undefined && one.list === list?.id && isAtHand(list) && !others.some((other) => other.list === list!.id)
+    const goesOn = others.length > 0 || (list?.state === 'working' && !ends) || next.some((item) => one === undefined || !isAbout(one, item))
     const endsRound = alone && goesOn && loop !== undefined
     const doing = one?.asks.filter((ask) => asks.get(ask)?.state === 'doing') ?? []
     return {
@@ -424,6 +509,7 @@ export class Works {
       // Whoever does what a person has agreed to may need them.
       jobs: one?.jobs.filter((job) => !others.some(({ jobs }) => jobs.some((other) => isSame(job, other)))
         && !doing.some((ask) => job.key === jobKey.call(ask))) ?? [],
+      ...(ends ? { list: true } : {}),
       // When it stops, whoever has handed it in may still want it after all.
       ...(alone && !goesOn ? {} : {
         endsRound,
@@ -505,16 +591,19 @@ export class Works {
   /**
    * Somebody waits for an answer, and nothing is left that would make the model
    * speak about it again. What a person withdraws or stops does not wake it, because
-   * that person knows. Whoever waits may be somebody else.
+   * that person knows. Whoever waits may be somebody else. There is only room for the
+   * steps of one at a time, so each of those is told once the last one has had its turn.
    */
   stuck(kept: Mirror): readonly Work[] {
-    return kept.work.filter((one) => this.isWanted(one) && !one.inHand && !this.#waits(kept, one))
+    const taken = kept.work.some(({ inHand }) => inHand) || kept.queue.some(isOfRoom)
+    return kept.work.filter((one) => this.isWanted(one) && !one.inHand && !this.#waits(kept, one) && !(one.behind && taken))
   }
 
   /** Something is still to come that has the model speak about it once more. */
-  #waits({ asks, queue }: Mirror, one: Work): boolean {
-    return one.asks.some((id) => asks.has(id)) || one.jobs.some((job) => this.host.busy(job))
-      || queue.some((line) => isAbout(one, line))
+  #waits({ asks, queue, list }: Mirror, one: Work): boolean {
+    return (one.list !== undefined && one.list === list?.id && isAtHand(list))
+      || (one.behind === true && list?.state === 'working' && this.isWanted(one))
+      || one.asks.some((id) => asks.has(id)) || one.jobs.some((job) => this.host.busy(job)) || queue.some((line) => isAbout(one, line))
   }
 
   /**
@@ -524,7 +613,7 @@ export class Works {
    */
   #knowsAll(kept: Mirror, one: Work): boolean {
     return !this.#waits(kept, one) && (one.nudged === true || !this.isWanted(one)
-      || !(kept.queue.some(({ detail }) => one.asks.includes(detail?.['askId'] as string))
+      || !(one.behind === true || kept.queue.some(({ detail }) => one.asks.includes(detail?.['askId'] as string))
         // A tool hears by itself what has come of what it has others do.
         || one.jobs.some((job) => job.key.startsWith(jobKey.words('')) && this.host.isStopped(job))))
   }
@@ -551,7 +640,7 @@ function waitingFor(
  * closed, or cannot store anything, it goes on without them, and they ask again.
  */
 export async function whileWanted<T>(
-  waiter: Waiting<T>, signals: readonly AbortSignal[], giveUp: () => Promise<unknown>,
+  waiter: Waiting<T>, signals: readonly AbortSignal[], giveUp: () => void,
 ): Promise<T> {
   let fail!: (why: Error) => void
   const left = new Promise<never>((_resolve, reject) => { fail = reject })
@@ -564,7 +653,7 @@ export async function whileWanted<T>(
       return fail(why)
     }
     waiter.why = why
-    giveUp().catch(() => {})
+    giveUp()
   }
   if (reasonOf(signals)) aborted()
   else for (const signal of signals) signal.addEventListener('abort', aborted)

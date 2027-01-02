@@ -55,7 +55,7 @@ describe('a list of steps', () => {
     const history = await whole(release)
     expect(history[0]).toEqual({ id: expect.any(Number), at: expect.any(Number), kind: 'steps', steps })
     expect((await lines(release)).sort()).toEqual([
-      'changes: answer did Find the changes', 'notes: answer did Write the notes', 'plan: answer did Write the plan', 'steps changes, plan, notes',
+      'changes: answer did Find the changes', expect.stringMatching(/^note All steps are done\./), 'notes: answer did Write the notes', 'plan: answer did Write the plan', 'steps changes, plan, notes',
     ])
   })
 
@@ -82,7 +82,7 @@ describe('a list of steps', () => {
       'usage', 'working: A working, B waiting (A work)', 'progress work: half', 'entry tool work: done', 'working: A working, B waiting',
       'usage', 'entry answer did A', 'step A done', 'working: A done, B waiting',
       'step B working', 'working: A done, B working',
-      'usage', 'entry answer did B', 'step B done', 'answer did B', 'idle: A done, B done',
+      'usage', 'entry answer did B', expect.stringMatching(/^entry note All steps are done\./), 'step B done', 'answer did B', 'idle: A done, B done',
     ])
   })
 
@@ -141,15 +141,19 @@ describe('a list of steps', () => {
     expect((await release.state()).steps?.[0]).not.toHaveProperty('retryAt')
   })
 
-  it('has nobody who listens', async () => {
+  it('has nobody who listens when no agent of the team could', async () => {
     const llm = await model()
-    const release = lab.program().openSession('release', teamOf(llm))
+    const outside: Team = { agents: [{ name: 'x', backend: { kind: 'claude-code' } }] }
+    const oma = lab.program()
+    const release = oma.openSession('release', outside)
     for (const words of [() => release.say('hello'), () => release.note('hello'), () => release.do('hello', { id: 'w' }), () => release.do([{ type: 'text', text: 'hello' }])]) {
       await expect(words()).rejects.toMatchObject({ code: 'SESSION_NOBODY_LISTENS' })
     }
     expect(await whole(release)).toEqual([])
     // That id is still to be had.
-    expect(await release.do([step('A')], { id: 'w' })).toMatchObject({ ok: true })
+    await release.close()
+    const led = oma.openSession('release', teamOf(llm))
+    expect(await led.do([step('A')], { id: 'w' })).toMatchObject({ ok: true })
   })
 
   it('is refused as a whole when something is wrong with it, and nothing of it is stored', async () => {
@@ -365,7 +369,7 @@ describe('a list that is not done', () => {
     expect(askedAbout(llm)).toEqual(['A', 'B'])
   })
 
-  it('belongs to a team, and a conversation to an agent', async () => {
+  it('belongs to a team, and a conversation can be given one', async () => {
     const llm = await lab.model((messages) => messages.length > 0 ? 'silence' : 'silence')
     const first = lab.program()
     const talk = first.openSession('talk', agentFor(llm))
@@ -375,8 +379,21 @@ describe('a list that is not done', () => {
     expect(() => first.openSession('talk', teamOf(llm))).toThrow(expect.objectContaining({ code: 'SESSION_AGENT_UNSUPPORTED' }))
     await first.close()
     const oma = lab.program()
-    await expect(oma.openSession('talk', teamOf(llm)).state()).rejects.toMatchObject({ code: 'SESSION_AGENT_UNSUPPORTED', message: expect.stringContaining('opened with its agent') })
+    expect(await oma.openSession('talk', teamOf(llm)).state()).toMatchObject({ doing: 'working' })
     await expect(oma.openSession('release', agentFor(llm)).state()).rejects.toMatchObject({ code: 'SESSION_AGENT_UNSUPPORTED', message: expect.stringContaining('opened with its team') })
+  })
+
+  it('is not for a conversation with one agent, which says what to do instead', async () => {
+    const llm = await lab.model(() => answer('hello'))
+    const talk = lab.program().openSession('talk', agentFor(llm))
+    // The types say so already, but not to everybody.
+    const hand = (given: unknown): Promise<unknown> => talk.do(given as string)
+    for (const given of [[step('A')], [{ title: 'A' }], [step('A'), { type: 'text', text: 'hello' }]]) {
+      await expect(hand(given)).rejects.toMatchObject({ code: 'SESSION_AGENT_UNSUPPORTED', message: expect.stringMatching(/one agent, and cannot do a list of steps\. Open a session with a team/) })
+    }
+    await expect(hand([{ text: 'hello' }])).rejects.toThrow('must be a content block')
+    expect([await whole(talk), llm.requests.length]).toEqual([[], 0])
+    expect(await hand([{ type: 'text', text: 'hello' }])).toMatchObject({ ok: true, output: 'hello' })
   })
 })
 

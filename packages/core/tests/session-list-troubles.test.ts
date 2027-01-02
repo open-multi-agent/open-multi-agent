@@ -313,6 +313,47 @@ describe('a list that is stopped', () => {
   })
 })
 
+describe('when what goes with giving something up is refused by the store', () => {
+  /** Says so once, as it does when the engine itself has made a mistake. */
+  class Refusing extends MemorySessionStore {
+    refuses = false
+    override async commit(...args: Parameters<MemorySessionStore['commit']>): ReturnType<MemorySessionStore['commit']> {
+      if (this.refuses) {
+        this.refuses = false
+        throw new SessionStoreError('SESSION_STORE_INVALID', 'There is no such ask.')
+      }
+      return super.commit(...args)
+    }
+  }
+
+  it.each(['a list', 'a piece of work'])('the session says so and comes to rest, and does not go on with %s without a word', async (what) => {
+    const store = new Refusing()
+    const signals: AbortSignal[] = []
+    const work = tool('work', (_input, { abortSignal }) => {
+      signals.push(abortSignal!)
+      return until('it is told to stop', () => abortSignal!.aborted)
+    })
+    const llm = await lab.model(() => use(['work']))
+    const oma = lab.program({}, { store })
+    const unwanted = new AbortController()
+    const options = { abortSignal: unwanted.signal }
+    const errors: string[] = []
+    const watched = <S extends Session>(session: S): S => {
+      session.on((event) => { if (event.type === 'error') errors.push(event.error.message) })
+      return session
+    }
+    const list = what === 'a list' ? watched(oma.openSession('a', teamOf(llm, { customTools: [work] }))) : undefined
+    const chat = list ?? watched(oma.openSession('a', agentFor(llm, { customTools: [work] })))
+    const result = list ? list.do([step('A')], options) : chat.do('go', options)
+    await until('the tool is at work', () => signals.length === 1)
+    store.refuses = true
+    unwanted.abort(new Error('not wanted'))
+    expect(await result).toMatchObject({ ok: false, error: { message: 'not wanted' } })
+    await sleep(20)
+    expect([errors, (await chat.state()).doing, signals.map(({ aborted }) => aborted)]).toEqual([['There is no such ask.'], 'failed', [true]])
+  })
+})
+
 describe('a list that another one comes after while it is still coming to rest', () => {
   /** Step A works until `open` is called, whatever it is told. */
   async function stopping(signal?: AbortSignal, next = step('Z'), ofNext?: AbortSignal) {
@@ -343,7 +384,8 @@ describe('a list that another one comes after while it is still coming to rest',
     const { release, second, open } = await stopping(undefined, step('A', { description: 'do it another way' }))
     open()
     expect(await second).toMatchObject({ ok: true, output: 'did do it another way' })
-    expect((await whole(release)).map(({ kind }) => kind)).toEqual(['steps', 'stopped', 'tool', 'steps', 'answer'])
+    // The note is for whoever leads the team.
+    expect((await whole(release)).map(({ kind }) => kind)).toEqual(['steps', 'stopped', 'tool', 'steps', 'answer', 'note'])
   })
 
   it('has none of what it did told to a step of the other one that has the same name, and is done over', async () => {

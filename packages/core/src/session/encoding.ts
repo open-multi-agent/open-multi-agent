@@ -328,7 +328,7 @@ export function encodeChange(change: SessionChange, now: number): EncodedChange 
 }
 
 function encodeList(list: ListRecord): EncodedList {
-  return { unfinished: list.state === 'done' ? 0 : 1, value: encode(list, 'list') }
+  return { unfinished: list.state === 'done' || list.state === 'ended' ? 0 : 1, value: encode(list, 'list') }
 }
 
 function encodeSteps(steps: readonly StepRecord[]): readonly EncodedStep[] {

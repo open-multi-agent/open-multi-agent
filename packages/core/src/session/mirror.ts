@@ -45,8 +45,12 @@ export function together(...changes: readonly (Change | undefined)[]): Change {
   return changes.reduce<Change>((all, change = {}) => {
     const lists = Object.entries(change).filter(([, value]) => Array.isArray(value))
       .map(([name, value]) => [name, [...(all[name as keyof Change] as unknown[] | undefined ?? []), ...value as unknown[]]])
+    const merged: Change = Object.fromEntries(lists)
     return {
-      ...all, ...change, ...Object.fromEntries(lists), ...(all.state || change.state ? { state: { ...all.state, ...change.state } } : {}),
+      ...all, ...change, ...merged,
+      // Two of them may have the same reason to take something off the queue, and that is done once.
+      ...(merged.dequeue ? { dequeue: [...new Set(merged.dequeue)] } : {}),
+      ...(all.state || change.state ? { state: { ...all.state, ...change.state } } : {}),
     }
   }, {})
 }

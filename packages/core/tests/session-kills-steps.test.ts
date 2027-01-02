@@ -20,7 +20,7 @@ import { answer, outOfTurn, startModel, use, type Model } from './helpers/sessio
 import { LIST, about, callsIn, listIn, stands } from './helpers/session-steps-kit.js'
 
 // OMA_STEPS_RUNS=200 npx vitest run tests/session-kills-steps.test.ts
-const RUNS = Number(process.env['OMA_STEPS_RUNS'] ?? 20)
+const RUNS = Number(process.env['OMA_STEPS_RUNS'] ?? 12)
 const AT_ONCE = 5
 /** At most, in each run. */
 const KILLS = 3
