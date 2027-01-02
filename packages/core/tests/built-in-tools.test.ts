@@ -288,6 +288,19 @@ describe('file_edit', () => {
     expect(await readFile(filePath, 'utf8')).toBe(`before ${newString} after\n`)
   })
 
+  it('leaves bytes outside the match alone in a file that is not UTF-8', async () => {
+    const filePath = join(tmpDir, 'latin1.txt')
+    await writeFile(filePath, Buffer.from('caf\xe9 = 1\nna\xefve = 2\n', 'latin1'))
+
+    const result = await fileEditTool.execute(
+      { path: filePath, old_string: '= 2', new_string: '= 3' },
+      defaultContext,
+    )
+
+    expect(result.isError).toBe(false)
+    expect(await readFile(filePath)).toEqual(Buffer.from('caf\xe9 = 1\nna\xefve = 3\n', 'latin1'))
+  })
+
   it('errors on non-existent file', async () => {
     const result = await fileEditTool.execute(
       { path: join(tmpDir, 'nope.txt'), old_string: 'x', new_string: 'y' },

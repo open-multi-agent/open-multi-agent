@@ -246,6 +246,8 @@ This holds uniformly across `runAgent`, `runTeam` / `runTasks`, the `runTeam` si
 
 **Tool calls from one model turn run at the same time, except file calls on the same path.** `file_read`, `file_write`, and `file_edit` calls that name the same path run one after another in call order, so several edits to one file in one turn all apply. Behind an [`onToolCall`](#per-call-gating-with-ontoolcall) gate, the order is the one in which the gate allows them. `bash` commands and custom tools do not wait for these calls or for each other.
 
+`file_edit` matches the UTF-8 bytes of `old_string`, writes `new_string` as UTF-8, and leaves every other byte of the file as it was. Those bytes may also occur in files saved in other encodings, so it is not safe on UTF-16: a single ASCII byte can match inside a character and damage it.
+
 **Custom / runtime tools are exempt from the grant requirement** — registering them _is_ the grant. Tools passed via `customTools` or `agent.addTool()` are always available (they still respect `disallowedTools`); see [_Custom tools_](#custom-tools). **`delegate_to_agent`** (team orchestration handoff) follows the default-deny rule like any other built-in: grant it with `tools: ['delegate_to_agent']` on each agent you want to be able to delegate, and see [_Delegation with `delegate_to_agent`_](#delegation-with-delegate_to_agent) for the extra registration rule that applies to it.
 
 ### Restoring the previous "all tools" behavior
