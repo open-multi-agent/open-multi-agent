@@ -761,12 +761,13 @@ export class OpenMultiAgent {
           abortSignal = timeoutSignal
         }
       }
-      const profilePromise = Promise.resolve(profiler.profile({
+      // Async, so that a synchronous throw still disposes the merge below.
+      const profilePromise = (async () => profiler!.profile({
         goal: context.goal,
         roster: context.roster,
         ...(context.budget !== undefined ? { budget: context.budget } : {}),
         ...(abortSignal !== undefined ? { abortSignal } : {}),
-      }))
+      }))()
       const rawResult = timeoutSignal === undefined
         ? await profilePromise
         : await Promise.race([

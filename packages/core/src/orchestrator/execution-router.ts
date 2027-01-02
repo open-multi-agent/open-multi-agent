@@ -142,8 +142,10 @@ async function decideWithTimeout(
       { once: true },
     )
   })
+  // Async, so that a synchronous throw still reaches the race: otherwise nothing
+  // handles `timeout` when it rejects, and the merge is never disposed.
   return Promise.race([
-    Promise.resolve(router.decide({ ...context, abortSignal })),
+    (async () => router.decide({ ...context, abortSignal }))(),
     timeout,
   ]).finally(() => merged?.dispose())
 }
