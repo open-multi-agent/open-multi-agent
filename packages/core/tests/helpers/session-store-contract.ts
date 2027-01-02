@@ -186,6 +186,34 @@ export function runSessionStoreContractSuite(
       expect((await store.load('a'))!.record).not.toHaveProperty('budget')
     })
 
+    it('keeps the work that a session has at hand, and has something left to do when somebody can ask for it', async () => {
+      const before = { input_tokens: 5, output_tokens: 1 }
+      const work = [
+        { id: AWKWARD[2]!, named: true, words: '"plan it"', before, job: 'call c-1', inHand: true, asks: ['a-1'], shared: ['a-1'], jobs: [] },
+        { id: 'nameless', words: '"look at it"', before, inHand: false, asks: [], jobs: [{ session: 'a/b', key: 'words w-1' }] },
+      ]
+      await store.commit([{ session: 'a', state: { work } }, { session: 'b', state: { work: [work[1]!] } }, { session: 'c' }])
+      await store.commit([{ session: 'a', state: { crashes: 1 } }])
+      expect((await store.load('a'))!.record).toMatchObject({ work, crashes: 1 })
+      expect((await store.load('c'))!.record).not.toHaveProperty('work')
+      const unfinished = async (): Promise<string[]> => (await store.sessions({ unfinished: true })).map((record) => record.name)
+      expect(await unfinished()).toEqual(['a'])
+      await store.commit([{ session: 'a', state: { work: [] } }])
+      expect(await unfinished()).toEqual([])
+      expect((await store.load('a'))!.record).not.toHaveProperty('work')
+    })
+
+    it('keeps what others need not do any more, which is nothing to do for the session itself', async () => {
+      const calledOff = [{ session: `a/${AWKWARD[2]!}`, key: 'call c-1' }]
+      await store.commit([{ session: 'a', state: { calledOff } }, { session: 'b', state: { stopped: true } }])
+      await store.commit([{ session: 'a', state: { crashes: 1 } }])
+      expect(await store.sessions()).toMatchObject([{ name: 'a', calledOff, crashes: 1 }, { name: 'b' }])
+      expect((await store.load('b'))!.record).not.toHaveProperty('calledOff')
+      expect(await store.sessions({ unfinished: true })).toEqual([])
+      await store.commit([{ session: 'a', state: { calledOff: [] } }])
+      expect((await store.load('a'))!.record).not.toHaveProperty('calledOff')
+    })
+
     // -----------------------------------------------------------------------
     // One commit
     // -----------------------------------------------------------------------

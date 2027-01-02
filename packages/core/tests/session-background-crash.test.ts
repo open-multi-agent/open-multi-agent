@@ -27,7 +27,7 @@ describe('killed on purpose', () => {
     expect(history.map(({ kind, words }) => `${kind} ${textOf(words)}`)).toEqual(['said job', 'answer all good'])
     expect(queue).toEqual([])
     // Its report waits until the tools are done.
-    expect((await stored(at.file, 'main')).queue.map(({ kind, detail }) => [kind, detail])).toEqual([['report', { from: 'main/a', ok: true }]])
+    expect((await stored(at.file, 'main')).queue).toMatchObject([{ kind: 'report', detail: { from: 'main/a', ok: true } }])
   }, 30_000)
 
   it('five times while one in the background is at the same step: the other one hears that it does not work', async () => {

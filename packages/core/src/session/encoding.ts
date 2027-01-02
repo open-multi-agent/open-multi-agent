@@ -55,6 +55,10 @@ export interface EncodedState {
   readonly error: string | null
   readonly spent: string
   readonly budget: number | null
+  /** `null` when there is none. */
+  readonly work: string | null
+  /** `null` when there is nothing. */
+  readonly called_off: string | null
 }
 
 export interface EncodedRecord extends EncodedState {
@@ -127,6 +131,8 @@ export const INITIAL_STATE: EncodedState = {
   error: null,
   spent: '{"input_tokens":0,"output_tokens":0}',
   budget: null,
+  work: null,
+  called_off: null,
 }
 
 export function invalid(message: string): SessionStoreError {
@@ -291,6 +297,8 @@ function encodeState(state: Partial<SessionState>): Partial<EncodedState> {
     ...(state.error === undefined ? {} : { error: state.error && encode(state.error, 'error') }),
     ...(state.spent === undefined ? {} : { spent: encode(state.spent, 'spent') }),
     ...(state.budget === undefined ? {} : { budget: state.budget === null ? null : limit(state.budget) }),
+    ...(state.work === undefined ? {} : { work: state.work.length === 0 ? null : encode(state.work, 'work') }),
+    ...(state.calledOff === undefined ? {} : { called_off: state.calledOff.length === 0 ? null : encode(state.calledOff, 'calledOff') }),
   }
 }
 
@@ -355,6 +363,8 @@ export function decodeRecord(row: EncodedRecord): SessionRecord {
     ...(row.error === null ? {} : { error: decode<NonNullable<SessionState['error']>>(row.error) }),
     spent: decode<SessionState['spent']>(row.spent),
     ...(row.budget === null ? {} : { budget: row.budget }),
+    ...(row.work === null ? {} : { work: decode<NonNullable<SessionState['work']>>(row.work) }),
+    ...(row.called_off === null ? {} : { calledOff: decode<NonNullable<SessionState['calledOff']>>(row.called_off) }),
   }
 }
 

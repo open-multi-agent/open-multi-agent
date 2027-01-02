@@ -140,7 +140,8 @@ export class MemorySessionStore implements SessionStore {
       .filter(({ record }) => family === undefined || family.has(record.name))
       .filter(({ record }) => parent === undefined || record.parent === parent)
       .filter(({ record, loop, queue }) =>
-        !filter.unfinished || loop !== null || queue.some(({ kind }) => kind !== 'note') || asking.has(record.name))
+        !filter.unfinished || loop !== null || queue.some(({ kind }) => kind !== 'note') || asking.has(record.name)
+          || (decodeRecord(record).work ?? []).some(({ named }) => named))
       .filter(({ record }) => !filter.asking || asking.has(record.name))
       .map(({ record }) => decodeRecord(record))
   }

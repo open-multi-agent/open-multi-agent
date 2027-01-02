@@ -10,10 +10,12 @@ import type { NewEntry, NewQueued } from './store.js'
 
 /**
  * What a change means to the session above. It goes into the same commit, so it is
- * told exactly once, and is not lost when that session is not even open.
+ * told exactly once, and is not lost when that session is not even open. `words` of
+ * that one are what it is about, see `jobKey`.
  */
-export function toldAbove(change: Change, name: string, above: string): Change['above'] {
+export function toldAbove(change: Change, name: string, above: string, words: readonly string[]): Change['above'] {
   const from = { from: name }
+  const jobs = words.length > 0 ? { jobs: words } : {}
   const entries: NewEntry[] = (change.newAsks ?? []).map(({ id, tool, plan }) => ({
     kind: 'report', words: `A person has to agree to "${tool}" with ${excerpt(plan)}.`, detail: { ...from, askId: id },
   }))
@@ -21,10 +23,10 @@ export function toldAbove(change: Change, name: string, above: string): Change['
     // Like a note: in the history from now on, and no reason to wake anybody.
     ...entries.map((entry) => ({ kind: 'note' as const, words: inWords(entry, above) })),
     ...(change.entries ?? []).filter(endsRound).map(({ words, detail }) => ({
-      kind: 'report' as const, words, after: true, detail: { ...from, ok: detail?.['last'] !== true },
+      kind: 'report' as const, words, after: true, detail: { ...from, ...jobs, ok: detail?.['last'] !== true },
     })),
     ...(change.state?.error ? [{
-      kind: 'report' as const, words: change.state.error.message ?? '', after: true, detail: { ...from, ok: false, failed: true },
+      kind: 'report' as const, words: change.state.error.message ?? '', after: true, detail: { ...from, ...jobs, ok: false, failed: true },
     }] : []),
   ]
   return enqueue.length > 0 ? { entries, enqueue } : undefined

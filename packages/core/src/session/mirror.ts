@@ -16,6 +16,7 @@ import type {
   LoopChange,
   LoopState,
   NewEntry,
+  Receipt,
   SessionChange,
   SessionState,
   SessionStore,
@@ -23,6 +24,7 @@ import type {
   StoredEntry,
   StoredQueued,
 } from './store.js'
+import type { Work } from './work.js'
 
 /** What a session commits: all of its change but the name, and no lists it does not use. */
 export type Change = Omit<SessionChange, 'session' | 'parent' | 'lease' | 'loop'> & {
@@ -37,9 +39,22 @@ export interface Arrived {
   readonly entries: readonly StoredEntry[]
 }
 
+/** Several changes as one. Of what is overwritten, the last one counts. */
+export function together(...changes: readonly (Change | undefined)[]): Change {
+  return changes.reduce<Change>((all, change = {}) => {
+    const lists = Object.entries(change).filter(([, value]) => Array.isArray(value))
+      .map(([name, value]) => [name, [...(all[name as keyof Change] as unknown[] | undefined ?? []), ...value as unknown[]]])
+    return {
+      ...all, ...change, ...Object.fromEntries(lists), ...(all.state || change.state ? { state: { ...all.state, ...change.state } } : {}),
+    }
+  }, {})
+}
+
 export interface ChangeOptions {
   /** See `CommitOptions.flush`. */
   readonly flush?: boolean
+  /** An id of the caller's that the change depends on. `build` is given its receipt. */
+  readonly key?: string
   /**
    * Called right after the change shows here and before the next one is worked out,
    * with what it has added to the history, the asks that are new or have changed,
@@ -100,10 +115,10 @@ export class Mirror {
    * change, and what it throws comes back with nothing stored.
    */
   commit(
-    build: () => Change | undefined, { flush = false, then }: ChangeOptions = {},
+    build: (receipt?: Receipt) => Change | undefined, { flush = false, key, then }: ChangeOptions = {},
   ): Promise<CommitResult | undefined> {
     const done = this.#tail.then(async () => {
-      const change = build()
+      const change = build(key === undefined ? undefined : await this.store.receipt(this.name, key))
       let result: CommitResult | undefined
       let added: readonly StoredEntry[] = []
       let asks: readonly StoredAsk[] = []
@@ -113,8 +128,8 @@ export class Mirror {
         const now = Date.now()
         const dated = <T extends NewEntry>(lines: readonly T[] = []) => lines.map((line) => ({ at: now, ...line }))
         const entries = dated(change.entries)
-        // With its result in the history, a call is over.
-        const over = [...change.over ?? [], ...callsIn(entries).filter((id) => this.acts.has(id))]
+        // With its result in the history, a call is over. Whoever gives one up may find that it is over already.
+        const over = [...new Set([...change.over ?? [], ...callsIn(entries)])].filter((id) => this.acts.has(id))
         const { above: word, ...own } = change
         const changes: SessionChange[] = [{ ...own, ...this.#first(own), entries, over, session: this.name }]
         const theirs = word && { entries: dated(word.entries), enqueue: dated(word.enqueue) }
@@ -138,6 +153,11 @@ export class Mirror {
     })
     this.#tail = done.catch(() => {})
     return done
+  }
+
+  /** See `SessionState.work`. */
+  get work(): readonly Work[] {
+    return this.state.work ?? []
   }
 
   /**

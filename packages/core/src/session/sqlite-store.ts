@@ -48,7 +48,8 @@ const STEP_BACK_MS = [20, 40, 80, 160, 320]
 
 const RECORD = `
   SELECT s.id, s.name, p.name AS parent, s.created_at,
-         s.stopped, s.closed_cleanly, s.crashes, s.error, s.spent, s.budget
+         s.stopped, s.closed_cleanly, s.crashes, s.error, s.spent, s.budget, s.work,
+         s.called_off
   FROM session s LEFT JOIN session p ON p.id = s.parent`
 /** The ids of a whole family: up to the first of them, and from there down. */
 const FAMILY = `
@@ -155,6 +156,7 @@ export class SqliteSessionStore implements SessionStore {
       if (filter.unfinished) {
         where.push(`(EXISTS (SELECT 1 FROM loop WHERE session = s.id)
           OR EXISTS (SELECT 1 FROM queue WHERE session = s.id AND kind <> 'note')
+          OR EXISTS (SELECT 1 FROM json_each(s.work) WHERE json_extract(value, '$.named'))
           OR ${asking})`)
       }
       if (filter.asking) where.push(asking)
@@ -332,8 +334,10 @@ export class SqliteSessionStore implements SessionStore {
       if (parent !== null && parent !== row.parent) throw refuse.otherParent(name)
       const state = { ...row, ...change.state }
       this.#run(
-        'UPDATE session SET stopped = ?, closed_cleanly = ?, crashes = ?, error = ?, spent = ?, budget = ? WHERE id = ?',
-        state.stopped, state.closed_cleanly, state.crashes, state.error, state.spent, state.budget, row.id,
+        `UPDATE session SET stopped = ?, closed_cleanly = ?, crashes = ?, error = ?, spent = ?, budget = ?, work = ?, called_off = ?
+         WHERE id = ?`,
+        state.stopped, state.closed_cleanly, state.crashes, state.error, state.spent, state.budget, state.work,
+        state.called_off, row.id,
       )
       return row.id
     }
@@ -341,10 +345,10 @@ export class SqliteSessionStore implements SessionStore {
     if (above === undefined) throw refuse.unknownParent(parent!)
     const state = { ...INITIAL_STATE, ...change.state }
     return this.#run(
-      `INSERT INTO session (name, parent, created_at, stopped, closed_cleanly, crashes, error, spent, budget)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO session (name, parent, created_at, stopped, closed_cleanly, crashes, error, spent, budget, work, called_off)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       name, above && above.id, now,
-      state.stopped, state.closed_cleanly, state.crashes, state.error, state.spent, state.budget,
+      state.stopped, state.closed_cleanly, state.crashes, state.error, state.spent, state.budget, state.work, state.called_off,
     ).id
   }
 

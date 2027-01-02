@@ -13,6 +13,7 @@ import type {
   ToolResult,
   ToolResultContent,
   ToolUseContext,
+  ZodSchema,
 } from '../types.js'
 import type { JournalSource } from './recording.js'
 import type { Words } from './store.js'
@@ -76,6 +77,14 @@ export interface ToolContext extends ToolUseContext {
    * is given an `id`, that is the `callId`. So a call that is made again after a
    * crash starts nothing twice, and a tool that does nothing else is `repeatable`.
    * One that tells the same session two things has to give the second an `id`.
+   *
+   * The tool can also wait for what it has that session {@link Session.do}. This is
+   * given up when the call is told to stop. Without an `id` it has the `callId`, the
+   * next one `callId/2`, and so on. So when the call is made again, it waits for the
+   * same piece of work, or gets what has come of it, even if that is that somebody
+   * has stopped it. But only a tool that is `repeatable` is called again. So what this
+   * returns belongs to the call, and is not the object that `openSession()` returns
+   * for the same session.
    */
   readonly start: Session['start']
 }
@@ -115,7 +124,6 @@ export type LookedBack =
 export const REFUSED_AGENT_FIELDS = {
   backend: 'an external agent takes one text at a time, not a conversation',
   history: 'a session keeps its own history',
-  outputSchema: 'sessions do not check answers against a schema yet',
   beforeRun: 'a session has no run to wrap',
   afterRun: 'a session has no run to wrap',
   timeoutMs: 'a session has no end to time; use callTimeoutMs for one model call',
@@ -128,11 +136,18 @@ export interface SessionToolCall extends ToolCallContext {
   readonly session: string
 }
 
-/** An agent as a session takes it. `maxTurns` counts per round, and there is no limit without it. */
+/**
+ * An agent as a session takes it. `maxTurns` counts per round, and there is no limit
+ * without it. An answer that does not fit `outputSchema` is given once more, and
+ * then the session fails. Only the one that is handed over has to fit, and not
+ * those before something is done that they wait for.
+ */
 export type SessionAgent =
-  Omit<AgentConfig, 'onToolCall' | 'customTools' | keyof typeof REFUSED_AGENT_FIELDS> & {
+  Omit<AgentConfig, 'onToolCall' | 'customTools' | 'outputSchema' | keyof typeof REFUSED_AGENT_FIELDS> & {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     readonly customTools?: readonly Tool<any>[]
+    /** Of what it makes of an answer, nobody knows the type unless the type of the agent says so. */
+    readonly outputSchema?: ZodSchema<unknown>
     /** Sends the requests to the provider. An address that `egressPolicy` denies never reaches it. */
     readonly fetch?: typeof globalThis.fetch
     /**
@@ -142,6 +157,9 @@ export type SessionAgent =
      */
     readonly onToolCall?: (call: SessionToolCall) => Decision | Promise<Decision>
   }
+
+/** An agent whose answers come to a `T`, if its `outputSchema` says so. */
+export type AgentFor<T> = SessionAgent & { readonly outputSchema?: ZodSchema<T> }
 
 // ---------------------------------------------------------------------------
 // Asks
@@ -308,11 +326,65 @@ export interface SayOptions {
   readonly data?: unknown
 }
 
-export interface StartOptions extends SayOptions {
-  /** Left out, it is whatever agent the session has that starts it. */
-  readonly agent?: SessionAgent | (() => SessionAgent)
+/** What a session in the background is opened with. */
+export interface BackgroundOptions<T = unknown> {
+  /**
+   * Left out, it is whatever agent the session has that starts it, but without the
+   * `outputSchema`, which is for the answers of that one.
+   */
+  readonly agent?: AgentFor<T> | (() => AgentFor<T>)
   /** Left out, it is the one of the session that starts it. */
   readonly onTurn?: SessionOptions['onTurn']
+}
+
+export interface StartOptions<T = unknown> extends SayOptions, BackgroundOptions<T> {}
+
+export interface DoOptions {
+  /**
+   * The same id again is the same piece of work. When it is done, what came of it is
+   * returned again, also after a restart. When it is under way, this waits along.
+   * When the session had come to rest before that, it goes on, but not when that was
+   * because the program kept dying: every program that is started again may hand it in.
+   */
+  readonly id?: string
+  /** See {@link SayOptions.data}. */
+  readonly data?: unknown
+  /**
+   * It is not wanted any more. The model and its tools are told to stop, and so are the
+   * sessions it has sent out for this. What was handed in for it and waits for a person
+   * is withdrawn, but what a person has agreed to is still done, and waited for. All of
+   * that is stored before anybody is told, so it holds even when the program ends in the
+   * middle of it.
+   *
+   * The session goes on with what else there is to do, such as other work or what somebody
+   * has said in the meantime, and is stopped when there is nothing. While somebody else
+   * waits for the same piece of work, nothing happens to it. To go on with it at a later
+   * time, close the session instead.
+   */
+  readonly abortSignal?: AbortSignal
+}
+
+/** What came of a piece of work. */
+export interface Result<T = unknown> {
+  readonly ok: boolean
+  /**
+   * What the model said in the end. When it is not `ok`, it is that only if it did
+   * not fit the `outputSchema`, or was said to be the last by `onTurn`, and empty
+   * otherwise.
+   */
+  readonly output: string
+  /**
+   * What the agent's `outputSchema` made of it. Without a name the session returns it
+   * as it is. With a name it is what JSON can hold, and the work is not done when that
+   * is not all of it.
+   */
+  readonly structured?: T
+  /** Used from the moment it was handed in, by this session and all it has sent out. */
+  readonly tokens: TokenUsage
+  /** Why it is not done. Always there then. */
+  readonly error?: Error
+  /** It was done before this call, and when, in milliseconds since the epoch. Nothing was done now. */
+  readonly doneBefore?: number
 }
 
 /** Words the model has not seen yet. */
@@ -414,8 +486,12 @@ export type Entry =
       readonly cut?: 'stopped'
     }
   | ToolEntry
-  /** Told to the model, but not by a person: what `onTurn` had to say, or that it is to go on after a `halt`. */
-  | EntryOf<'nudge'> & { readonly words: string; readonly data?: unknown }
+  /**
+   * Told to the model, but not by a person: what `onTurn` had to say, what is wrong
+   * with an answer that has to fit a schema, or that it is to go on, after a `halt` or
+   * because nothing it waits for is open any more. A round can begin with the last.
+   */
+  | EntryOf<'nudge'> & { readonly words: string; readonly data?: unknown; readonly opens?: true }
   /** Stopped by the program, and why, see `onTurn`. */
   | EntryOf<'halt'> & { readonly words: string; readonly data?: unknown }
   /** Somebody was asked. This is how the ask stands by now. Whoever has an `onAsk` hears when that changes. */
@@ -501,10 +577,10 @@ export type SessionEvent =
   | { readonly type: 'unrecorded'; readonly error: Error }
 
 /**
- * One conversation. It works by itself, one round after the other: nothing here
- * waits for an answer, which arrives as an event.
+ * One conversation. It works by itself, one round after the other. Nothing here but
+ * {@link do} waits for an answer, which arrives as an event.
  */
-export interface Session {
+export interface Session<T = unknown> {
   /**
    * Of a session in the background, it begins with the name of the one that started
    * it, as in `main/prices`. One that was opened without a name has a random one.
@@ -522,6 +598,25 @@ export interface Session {
   say(words: Words, options?: SayOptions & { readonly after?: boolean }): Promise<void>
   /** Only takes it down. The model sees it with the next words it is asked about. */
   note(words: Words, options?: SayOptions): Promise<void>
+  /**
+   * Hand in a piece of work, and wait until it is done. That is when the model has
+   * answered, what it has handed in for this is settled, whom it has sent out for this
+   * is finished, and it has heard of all that. What was open before does not count.
+   *
+   * One is done after the other, each in rounds of its own, and waits until nothing
+   * else is at hand. But one that only waits for somebody does not hold up the next.
+   * When somebody says something in the meantime, the answer after that is the one. A
+   * tool or an `onTurn` that hands work to the very session that has called it waits
+   * for ever, because that is at hand.
+   *
+   * Like words it sets a session going that was stopped or had failed. It returns as
+   * well when it is not done, and says why: somebody stopped the session or started
+   * it over, or it has failed. One that the model knows of can then go on with
+   * {@link goOn}, or when it is handed in again with the same id. Once somebody has
+   * said something else instead, it does not go on any more, and its id begins anew.
+   * It only throws when the words or the id are wrong, or the session is closed.
+   */
+  do(words: Words, options?: DoOptions): Promise<Result<T>>
   /**
    * Returns once the work at hand has come to rest, with the words the model had
    * not seen when it was called. Tools are told and waited for, but only for a few
@@ -545,14 +640,19 @@ export interface Session {
    * Have another session do something in the background, and go on meanwhile. It is
    * a session like any other, which can be talked to and stopped by itself, and only
    * its own listeners hear what it does. Returns when the words are stored. Starting
-   * the same name again says more to the same one.
+   * the same name again says more to the same one, which hears that at once, but not
+   * while it is at something for another piece of work, see {@link do}.
    *
    * Whenever it comes to an end, be it an answer or a failure, that is reported
    * here as soon as the work at hand is done, and sets a session going that has
    * nothing to do. Not when somebody stops it. It goes on after a restart once it is
    * opened again under its full name, and also when this one is stopped or starts over.
+   *
+   * Without words it is only opened, to {@link do} something. What comes of that is for
+   * whoever waits for it, and is not reported here.
    */
-  start(name: string, words: Words, options?: StartOptions): Promise<Session>
+  start<T = unknown>(name: string, words: Words, options?: StartOptions<T>): Promise<Session<T>>
+  start<T = unknown>(name: string, options?: BackgroundOptions<T>): Promise<Session<T>>
   state(): Promise<State>
   /**
    * One page of what happened, the newest 100 entries unless told otherwise.
@@ -566,8 +666,9 @@ export interface Session {
    * and let go of the memory it takes. It is not stopped: what is left goes on when
    * it is opened again under its name, and if that is before this has returned, as
    * soon as it is down. Sessions in the background go on by themselves, and what
-   * they report is there when it is opened again. Whatever is asked of this object
-   * from now on fails.
+   * they report is there when it is opened again. If it is one of those itself, work
+   * that waits for it waits until then. Whatever is asked of this object from now on
+   * fails.
    */
   close(): Promise<void>
   /**
@@ -585,12 +686,22 @@ export interface Session {
 // ---------------------------------------------------------------------------
 
 export type SessionErrorCode =
-  /** The program died several times in a row while it worked on the same step. */
+  /**
+   * The program died several times in a row while it worked on the same step. It only
+   * goes on with `goOn()`, or when something new is said. Saying or handing in the
+   * same again, by its id, is not enough.
+   */
   | 'SESSION_KEEPS_CRASHING'
   /** The agent's `maxTurns` was reached without an answer. */
   | 'SESSION_MAX_TURNS'
-  /** `onTurn` said to stop. The message is the reason it gave. */
+  /** `onTurn` said to stop, and the message is the reason it gave. Or it let the model answer one last time. */
   | 'SESSION_HALTED'
+  /** A piece of work is not done, because somebody stopped the session. */
+  | 'SESSION_STOPPED'
+  /** The same, because somebody started it over. */
+  | 'SESSION_STARTED_OVER'
+  /** A piece of work was handed in with an id that words of `say()` or `note()` have already. */
+  | 'SESSION_ID_TAKEN'
   /** The agent cannot be used in a session, see the message. */
   | 'SESSION_AGENT_UNSUPPORTED'
   /** An answer to an ask that there never was. */

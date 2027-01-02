@@ -8,6 +8,7 @@ import { Family } from './family.js'
 import type { AgentSource } from './live-agent.js'
 import { LiveSession, lineOf, type SessionSetup } from './session.js'
 import { SessionError, type SessionOptions, type StartOptions, type Words } from './types.js'
+import type { AtRest, Job } from './work.js'
 
 /** How many sessions can have started one another, the first not counted. As many as agents may delegate to one another. */
 const MAX_DEPTH = 3
@@ -21,7 +22,7 @@ export class Sessions {
   constructor(
     private readonly setup: Omit<SessionSetup, 'name' | 'agent' | 'options' | 'startedBy' | 'sessions'>,
     /** From then on no more are opened. */
-    private readonly closed: () => boolean,
+    readonly closed: () => boolean,
   ) {}
 
   find(name: string): LiveSession | undefined {
@@ -37,12 +38,16 @@ export class Sessions {
     return open
   }
 
-  /** See `Session.start`. */
+  /**
+   * See `Session.start`. `sentOut` is given its full name, and waited for before it is
+   * told anything. It says which pieces of work of `by` the words are for.
+   */
   async start(
-    by: LiveSession, name: string, words: Words, { agent, onTurn, ...said }: StartOptions = {},
+    by: LiveSession, name: string, words: Words | undefined, { agent, onTurn, ...said }: StartOptions = {},
+    sentOut?: (name: string) => Promise<readonly string[]>,
   ): Promise<LiveSession> {
     if (typeof name !== 'string' || name === '') throw new TypeError('A session in the background needs a name.')
-    const line = lineOf(words, said)
+    const line = words === undefined ? undefined : lineOf(words, said)
     const full = `${by.name}/${name}`
     // The one in the background refers to it.
     await by.establish()
@@ -60,9 +65,10 @@ export class Sessions {
         if (!await session.belongsTo(by.name)) throw taken(full)
         if (open && agent !== undefined) open.reopen(agent, undefined)
         if (open && onTurn !== undefined) open.reopen(undefined, { onTurn })
+        const above = await sentOut?.(full) ?? []
         // Unlike with `say`, the same id again does not set it going: as a rule it is a
         // tool that is called again after a crash, and somebody may have stopped it since.
-        await session.take(line, said.id)
+        if (line) await session.take(line, said.id, { above })
         return session
       } catch (error) {
         // Somebody may have put it down in the meantime, and then it is opened again.
@@ -74,6 +80,20 @@ export class Sessions {
   /** Those below it can go on if it was only the limit that kept them, and that has been raised. */
   async afford(name: string): Promise<void> {
     await Promise.all(this.family.below(name).map((one) => this.find(one)?.affordAgain()))
+  }
+
+  /**
+   * Nobody wants these to be done any more. Settles when those who were at it have come
+   * to rest. One that is not open hears of it when it is, see `SessionState.calledOff`.
+   */
+  async callOff(jobs: readonly Job[]): Promise<AtRest> {
+    const all = await Promise.allSettled(jobs.map(({ session, key }) => this.find(session)?.callOff(key)))
+    return { over: Promise.all(all.map((one) => one.status === 'fulfilled' ? one.value?.over : undefined)) }
+  }
+
+  /** One has done something, or is at rest, and those above it may have waited for that. */
+  heed(name: string): void {
+    for (const above of this.family.above(name)) this.find(above)?.heed()
   }
 
   /** It is being put down. If it is opened again before that is done, that waits for it. */

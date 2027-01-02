@@ -75,10 +75,11 @@ const agent = agentFor({ origin }, {
 })
 
 let oma: OpenMultiAgent
-const heard = new WeakSet<Session>()
+/** By name, because a tool gets a session of its own, which is the same one all the same. */
+const heard = new Set<string>()
 function listen(session: Session): Session {
-  if (!heard.has(session)) {
-    heard.add(session)
+  if (!heard.has(session.name)) {
+    heard.add(session.name)
     session.on((event) => {
       if (event.type === 'answer') say({ event: 'answer', session: session.name, output: event.output })
     })

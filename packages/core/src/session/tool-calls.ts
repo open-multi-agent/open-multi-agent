@@ -4,7 +4,6 @@
  */
 
 import { randomUUID } from 'node:crypto'
-import { once } from 'node:events'
 import { ToolExecutor, type ToolExecutorExecutionOptions, type ToolExecutorOptions } from '../tool/executor.js'
 import type { ToolRegistry } from '../tool/framework.js'
 import { copyToolResultContent, modelOutputFromToolResult, toolResultText } from '../tool/result.js'
@@ -22,11 +21,10 @@ import type {
 import { mayHaveBegun, type Acts } from './acts.js'
 import type { AnyTool, Asks, HandedIn } from './asks.js'
 import { asData, copy } from './encoding.js'
+import type { StartingCall } from './helper.js'
 import type { Mirror } from './mirror.js'
 import type { LoopState, NewAsk, NewEntry } from './store.js'
-import {
-  SessionError, type Decision, type PendingCall, type Session, type SessionEvent, type SessionToolCall, type ToolContext,
-} from './types.js'
+import type { Decision, PendingCall, Session, SessionEvent, SessionToolCall, ToolContext } from './types.js'
 
 interface Call {
   readonly id: string
@@ -40,6 +38,8 @@ interface Call {
   startedAt: number | 'unknown' | undefined
   /** It must not be made twice. Known when it begins. */
   once?: boolean
+  /** Settles when its tool has come back, or never began. */
+  making?: Promise<unknown>
   /** The program that made it has died, and nobody can tell how far it got. */
   unsure?: boolean
   /** The input for a screen: a copy, because the tool gets the other one. */
@@ -70,23 +70,8 @@ export interface ToolCallsHost {
   about(): Pick<About, 'session' | 'round'>
   /** A tool has said how far it is. */
   reported(progress: Omit<SessionEvent & { type: 'progress' }, 'type'>): void
-  readonly start: Session['start']
-}
-
-/** How a call starts a session in the background: under its own id, and not after it has been told to stop. */
-export function starter(start: Session['start'], callId: string, abortSignal?: AbortSignal): Session['start'] {
-  return async (name, words, options) => {
-    abortSignal?.throwIfAborted()
-    try {
-      return await start(name, words, { ...options, id: options?.id ?? callId })
-    } catch (error) {
-      // It is closing, and the call will be told to stop in a moment. If it failed
-      // before that, this would pass for its result, and it would not be made again.
-      const closing = error instanceof SessionError && error.code === 'SESSION_CLOSED'
-      if (closing && abortSignal?.aborted === false) await once(abortSignal, 'abort')
-      throw error
-    }
-  }
+  /** How this call starts sessions. */
+  start(call: StartingCall): Session['start']
 }
 
 /**
@@ -129,6 +114,14 @@ export class ToolCalls {
   pending(loop: LoopState): readonly PendingCall[] {
     return this.#open(loop).map((call) =>
       ({ callId: call.id, tool: call.block.name, input: call.shown ??= copy(call.block.input, 'input') }))
+  }
+
+  /**
+   * Settles once no tool is at a call any more that must not be made twice. It may be,
+   * when it did not stop as it was told to, and that could not be stored.
+   */
+  async quiet(loop: LoopState): Promise<void> {
+    await Promise.allSettled(this.#open(loop).map(({ once, making }) => once && making))
   }
 
   /**
@@ -207,6 +200,11 @@ export class ToolCalls {
     return this.#calls[index]?.handedIn?.ask
   }
 
+  /** The ask that this call was handed in as, whether it is a new one or one from before. */
+  askId(index: number): string | undefined {
+    return this.#calls[index]?.handedIn?.id
+  }
+
   /** What goes in place of a result when somebody stopped the call. */
   stopped(index: number): ToolCallCommitCheckpoint {
     const call = this.#calls[index]!
@@ -256,7 +254,7 @@ export class ToolCalls {
       if (call.result !== undefined || call.cutOff !== undefined || abortSignal?.aborted) return
       this.host.reported({ callId: call.id, tool: call.block.name, text })
     }
-    return { ...this.host.about(), callId: call.id, progress, start: starter(this.host.start, call.id, abortSignal) }
+    return { ...this.host.about(), callId: call.id, progress, start: this.host.start({ callId: call.id, abortSignal }) }
   }
 }
 
@@ -324,6 +322,15 @@ export class SessionToolExecutor extends ToolExecutor {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
   ): Promise<ToolResult<any>> {
     const { call, about } = this.calls.take(input, context)
+    const making = this.#make(call, about, toolName, input, context, options)
+    call.making = making
+    return making
+  }
+
+  async #make(
+    call: Call, about: About, toolName: string, input: Record<string, unknown>, context: ToolUseContext, options?: ToolExecutorExecutionOptions,
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  ): Promise<ToolResult<any>> {
     const credentials = this.owner.credentials()
     const told: ToolContext = {
       ...context, ...about, ...(credentials !== undefined ? { credentials } : {}),
