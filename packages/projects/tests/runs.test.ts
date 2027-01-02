@@ -367,7 +367,8 @@ describe('errors', () => {
     await run.start()
     await waitFor(() => h.fake.runs.length === 1, 'running')
     h.fake.last('a').finish()
-    await waitFor(async () => (await stateOf('a')) === 'reviewing', 'reviewing')
+    // It is reviewing a moment before the review itself begins.
+    await waitFor(async () => (await stateOf('a')) === 'reviewing' && release !== undefined, 'reviewing')
     await run.interject('a', 'Also add a summary.')
     release(null)
     await waitFor(() => h.fake.runs.length === 2, 'next attempt')
@@ -478,7 +479,7 @@ describe('restart', () => {
     await run.start()
     await waitFor(() => h.fake.runs.length === 1, 'running')
     h.fake.last('a').finish()
-    await waitFor(async () => (await stateOf('a')) === 'reviewing', 'reviewing')
+    await waitFor(async () => (await stateOf('a')) === 'reviewing' && release !== undefined, 'reviewing')
 
     let closed = false
     const closing = h.manager.close().then(() => (closed = true))
