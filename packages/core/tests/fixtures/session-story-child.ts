@@ -25,6 +25,8 @@ export interface Settings {
   /** What does not return until it is told to stop: `send`, or the `name` of something that is read. */
   readonly stuck?: string
   readonly maxTokenBudget?: number
+  /** `main` is a team, with an agent of each of these names, who knows what it is. */
+  readonly team?: readonly string[]
 }
 
 const [file = '', origin = '', log = ''] = process.argv.slice(2)
@@ -91,9 +93,13 @@ function listen(session: Session): Session {
   }
   return session
 }
-const open = (name: string): Session => listen(
-  oma.openSession(name, agent, { ...(name === 'main' && settings.maxTokenBudget ? { maxTokenBudget: settings.maxTokenBudget } : {}) }),
-)
+function open(name: string): Session {
+  const { team, maxTokenBudget } = name === 'main' ? settings : {}
+  const options = maxTokenBudget ? { maxTokenBudget } : {}
+  return listen(team
+    ? oma.openSession(name, { agents: team.map((role) => ({ ...agent, name: role, systemPrompt: `You are the ${role}.` })) }, options)
+    : oma.openSession(name, agent, options))
+}
 
 async function begin(given: Settings = {}): Promise<void> {
   settings = given
