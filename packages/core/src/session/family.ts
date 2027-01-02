@@ -25,6 +25,8 @@ interface Member {
   standing: Standing
   /** What it has left to do for the one above, see `jobKey`. */
   jobs: ReadonlySet<string>
+  /** It has something left, for whomever that is, and goes on with it once it is not at rest any more. */
+  left: boolean
   /** It has not been opened yet, so there may be more than that, which its model has not seen. */
   unseen: boolean
   /** See `SessionState.calledOff`. */
@@ -70,13 +72,14 @@ export class Family {
       Object.assign(this.#member(name), {
         standing: stopped ? 'stopped' : error ? 'failed' : left ? 'busy' : 'idle',
         jobs: new Set(its.flatMap(({ job }) => job ?? [])),
+        left,
         unseen: true,
       } satisfies Partial<Member>)
     }
   }
 
   add(name: string, parent: string | undefined): void {
-    this.#members.set(name, { parent, children: [], spent: NOTHING, total: NOTHING, budget: undefined, standing: 'idle', jobs: new Set(), unseen: false, calledOff: [] })
+    this.#members.set(name, { parent, children: [], spent: NOTHING, total: NOTHING, budget: undefined, standing: 'idle', jobs: new Set(), left: false, unseen: false, calledOff: [] })
     if (parent !== undefined) this.#member(parent).children.push(name)
   }
 
@@ -93,10 +96,10 @@ export class Family {
   }
 
   /** How it stands by now. True when something may be over that those above it wait for. */
-  stands(name: string, standing: Standing, jobs: ReadonlySet<string>): boolean {
+  stands(name: string, standing: Standing, left: boolean, jobs: ReadonlySet<string>): boolean {
     const member = this.#member(name)
     const before = { ...member }
-    Object.assign(member, { standing, jobs, unseen: false })
+    Object.assign(member, { standing, left, jobs, unseen: false })
     // Until somebody looked, it may have been waited for whatever it had to do.
     return before.unseen || (!atRest(before) && [...before.jobs].some((key) => atRest(member) || !member.jobs.has(key)))
   }
@@ -119,6 +122,11 @@ export class Family {
   mayBeLeft(job: Job): boolean {
     const member = this.#members.get(job.session)
     return this.isLeft(job) || (member !== undefined && member.unseen && member.standing !== 'idle')
+  }
+
+  /** That one may still have something to say, be it about nothing that it was sent out for. */
+  hasLeft(session: string): boolean {
+    return this.#members.get(session)?.left === true
   }
 
   /** And it goes on with that by itself. */
