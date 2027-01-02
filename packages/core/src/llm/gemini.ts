@@ -463,7 +463,9 @@ function fromGeminiResponse(
     model,
     stop_reason,
     usage: callUsage(
-      usage?.promptTokenCount ?? 0,
+      // Tool-use prompt tokens (e.g. built-in Google Search / URL context) are
+      // billed as input but reported apart from promptTokenCount.
+      (usage?.promptTokenCount ?? 0) + (usage?.toolUsePromptTokenCount ?? 0),
       // Thinking tokens are billed as output but reported apart from candidates.
       (usage?.candidatesTokenCount ?? 0) + (usage?.thoughtsTokenCount ?? 0),
       usage?.cachedContentTokenCount,
@@ -561,6 +563,7 @@ export class GeminiAdapter implements LLMAdapter {
       // Accumulators for building the done payload.
       const accumulatedContent: ContentBlock[] = []
       let inputTokens = 0
+      let toolUsePromptTokens = 0
       let outputTokens = 0
       let thoughtsTokens = 0
       let cachedTokens: number | undefined
@@ -573,6 +576,7 @@ export class GeminiAdapter implements LLMAdapter {
         // Accumulate token counts — the API emits these on the final chunk.
         if (chunk.usageMetadata) {
           inputTokens = chunk.usageMetadata.promptTokenCount ?? inputTokens
+          toolUsePromptTokens = chunk.usageMetadata.toolUsePromptTokenCount ?? toolUsePromptTokens
           outputTokens = chunk.usageMetadata.candidatesTokenCount ?? outputTokens
           thoughtsTokens = chunk.usageMetadata.thoughtsTokenCount ?? thoughtsTokens
           cachedTokens = chunk.usageMetadata.cachedContentTokenCount ?? cachedTokens
@@ -652,7 +656,11 @@ export class GeminiAdapter implements LLMAdapter {
         content: accumulatedContent,
         model: options.model,
         stop_reason,
-        usage: callUsage(inputTokens, outputTokens + thoughtsTokens, cachedTokens),
+        usage: callUsage(
+          inputTokens + toolUsePromptTokens,
+          outputTokens + thoughtsTokens,
+          cachedTokens,
+        ),
       }
 
       yield { type: 'done', data: finalResponse } satisfies StreamEvent
