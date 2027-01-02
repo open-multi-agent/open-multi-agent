@@ -77,7 +77,7 @@ describe('a step that has a helper', () => {
     })
     const result = await release.do([step('A'), step('B', { dependsOn: ['A'] })])
     expect(result).toMatchObject({ ok: true, output: 'did B', tokens: cost(4) })
-    expect(await lines(release)).toEqual(['steps A, B', 'A: tool read: 30 days', 'A: answer did A', 'B: answer did B'])
+    expect(await lines(release)).toEqual(['steps A, B', 'A: tool read: 30 days', 'A: answer did A', 'B: answer did B', expect.stringMatching(/^note All steps are done\./)])
     expect(llm.requests.map(({ body }) => body.model)).toEqual(Array(4).fill('claude-reads'))
     expect(await release.state()).toMatchObject({ doing: 'idle', spent: cost(3), spentInAll: cost(4), unread: [] })
   })
@@ -213,7 +213,7 @@ describe('a step that sends out others', () => {
     await atRest(a)
     const again = oma.openSession('release', team)
     expect(await again.do([step('A')], { id: 'one' })).toMatchObject({ ok: true, output: 'did A' })
-    expect((await lines(again)).at(-1)).toBe('report (release/a, done) a is fine')
+    expect((await lines(again)).slice(-2)).toEqual(['report (release/a, done) a is fine', expect.stringMatching(/^note All steps are done\./)])
     expect(await oma.unfinished()).toEqual([])
   })
 })
@@ -299,7 +299,7 @@ describe('a list in a program that ends over and over', () => {
         expect(given).toMatchObject({ ok: false, error: taken })
         expect(stands(given.steps)).toBe('good done, bad waiting, after waiting')
         expect(await release.state()).toMatchObject({ doing: 'failed', steps: given.steps })
-        expect(await lines(release)).toEqual(['steps good, bad, after', 'good: answer did good'])
+        expect(await lines(release)).toEqual(['steps good, bad, after', 'good: answer did good', expect.stringMatching(/^note The steps could not go on, and they stand still\./)])
         continue
       }
       // A program that is started again hands in what it always did, and that counts as well.

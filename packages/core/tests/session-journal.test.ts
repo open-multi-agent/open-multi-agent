@@ -225,6 +225,25 @@ describe('the journal of a session', () => {
     expect(asked).toEqual(['c', 'd'])
   })
 
+  it('is the same for one in the background when that is opened by itself, while the one that started it is open', async () => {
+    const model = await echo()
+    const journals = new Map<string, InMemoryRunJournal>()
+    const journal = (session: string): RunJournal => journals.get(session) ?? journals.set(session, new InMemoryRunJournal()).get(session)!
+    for (const words of ['one', 'two']) {
+      const oma = lab.program()
+      const main = oma.openSession('main', agentFor(model), { journal })
+      await main.state()
+      const one = words === 'one' ? await main.start('eye', words) : oma.openSession('main/eye', agentFor(model))
+      if (words === 'two') await one.say(words)
+      await atRest(one)
+      await atRest(main)
+      await oma.close()
+    }
+    const events = await journals.get('main/eye')!.readFrom(0)
+    expect(await verifyRun(journals.get('main/eye')!)).toMatchObject(FINE)
+    expect(ofType(events, 'user/message').map(({ origin }) => origin)).toEqual(['input', 'input'])
+  })
+
   it('changes nothing in the store or in the requests, and asks for the agent no more often', async () => {
     const seen: unknown[] = []
     for (const name of ['with', 'without']) {

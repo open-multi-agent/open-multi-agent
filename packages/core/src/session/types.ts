@@ -384,6 +384,17 @@ export interface Team {
    * waits for a person, or for what a person has agreed to, does not count.
    */
   readonly maxAtOnce?: number
+  /**
+   * Who listens, says who does what, and answers in the end. It is given two tools for
+   * that, `start_steps` and `check_steps`, so it must not have any of these names. To
+   * see a plan before anything of it is done, suspend `start_steps` in its `onToolCall`.
+   *
+   * Without it one is made that asks the model of the first agent that is not a program
+   * of its own, in the same way and under the same `egressPolicy`. What the others have
+   * made is sent there. When there is none either, nobody listens, and the team only
+   * does the lists that it is given.
+   */
+  readonly lead?: SessionAgent
 }
 
 /** What came of a list of steps. */
@@ -431,7 +442,7 @@ export interface Said extends FromBackground {
 interface FromBackground {
   /** The name of a session that this one has started, and that says this. */
   readonly from?: string
-  /** With `from`: whether it has done what it was to do. Absent while it waits for somebody to agree to something. */
+  /** With `from` or `steps`: whether it has done what it was to do. Absent while it waits for somebody to agree to something. */
   readonly ok?: boolean
 }
 
@@ -484,6 +495,12 @@ interface EntryOf<Kind extends string> {
   readonly kind: Kind
 }
 
+/** Absent from what is not about a list of steps. */
+interface OfList {
+  /** The list that it is about, which is the `callId` of the call that began it if that was the lead. */
+  readonly steps?: string
+}
+
 interface Spoken {
   readonly words: Words
   /** The `id` they were given by whoever said them. */
@@ -515,7 +532,7 @@ export type Entry =
       /** A round begins with these words, see {@link ToolContext.round}. */
       readonly opens?: true
     }
-  | EntryOf<'note'> & Spoken
+  | EntryOf<'note'> & Spoken & OfList
   | EntryOf<'answer'> & {
       /** Empty when the model was finished without a word. */
       readonly words: string
@@ -536,11 +553,11 @@ export type Entry =
   /** Somebody was asked. This is how the ask stands by now. Whoever has an `onAsk` hears when that changes. */
   | EntryOf<'ask'> & { readonly ask: Ask }
   /** Told to the model, but not by a person. A round can begin with it. */
-  | EntryOf<'report'> & FromBackground & {
+  | EntryOf<'report'> & FromBackground & OfList & {
       /**
-       * What came of an ask. With `from`, the last answer of that session, or why it
-       * has none, or with an `askId`, what it waits for somebody to agree to. The
-       * model is told whose words these are.
+       * What came of an ask, or with `steps`, of a list of steps. With `from`, the last
+       * answer of that session, or why it has none, or with an `askId`, what it waits
+       * for somebody to agree to. The model is told whose words these are.
        */
       readonly words: string
       /** The ask this is about. */
@@ -557,8 +574,11 @@ export type Entry =
       /** How many messages it stands for, apart from the summary before it, which it replaces. */
       readonly replaced: number
     }
-  /** A list of steps was handed in. With `again` it is the one from before, and something in it has been changed. */
-  | EntryOf<'steps'> & { readonly steps: readonly Step[]; readonly key?: string; readonly again?: true }
+  /**
+   * A list of steps was handed in. With `again` it is the one from before, and something
+   * in it has been changed. With a `callId` it was the lead that did it, by that call.
+   */
+  | EntryOf<'steps'> & { readonly steps: readonly Step[]; readonly key?: string; readonly callId?: string; readonly again?: true }
   /** Stopped by a person. */
   | EntryOf<'stopped'>
   /** From here on the model knows nothing of what came before, see {@link Session.startOver}. */
@@ -727,8 +747,23 @@ export interface Session<T = unknown> {
 }
 
 /**
- * A session that does lists of steps which somebody has written down. Nobody listens
- * in it: `say()`, `note()`, and `do()` with words fail, and store nothing.
+ * A conversation with the lead of a team, see {@link Team.lead}. It answers by itself,
+ * or divides the work into steps, which go on while it can be talked to. When all of
+ * them are over it is told what came of them, and answers, or starts more. What is
+ * handed in with `do()` is done after that, and not before.
+ *
+ * `stop()` stops the steps as well. Words after that only set the lead going, which is
+ * told where the steps stand. It can go on with them, or start others in their place,
+ * and {@link Session.goOn} sets both going. It cannot stop or change steps that are
+ * under way. When it has failed itself, they go on.
+ *
+ * As long as the steps for a piece of work are not over, that is still at hand, even
+ * when somebody has said something else since. So its id waits for it, or goes on with
+ * steps that stand still, and does not say its words again.
+ *
+ * The session also does lists of steps that the program has written down. The lead is not
+ * woken when they are over, but knows of it when somebody speaks. When nobody leads the
+ * team, `say()`, `note()`, and `do()` with words fail, and store nothing.
  */
 export interface TeamSession extends Session {
   do(words: Words, options?: DoOptions): Promise<Result>
@@ -774,7 +809,7 @@ export type SessionErrorCode =
   | 'SESSION_ID_TAKEN'
   /** Not all steps of a list are done. The message has the reason of each that failed. */
   | 'SESSION_STEPS_FAILED'
-  /** Something was said in a session that only does lists of steps. */
+  /** Something was said in the session of a team that nobody leads. */
   | 'SESSION_NOBODY_LISTENS'
   /** The agent cannot be used in a session, see the message. */
   | 'SESSION_AGENT_UNSUPPORTED'

@@ -163,7 +163,13 @@ export interface ListRecord {
     | 'stopped'
     /** It came to an end before all of its steps were done, see `error`. */
     | 'failed'
+    /** The same, because of its steps, and the lead has been told. So nobody else has to see to that. */
+    | 'ended'
     | 'done'
+  /** The lead has handed it in, or has gone on with it, and is told when it is over. */
+  readonly forLead?: boolean
+  /** What steps of the lists before it had sent out that may still report. The lead is not woken by that. */
+  readonly jobsBefore?: readonly Job[]
   /** What the session and all it had sent out had used when it was handed in. */
   readonly before: TokenUsage
   /** What was used for it. Only when it is `done`. */

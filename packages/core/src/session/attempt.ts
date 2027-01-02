@@ -23,7 +23,7 @@ import { correction, readAnswer } from './format.js'
 import type { CurrentAgent, LiveAgent } from './live-agent.js'
 import { together, type Change, type Mirror } from './mirror.js'
 import {
-  fromBackground, lastTurn, readCalls, readReply, reviewAfter, textOf, turnOf, type Reply, type TurnCall,
+  fromBackground, fromNobody, lastTurn, readCalls, readReply, reviewAfter, textOf, turnOf, type Reply, type TurnCall,
 } from './on-turn.js'
 import type { Recording } from './recording.js'
 import { inWords } from './report.js'
@@ -291,7 +291,7 @@ export class Attempt {
   async #turnsSoFar(): Promise<number> {
     const { mirror } = this.host
     const said = wordsToTake(mirror).filter(({ kind }) => kind !== 'note')
-    return said.length > 0 && said.every(fromBackground) ? lastTurn(mirror.back()) : 0
+    return said.length > 0 && said.every(fromNobody) ? lastTurn(mirror.back()) : 0
   }
 
   #newRound(): LoopState {
@@ -542,7 +542,7 @@ export class Attempt {
             ...this.#loopState(reached, kept.loop, heard ? setup : notes.setup),
             lost: lostAfter(kept.loop?.lost, entries),
             review: reviewAfter(kept.loop?.review ?? { turn: this.#turn }, {
-              said: said.some((item) => !fromBackground(item)), nudged: nudge !== undefined, heard,
+              said: said.some((item) => !fromNobody(item)), nudged: nudge !== undefined, heard,
             }),
             ...(asks ? { answer } : {}),
           },

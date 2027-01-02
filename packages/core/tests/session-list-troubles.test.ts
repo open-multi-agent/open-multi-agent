@@ -291,7 +291,8 @@ describe('a list that another one comes after while it is still coming to rest',
     const { release, second, open } = await stopping(undefined, step('A', { description: 'do it another way' }))
     open()
     expect(await second).toMatchObject({ ok: true, output: 'did do it another way' })
-    expect((await whole(release)).map(({ kind }) => kind)).toEqual(['steps', 'stopped', 'tool', 'steps', 'answer'])
+    // The note is for whoever leads the team.
+    expect((await whole(release)).map(({ kind }) => kind)).toEqual(['steps', 'stopped', 'tool', 'steps', 'answer', 'note'])
   })
 
   it('is given up without the other one', async () => {
