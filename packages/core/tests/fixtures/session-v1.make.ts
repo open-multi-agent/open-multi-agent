@@ -1,7 +1,7 @@
 /**
  * How `session-v1.db` was made: a file in the first format that has one of everything
  * a session can have in it. No test runs this. It is here to say what is in that file,
- * and how to make one like it, which takes about 20 seconds:
+ * and how to make one like it, which takes less than half a minute:
  *
  *   node --import tsx tests/fixtures/session-v1.make.ts <a new file>
  *
@@ -24,13 +24,11 @@ import { DatabaseSync } from 'node:sqlite'
 import { fileURLToPath } from 'node:url'
 import { OpenMultiAgent } from '../../src/session/open-multi-agent.js'
 import type { Ask, Session } from '../../src/session/types.js'
-import { GOALS, LISTS, obeys, openList, openOne, type World } from '../helpers/session-everything.js'
+import { DOT, GOALS, LISTS, obeys, openList, openOne, type World } from '../helpers/session-everything.js'
 import { startModel, until } from '../helpers/session-kit.js'
 
 const ANN = { id: 'u-1', name: 'Ann' }
 const BO = { id: 'u-2' }
-/** One red dot. */
-const DOT = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg=='
 
 // ---------------------------------------------------------------------------
 // The programs
@@ -38,10 +36,10 @@ const DOT = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwA
 
 interface Program {
   readonly oma: OpenMultiAgent
-  readonly world: World
+  readonly world: World & { readonly reviewed: boolean }
   readonly open: (name: string) => Session
   /** How often this one has asked the model. */
-  readonly asked: () => number
+  readonly requests: () => number
 }
 
 const rests = (session: Session): Promise<void> => until(`${session.name} comes to rest`, async () => (await session.state()).doing !== 'working')
@@ -52,13 +50,18 @@ const does = async (session: Session, words: string, options?: Parameters<Sessio
 /** Nobody waits for it, and the program does not live to see what comes of it. */
 const handIn = (result: Promise<unknown>): void => void result.catch(() => {})
 
+/** Once somebody is asked that. Without `to` it is about a plan. */
+async function asked(oma: OpenMultiAgent, session: string, to?: string): Promise<Ask> {
+  let found: Ask | undefined
+  await until(`somebody is asked about ${to ?? 'a plan'}`, async () => (found = (await oma.asks({ session })).items.find(({ plan }) => plan['to'] === to)) !== undefined)
+  return found!
+}
+const stepsOf = async (session: Session): Promise<string> => ((await session.state()).steps ?? []).map(({ id, state }) => `${id} ${state}`).join(', ')
+const answers = async (session: Session): Promise<number> => (await session.history()).items.filter((entry) => entry.kind === 'answer' && entry.step === undefined).length
+
 const PROGRAMS: readonly ((program: Program) => Promise<void>)[] = [
   async ({ oma, world, open }) => {
-    const ask = async (session: string, to?: string): Promise<Ask> => {
-      let found: Ask | undefined
-      await until(`somebody is asked about ${to ?? 'a plan'}`, async () => (found = (await oma.asks({ session })).items.find(({ plan }) => plan['to'] === to)) !== undefined)
-      return found!
-    }
+    const ask = (session: string, to?: string): Promise<Ask> => asked(oma, session, to)
     /** One after the other, or the next file has them in another order. */
     const reported = (to: string): Promise<void> => until(`the model has heard of ${to}`, async () => {
       const { items } = await open('asks').history()
@@ -67,7 +70,7 @@ const PROGRAMS: readonly ((program: Program) => Promise<void>)[] = [
 
     // What people say, and what comes of it.
     const talk = open('talk')
-    await talk.say([{ type: 'text', text: 'say a red dot' }, { type: 'image', source: { type: 'base64', media_type: 'image/png', data: DOT } }], { id: 'm-1', data: { from: 'phone' } })
+    await talk.say([{ type: 'text', text: 'say a red dot' }, { type: 'image', source: DOT }], { id: 'm-1', data: { from: 'phone' } })
     await rests(talk)
     await talk.note('It is late.', { id: 'n-1', data: [1, null, 'ü'] })
     await does(talk, 'call read {}')
@@ -130,8 +133,6 @@ const PROGRAMS: readonly ((program: Program) => Promise<void>)[] = [
 
     // And goals of which a lead makes lists.
     const goal = open('goal')
-    const stepsOf = async (session: Session): Promise<string> => ((await session.state()).steps ?? []).map(({ id, state }) => `${id} ${state}`).join(', ')
-    const answers = async (session: Session): Promise<number> => (await session.history()).items.filter((entry) => entry.kind === 'answer' && entry.step === undefined).length
     handIn(goal.do(GOALS.first, { id: 'g-1' }))
     await until('a step is at work, and the lead has said so', async () => await stepsOf(goal) === 'A done, B working' && (await goal.state()).calls.length === 1 && await answers(goal) === 1)
     handIn(goal.do(GOALS.second, { id: 'g-2' }))
@@ -157,10 +158,58 @@ const PROGRAMS: readonly ((program: Program) => Promise<void>)[] = [
     await busy.say('say later', { id: 'm-3', after: true })
   },
 
-  // Nobody knows by now whether that one letter has arrived. Somebody does not want something any more, and who was sent out for it is not there to hear of that. And this one ends as it should.
-  async ({ oma, open }) => {
-    open('asks')
-    await until('nobody knows', async () => (await oma.asks({ session: 'asks' })).items.some(({ state }) => state === 'unsure'))
+  // What is not as plain as that, and what has to end at just the right moment.
+  async ({ oma, world, open, requests }) => {
+    await does(open('thought'), 'call photo {}')
+    await does(open('thought'), 'think deep')
+    await does(open('failed'), 'fail')
+
+    const cut = open('cut')
+    await cut.say('begin half of it')
+    await until('half of it is there', async () => (await cut.state()).text === 'half of it')
+    await cut.stop()
+    const list = openList(oma, 'list-stopped', world)
+    handIn(list.do(LISTS.stopped, { id: 'l-1' }))
+    await until('a step is at work', async () => (await list.state()).calls.length === 1)
+    await list.stop()
+    // The lead has something else to do since, and the steps stand still.
+    const goal = open('goal-stopped')
+    handIn(goal.do(GOALS.first, { id: 'g-1' }))
+    await until('a step is at work, and the lead has said so', async () => await stepsOf(goal) === 'A done, B working' && (await goal.state()).calls.length === 1 && await answers(goal) === 1)
+    await goal.stop()
+    await does(goal, 'say hello')
+
+    // Two letters are on their way.
+    for (const [name, to] of [['sending', 'the bank'], ['found', 'the neighbour']] as const) {
+      await does(open(name), `call send ${JSON.stringify({ to, stuck: true })}`)
+      await oma.approve((await asked(oma, name, to)).id, { by: ANN })
+      await until('it is on its way', async () => (await asked(oma, name, to)).state === 'doing')
+    }
+
+    // Each request is made after all before it is stored.
+    const then = requests()
+    await open('misfit').say('say nonsense >> {"total":4}')
+    await open('last').say('say nearly')
+    await until('both are asked once more', () => requests() === then + 4)
+    await open('reviewed').say('say this far')
+    await until('the program is asked about that', () => world.reviewed)
+    await open('lost').say('call work {"stuck":true} >> found out')
+    await until('it is at work', async () => (await open('lost').state()).calls.length === 1)
+    const now = requests()
+    const midway = openList(oma, 'list-midway', world)
+    handIn(midway.do(LISTS.midway, { id: 'l-1' }))
+    await until('all steps have got that far', async () => requests() === now + 7 && (await midway.state()).calls.length === 1)
+  },
+
+  // Nobody knows by now whether some of the letters have arrived, and somebody has found that out for one. Nor whether some tools have done what they were to. Somebody does not want something any more, and who was sent out for it is not there to hear of that. And this one ends as it should.
+  async ({ oma, open, requests }) => {
+    open('lost')
+    open('list-midway')
+    await until('the models have heard that nobody knows', () => requests() === 5)
+    for (const name of ['asks', 'found']) open(name)
+    for (const name of ['asks', 'found']) await until('nobody knows', async () => (await oma.asks({ session: name })).items.some(({ state }) => state === 'unsure'))
+    await oma.alreadyDone((await asked(oma, 'found', 'the neighbour')).id, { by: BO, note: 'They have it.' })
+    await until('the model has heard of that', async () => await answers(open('found')) === 2)
     const unwanted = new AbortController()
     const given = open('unwanted').do('any words', { id: 'w-1', abortSignal: unwanted.signal })
     await open('unwanted').state()
@@ -172,14 +221,21 @@ const PROGRAMS: readonly ((program: Program) => Promise<void>)[] = [
     await oma.close()
   },
 
-  // One that takes the program down whenever it is there.
-  ...Array.from({ length: 5 }, () => async ({ open, asked }: Program): Promise<void> => {
+  // Two that take the program down whenever they are there.
+  ...Array.from({ length: 5 }, () => async ({ oma, world, open, requests }: Program): Promise<void> => {
     const crashed = open('crashed')
-    if ((await crashed.history()).items.length === 0) await crashed.say('silence')
-    await until('the model is asked', () => asked() > 0)
+    const list = openList(oma, 'list-crashed', world)
+    if ((await crashed.history()).items.length === 0) {
+      await crashed.say('silence')
+      handIn(list.do(LISTS.crashed))
+    }
+    await until('both models are asked', () => requests() === 2)
   }),
-  async ({ open }) => {
-    await until('it has given up', async () => (await open('crashed').state()).doing === 'failed')
+  // They are given up, and somebody has changed what was wrong with one of them.
+  async ({ oma, world, open }) => {
+    const list = openList(oma, 'list-crashed', world)
+    for (const session of [open('crashed'), list]) await until('it is given up', async () => (await session.state()).doing === 'failed')
+    await list.do(LISTS.crashed.map((step) => ({ ...step, description: 'say no more of that' })))
   },
 ]
 
@@ -189,14 +245,14 @@ const PROGRAMS: readonly ((program: Program) => Promise<void>)[] = [
 
 async function live(file: string, origin: string, which: number): Promise<void> {
   const oma = new OpenMultiAgent({ store: file, onAsk: () => {} }, { retryDelaysMs: [] })
-  const world: World = { model: { origin }, stuck: true }
-  let asked = 0
+  const world = { model: { origin }, stuck: true, reviewed: false, reviews: () => { world.reviewed = true } }
+  let requests = 0
   const { fetch } = globalThis
   globalThis.fetch = (...given) => {
-    asked++
+    requests++
     return fetch(...given)
   }
-  await PROGRAMS[which]!({ oma, world, asked: () => asked, open: (name) => openOne(oma, name, world) })
+  await PROGRAMS[which]!({ oma, world, requests: () => requests, open: (name) => openOne(oma, name, world) })
   console.log('ready')
   // Until it is killed.
   setInterval(() => {}, 1_000)

@@ -14,7 +14,7 @@ import type { OpenMultiAgent } from '../src/session/open-multi-agent.js'
 import { FORMATS } from '../src/session/sqlite-format.js'
 import type { Entry, Session } from '../src/session/types.js'
 import { atRest, shape, until, type Model } from './helpers/session-kit.js'
-import { GOALS, LISTS, obeys, openList, openOne, type World } from './helpers/session-everything.js'
+import { DOT, GOALS, LISTS, obeys, openList, openOne, type World } from './helpers/session-everything.js'
 import { useLab } from './helpers/session-lab.js'
 import { line, whole } from './helpers/session-screen.js'
 
@@ -62,7 +62,7 @@ const then = (() => {
   const version = db.prepare('PRAGMA user_version').get()
   db.close()
   rmSync(dir, { recursive: true, force: true })
-  return { names, layout, version, entries: async (session: Session) => (await whole(session)).filter(({ id }) => id <= last) }
+  return { names, layout, version, last, entries: async (session: Session) => (await whole(session)).filter(({ id }) => id <= last) }
 })()
 
 // ---------------------------------------------------------------------------
@@ -80,6 +80,10 @@ describe('what was in it is all there', () => {
     const submitted = 'tool send: Submitted, and not done yet: a person has to agree first. This is ask <id>. You will be told what comes of it. Until then go on with something else, or finish, and do not submit it again. Why a person is asked: It leaves the house.'
     const letter = (to: string, state: string, more = ''): string[] =>
       [`said call send {"to":"${to}"${more}}`, submitted, `ask send: ${state}`, 'answer done']
+    const neighbour = 'report Ask <id>, "send" with {"to":"the neighbour","stuck":true,"signed":"The office"}. The program ended while it was being done,'
+    const unsure = 'tool work: Tool "work" was interrupted, because the program ended. Whether it had done all, part, or nothing of its work is not known, and it was not run again. Find out before you repeat it.'
+    const stopped = 'tool work: Tool "work" was stopped by the user before it was done. Part of its work may have been done. It ended with: Tool "work" threw an error: Somebody stopped the session before this was done.'
+    const still = 'they stand still. They only go on when a person says so, or when you start them once more with the same ids.'
     const much = (i: number): string => `${i} and so on, `.repeat(30)
     const begun = (steps: string, how: string): string[] => [`steps ${steps}`, `tool start_steps: ${how} begun. You will be told when all is done.`, 'answer done']
     const all = 'All steps are done.'
@@ -145,11 +149,31 @@ describe('what was in it is all there', () => {
       ],
       'goal-twice/clerk': ['said call work {"stuck":true}'],
       'goal-plan': [`said ${GOALS.plan}`, submitted.replace('send', 'start_steps').replace(' Why a person is asked: It leaves the house.', ''), 'ask start_steps: waiting', 'answer done'],
+      thought: ['said call photo {}', 'tool photo: [more than text]', 'answer done', 'said think deep', 'answer deep'],
+      failed: ['said fail'],
+      cut: ['said begin half of it', 'answer (cut) half of it', 'stopped'],
+      'list-stopped': ['steps A, B, C', 'stopped', 'A: answer fine', `B: ${stopped}`],
+      'goal-stopped': [
+        `said ${GOALS.first}`, ...begun('A, B', '2 steps have').slice(0, 2), 'answer done', 'stopped',
+        `note A person has stopped the steps, and ${still}\n- Step A (A): done\n- Step B (B): begun, and not done`, 'said say hello', 'answer hello',
+        'A: answer fine', `B: ${stopped}`,
+      ],
+      sending: letter('the bank', 'unsure', ',"stuck":true'),
+      found: [
+        ...letter('the neighbour', 'done', ',"stuck":true'), `${neighbour} and it is not known whether it was. A person is asked to find out. Do not submit it again.`,
+        `${neighbour} but a person has found out that it was done.\nThe person who found out said: They have it.`, 'answer done',
+      ],
+      misfit: ['said say nonsense >> {"total":4}', 'answer (midway) nonsense', expect.stringMatching(/^nudge Your previous response did not produce valid JSON/)],
+      last: ['said say nearly', 'answer (midway) nearly', 'nudge silence'],
+      reviewed: ['said say this far'],
+      lost: ['said call work {"stuck":true} >> found out', unsure],
+      'list-midway': ['steps A, B, C, D', `A: ${unsure}`],
       unwanted: ['said call start {"name":"clerk","words":"call work {\\"stuck\\":true}"}', 'tool start: started', 'answer done', 'stopped'],
       'unwanted/clerk': ['said call work {"stuck":true}'],
       busy: ['said call read {} > read {}; work {"stuck":true}', 'tool read: two rows', 'tool read: two rows', 'note an aside'],
       closed: ['said call read {"stuck":true}'],
       crashed: ['said silence'],
+      'list-crashed': ['steps A', `note The steps could not go on, and ${still}\n- Step A (A): begun, and not done`],
     })
   })
 
@@ -176,7 +200,10 @@ describe('what was in it is all there', () => {
     const { oma } = await today()
     const ann = { id: 'u-1', name: 'Ann' }
     const { items } = await oma.asks({ all: true })
+    const bo = { id: 'u-2' }
     expect(items.map(({ session, step, plan, state, answers }) => [session, step, plan['to'], state, answers.map(({ at: _at, ...given }) => given)])).toEqual([
+      ['found', undefined, 'the neighbour', 'done', [{ kind: 'approved', by: ann }, { kind: 'already done', by: bo, note: 'They have it.' }]],
+      ['sending', undefined, 'the bank', 'doing', [{ kind: 'approved', by: ann }]],
       ['goal-plan', undefined, undefined, 'waiting', []],
       ['list-half/clerk', undefined, 'helper', 'waiting', []],
       ['list-half', 'B', 'step', 'waiting', []],
@@ -185,17 +212,18 @@ describe('what was in it is all there', () => {
       ['asks', undefined, 'the other side', 'unsure', [{ kind: 'approved', by: ann }]],
       ['asks', undefined, 'nowhere', 'failed', [{ kind: 'approved', by: ann }]],
       ['asks', undefined, 'nobody', 'cancelled', [{ kind: 'cancelled' }]],
-      ['asks', undefined, 'a stranger', 'refused', [{ kind: 'rejected', by: { id: 'u-2' }, note: 'Not today.' }]],
+      ['asks', undefined, 'a stranger', 'refused', [{ kind: 'rejected', by: bo, note: 'Not today.' }]],
       ['asks', undefined, 'the office', 'done', [{ kind: 'approved', by: ann, note: 'Good.' }]],
     ])
     expect(items.at(-1)).toMatchObject({ tool: 'send', plan: { to: 'the office', signed: 'The office' }, reason: 'It leaves the house.', result: { words: 'sent to the office' } })
   })
 
   it('which sessions have something left, and how those stand that wait for somebody', async () => {
-    const { oma, open } = await today()
+    const { oma, world, open } = await today()
     expect(await oma.unfinished()).toEqual([
       'talk', 'talk/slow', 'halted', 'budget', 'asks', 'job', 'list-failed', 'list-half', 'list-half/clerk',
-      'goal', 'goal-twice', 'goal-twice/clerk', 'goal-plan', 'unwanted', 'unwanted/clerk', 'busy', 'closed', 'crashed',
+      'goal', 'goal-twice', 'goal-twice/clerk', 'goal-plan', 'unwanted', 'unwanted/clerk', 'busy',
+      'failed', 'goal-stopped', 'sending', 'misfit', 'last', 'reviewed', 'lost', 'list-midway', 'closed', 'crashed', 'list-crashed',
     ])
     const states = await Promise.all(['fresh', 'stopped', 'halted', 'budget', 'asks', 'job', 'crashed'].map((name) => open(name).state()))
     expect(states.map(({ doing, error, spentInAll }) => [doing, code(error), spentInAll.input_tokens])).toEqual([
@@ -203,6 +231,10 @@ describe('what was in it is all there', () => {
       ['waiting', undefined, 7_500], ['waiting', undefined, 1_000], ['failed', 'SESSION_KEEPS_CRASHING', 0],
     ])
     expect(states[3]!.unread).toMatchObject([{ words: 'say no more' }])
+    // The program still has not said what it thinks of it.
+    expect(await openOne(oma, 'reviewed', { ...world, stuck: true }).state()).toMatchObject({ doing: 'working', text: 'this far' })
+    const waits = (await open('list-half').state()).calls.filter(({ askId }) => askId !== undefined)
+    expect(waits).toEqual([{ step: 'B', callId: expect.any(String), tool: 'send', input: { to: 'step' }, askId: (await oma.asks({ session: 'list-half' })).items[0]!.id }])
   })
 })
 
@@ -221,6 +253,14 @@ describe('every session goes on', () => {
     expect(await asks('fresh')).toEqual(['user: say from here on', 'assistant: from here on', 'user: say hello'])
     expect((await asks('long')).join()).toContain('IN SHORT')
     expect((await asks('long')).join()).not.toContain('0 and so on')
+    expect(await asks('thought')).toEqual([
+      'user: call photo {}', 'assistant: <photo>', 'user: [here it is]', 'assistant: done', 'user: think deep', 'assistant: thinking + deep', 'user: say hello',
+    ])
+    const sent = model.requests.at(-1)!.body.messages as readonly { readonly content: readonly unknown[] }[]
+    expect(sent[2]).toMatchObject({ content: [{ content: [{ type: 'text' }, { type: 'image', source: DOT }] }] })
+    expect(sent[5]).toMatchObject({ content: [{ type: 'thinking', thinking: 'hm', signature: 'sig-1' }, { type: 'text' }] })
+    // Nobody has heard the end of it, so the model is not told that it has said half.
+    expect(await asks('cut')).toEqual(['user: begin half of it + say hello'])
   })
 
   it('from the call that it was at, which is only made again when that does no harm', async () => {
@@ -230,6 +270,25 @@ describe('every session goes on', () => {
     expect((await atRest(open('closed'))).doing).toBe('idle')
     expect(did.map(({ tool }) => tool)).toEqual(['read'])
     expect(lines(await whole(open('talk/slow'))).slice(1)).toEqual([expect.stringMatching(/^tool work: .*not known/s), 'answer done'])
+  })
+
+  it('from the answer that it was at, whatever was to be done with that', async () => {
+    const { model, did, open } = await today()
+    const since = async (name: string): Promise<readonly string[]> => {
+      expect((await atRest(open(name))).doing).toBe('idle')
+      return lines((await whole(open(name))).filter(({ id }) => id > then.last))
+    }
+    // It was told that its answer does not fit.
+    expect(await since('misfit')).toEqual(['answer {"total":4}'])
+    // The program wanted one more answer, which is the last.
+    expect(await since('last')).toEqual(['answer awake'])
+    // It was told that nobody knows what has become of its call.
+    expect(await since('lost')).toEqual(['answer found out'])
+    expect(model.requests).toHaveLength(3)
+    // The program had yet to say what it thinks of the answer, and the model has nothing to do with that.
+    expect(await since('reviewed')).toEqual(['answer this far'])
+    expect(model.requests).toHaveLength(3)
+    expect(did).toEqual([])
   })
 
   it('with the words that were still to be read, in their order, and each once', async () => {
@@ -247,11 +306,13 @@ describe('every session goes on', () => {
 
   it('once whatever has stopped it is out of the way', async () => {
     const { oma, model, world, open } = await today()
-    for (const name of ['halted', 'crashed', 'stopped']) {
+    expect((await open('failed').state()).error).toMatchObject({ message: expect.stringContaining('status 401') })
+    for (const name of ['halted', 'crashed', 'stopped', 'failed']) {
       await open(name).goOn()
       await atRest(open(name))
     }
     expect((await open('crashed').state()).doing).toBe('idle')
+    expect(lines(await whole(open('failed')))).toEqual(['said fail', 'answer mended'])
     expect(await open('stopped').do('silence', { id: 'w-1' })).toMatchObject({ ok: true, output: 'awake', doneBefore: expect.any(Number) })
     const budget = openOne(oma, 'budget', world, { maxTokenBudget: 6_000 })
     expect((await atRest(budget)).doing).toBe('idle')
@@ -268,6 +329,17 @@ describe('every session goes on', () => {
     await until('both are settled', async () => (await oma.asks({ session: 'asks' })).items.length === 0)
     expect((await atRest(open('asks'))).doing).toBe('idle')
     expect(did).toEqual([{ tool: 'send', input: { to: 'the archive', signed: 'The office' }, callId: of('the archive') }])
+  })
+
+  it('with what somebody answers when the program died while it was being done', async () => {
+    const { oma, did, open } = await today()
+    open('sending')
+    await until('nobody knows', async () => (await oma.asks({ session: 'sending' })).items[0]?.state === 'unsure')
+    expect(did).toEqual([])
+    const { id } = (await oma.asks({ session: 'sending' })).items[0]!
+    expect(await oma.approve(id)).toBe(true)
+    await until('it is done', async () => (await oma.asks({ session: 'sending' })).items.length === 0)
+    expect(did).toEqual([{ tool: 'send', input: { to: 'the bank', stuck: true, signed: 'The office' }, callId: id }])
   })
 })
 
@@ -293,6 +365,17 @@ describe('a team with a lead', () => {
     expect(await oma.approve(ask!.id)).toBe(true)
     expect(await goal.do('whatever it was', { id: 'g-1' })).toMatchObject({ ok: true, output: 'done' })
     expect((await goal.state()).steps).toMatchObject([{ id: 'A', state: 'done', output: 'as planned' }])
+  })
+
+  it('leaves steps alone that somebody has stopped, until their own goal is handed in again', async () => {
+    const { did, open } = await today()
+    const goal = open('goal-stopped')
+    expect(await goal.state()).toMatchObject({ doing: 'stopped', steps: [{ id: 'A', state: 'done' }, { id: 'B', state: 'working' }] })
+    expect(await goal.do('say something else')).toMatchObject({ ok: true, output: 'something else' })
+    expect((await atRest(goal))).toMatchObject({ doing: 'stopped', steps: [{ id: 'A', state: 'done' }, { id: 'B', state: 'working' }] })
+    expect(await goal.do('whatever it was', { id: 'g-1' })).toMatchObject({ ok: true, output: 'noted' })
+    expect((await goal.state()).steps).toMatchObject([{ id: 'A', state: 'done' }, { id: 'B', state: 'done', output: 'done' }])
+    expect(did).toEqual([])
   })
 
   it('is not woken by what steps of an earlier list have sent out', async () => {
@@ -356,6 +439,34 @@ describe('whoever hands in the same again', () => {
     const list = openList(oma, 'list-failed', world)
     await list.goOn()
     expect((await atRest(list)).steps).toMatchObject([{ state: 'done', output: 'fine' }, { state: 'done', output: 'mended' }, { state: 'done', output: 'not yet' }, { state: 'done', output: 'a poor result' }])
+  })
+
+  it('goes on with a list that somebody has stopped', async () => {
+    const { oma, did, world } = await today()
+    const list = openList(oma, 'list-stopped', world)
+    expect(await list.state()).toMatchObject({ doing: 'stopped', calls: [], steps: [{ state: 'done' }, { state: 'working' }, { state: 'waiting' }] })
+    expect(await list.do(LISTS.stopped, { id: 'l-1' })).toMatchObject({ ok: true, output: 'the end', steps: [{ output: 'fine' }, { output: 'done' }, {}] })
+    expect(did).toEqual([])
+  })
+
+  it('goes on with one that has crashed too often, with what it says since', async () => {
+    const { oma, world } = await today()
+    const list = openList(oma, 'list-crashed', world)
+    expect(code((await list.state()).error)).toBe('SESSION_KEEPS_CRASHING')
+    await list.goOn()
+    expect(await atRest(list)).toMatchObject({ doing: 'idle', steps: [{ state: 'done', output: 'no more of that' }] })
+    expect((await whole(list)).filter(({ kind }) => kind === 'steps')).toMatchObject([{ steps: LISTS.crashed }, { again: true, steps: [{ description: 'say no more of that' }] }])
+  })
+
+  it('goes on with steps of which each was at something else', async () => {
+    const { oma, model, did, world } = await today()
+    expect(await openList(oma, 'list-midway', world).do(LISTS.midway, { id: 'l-1' })).toMatchObject({
+      ok: true, steps: [{ output: 'found out' }, { structured: { total: 4 } }, { output: 'a doubtful result' }, { output: 'a better one' }],
+    })
+    expect(did).toEqual([])
+    // What others did not accept is not asked for from the start, and the agent hears why.
+    const poor = model.requests.map(({ body }) => shape(body.messages)).filter((messages) => messages[0]!.includes('say a poor result') && !messages.join().includes('## Your verdict'))
+    expect(poor).toEqual([[expect.any(String), 'assistant: a poor result', expect.stringContaining('Too short.')]])
   })
 
   it('goes on with a list that was in the middle of everything', async () => {

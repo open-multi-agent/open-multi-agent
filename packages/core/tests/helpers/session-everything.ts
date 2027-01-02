@@ -7,12 +7,15 @@
 import { z } from 'zod'
 import type { OpenMultiAgent } from '../../src/session/open-multi-agent.js'
 import type { Session, SessionAgent, Step, Team, TeamSession, Tool, ToolContext } from '../../src/session/types.js'
+import type { ToolResultContent } from '../../src/types.js'
 import { agentFor, answer, resultsIn, tool, use, type Answer, type Model, type WireMessage } from './session-kit.js'
 
 export interface World {
   readonly model: Pick<Model, 'origin'>
   /** Tools that are told to get stuck do, and never return. */
   readonly stuck: boolean
+  /** The program is asked about an answer of `reviewed`, and says nothing while tools get stuck. */
+  reviews?(): void
   /** A tool has begun. */
   did?(tool: string, input: Readonly<Record<string, unknown>>, context: ToolContext): void
 }
@@ -22,31 +25,38 @@ export interface World {
 // ---------------------------------------------------------------------------
 
 /**
- * A model that does what it is told: `say <text>`, `call <tool> <input>; <tool> <input>`,
- * with ` > ` before what comes after that, `fail`, or `silence`, at the beginning of a
- * line. After its tools it says `done`, and `noted` to anything else. It does not accept
- * a poor result of others. Once it is `awake` it does, and has an answer to `fail` and
- * `silence`, too. When it had to wait with steps for others, it does what it was told
- * once it hears that there is room.
+ * A model that does what it is told: `say <text>`, `think <text>`, which it says after
+ * it has thought, `begin <text>`, which it says and then does not end,
+ * `call <tool> <input>; <tool> <input>`, with ` > ` before what comes after that, `fail`,
+ * or `silence`, at the beginning of a line. After its tools it says `done`, and `noted`
+ * to anything else. But after ` >> ` there is what it says then, which it only comes to
+ * once it is `awake`. By then it also has an answer to `fail` and `silence`, accepts poor
+ * results of others, and has made up its mind about doubtful ones. When it had to wait
+ * with steps for others, it does what it was told once it hears that there is room.
  */
 export const obeys = (awake: boolean) => (messages: readonly WireMessage[]): Answer => {
   const text = (message: WireMessage): string => message.content.map((block) => block.type === 'text' ? block.text : '').join('\n')
-  const told = messages.map((message) => message.role === 'user' ? /^(say|call|fail|silence)\b ?(.*)$/m.exec(text(message)) : null)
+  const told = messages.map((message) => message.role === 'user' ? /^(say|think|begin|call|fail|silence)\b ?(.*)$/m.exec(text(message)) : null)
   const last = told.reduce((latest, found, i) => found ? i : latest, -1)
   const all = messages.map(text).join('\n')
   if (all.includes('Summarize the following')) return answer('IN SHORT')
   if (all.includes('## Your verdict')) {
+    if (!awake && all.includes('a doubtful result')) return 'silence'
     const accept = awake || !all.includes('a poor result')
     return answer(JSON.stringify({ accept, critique: accept ? '' : 'Too short.' }))
   }
-  const [, how = '', what = ''] = told[last] ?? []
+  const [, how = '', said = ''] = told[last] ?? []
+  const [what = '', then] = said.split(' >> ')
   const since = messages.slice(last + 1)
   const turns = text(messages.at(-1)!).includes('you can start others now') ? 0 : since.filter(({ role }) => role === 'assistant').length
   const calls = how === 'call' ? what.split(' > ')[turns] : undefined
   if (calls) return use(...calls.split('; ').map((call) => [call.split(' ', 1)[0]!, JSON.parse(call.slice(call.indexOf(' ')))] as const))
+  if (turns > 0 && then !== undefined) return awake ? answer(then) : 'silence'
   if (turns > 0) return answer(resultsIn(since) > 0 ? 'done' : 'noted')
   switch (how) {
     case 'say': return answer(what)
+    case 'think': return { ...answer(what), reasoning: ['hm'] }
+    case 'begin': return awake ? answer(what) : { begins: what }
     case 'fail': return awake ? answer('mended') : { status: 401 }
     case 'silence': return awake ? answer('awake') : 'silence'
     default: return answer('noted')
@@ -56,6 +66,10 @@ export const obeys = (awake: boolean) => (messages: readonly WireMessage[]): Ans
 // ---------------------------------------------------------------------------
 // The agents
 // ---------------------------------------------------------------------------
+
+/** One red dot. */
+export const DOT = { type: 'base64', media_type: 'image/png', data: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==' } as const
+const PHOTO: ToolResultContent = [{ type: 'text', text: 'here it is' }, { type: 'image', source: DOT }]
 
 function toolsOf(world: World): readonly Tool[] {
   const does = async (name: string, input: Readonly<Record<string, unknown>>, context: ToolContext): Promise<void> => {
@@ -69,6 +83,7 @@ function toolsOf(world: World): readonly Tool[] {
       await does('read', input, context)
       return { data: { rows: 2 }, modelOutput: 'two rows' }
     }, { consequential: false }),
+    tool('photo', () => ({ data: null, modelOutput: PHOTO }), { consequential: false }),
     tool('work', async (input, context) => {
       await does('work', input, context)
       return 'worked'
@@ -104,8 +119,13 @@ function agentOf(world: World, more: Partial<SessionAgent> = {}): SessionAgent {
 
 const totals = z.object({ total: z.number() })
 
+/** A program that always says the same. */
+const outside: Team['agents'][number] = {
+  name: 'outside', backend: { kind: 'process', command: process.execPath, args: ['-e', 'process.stdout.write("a doubtful result")'] },
+}
+
 const teamOf = (agent: SessionAgent): Team => ({
-  agents: [{ ...agent, name: 'doer' }, { ...agent, name: 'judge' }, { ...agent, name: 'counter', outputSchema: totals }], maxAtOnce: 4,
+  agents: [{ ...agent, name: 'doer' }, { ...agent, name: 'judge' }, { ...agent, name: 'counter', outputSchema: totals }, outside], maxAtOnce: 4,
 })
 
 /** Opens one of the sessions the way it was opened before. Those in the background are like any other. */
@@ -117,12 +137,19 @@ export function openOne(oma: OpenMultiAgent, name: string, world: World, { maxTo
     return oma.openSession(name, { ...teamOf(agent), ...(name === 'goal-plan' ? { lead: { ...agent, name: 'boss', onToolCall: showsPlan } } : {}) })
   }
   switch (name) {
-    case 'totals': return oma.openSession(name, { ...agent, outputSchema: totals })
+    case 'totals': case 'misfit': return oma.openSession(name, { ...agent, outputSchema: totals })
     case 'long': return oma.openSession(name, { ...agent, contextStrategy: { type: 'summarize', maxTokens: 300 } })
     case 'budget': return oma.openSession(name, agent, { maxTokenBudget })
     case 'halted': return oma.openSession(name, agent, {
       onTurn: ({ text }) => text === 'one' ? { say: 'say two', data: { rule: 1 } } : text === 'two' ? { stop: 'That is enough.', data: { rule: 2 } } : undefined,
     })
+    case 'reviewed': return oma.openSession(name, agent, {
+      onTurn: () => {
+        world.reviews?.()
+        return world.stuck ? new Promise(() => {}) : undefined
+      },
+    })
+    case 'last': return oma.openSession(name, agent, { onTurn: ({ text }) => text === 'nearly' ? { say: 'silence', last: true } : undefined })
     default: return oma.openSession(name, agent)
   }
 }
@@ -161,6 +188,20 @@ export const LISTS = {
     step('D', 'call help {"name":"clerk","words":"call send {\\"to\\":\\"helper\\"}"}'),
     step('E', 'say the end', { dependsOn: ['B', 'C', 'D'] }),
   ],
+  /** Somebody stops it while one is at work. */
+  stopped: [step('A', 'say fine'), step('B', 'call work {"stuck":true}', { dependsOn: ['A'] }), step('C', 'say the end', { dependsOn: ['B'] })],
+  /**
+   * All of them have begun: a tool did not return before the program died, an answer does not
+   * fit, somebody has yet to accept what another program has said, and a poor result has to be better.
+   */
+  midway: [
+    step('A', 'call work {"stuck":true} >> found out'),
+    step('B', 'say nonsense >> {"total":4}', { assignee: 'counter' }),
+    step('C', 'look around', { assignee: 'outside', verify: { by: ['judge'] } }),
+    step('D', 'say a poor result >> a better one', { verify: { by: ['judge'] } }),
+  ],
+  /** It takes the program down. */
+  crashed: [step('A', 'silence')],
 } as const satisfies Record<string, readonly Step[]>
 
 /** What a lead is told, so that it has the others do these steps. */

@@ -31,6 +31,8 @@ export type Answer =
   | 'silence'
   /** Breaks off in the middle of its answer. */
   | 'half'
+  /** Says this, and then nothing more, and does not end either. */
+  | { readonly begins: string }
 
 export const answer = (text: string, usage?: Reply['usage']): Partial<Reply> => ({ text: [text], usage })
 
@@ -55,6 +57,10 @@ export async function startModel(
     const given = await script(request.body.messages, index, request)
     if (given === 'silence') return void startEvents(response)
     if (given === 'half') return breakOff(response)
+    if ('begins' in given) {
+      startEvents(response)
+      return anthropicEvents({ text: [given.begins], stop: 'end_turn' }).slice(0, 3).forEach((event) => writeAnthropicEvent(response, event))
+    }
     if ('status' in given) {
       for (const [name, value] of Object.entries(given.headers ?? {})) response.setHeader(name, value)
       return sendJson(response, given.status, { type: 'error', error: { type: 'api_error', message: `status ${given.status}` } })
