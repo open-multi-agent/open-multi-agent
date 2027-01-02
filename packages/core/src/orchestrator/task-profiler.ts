@@ -26,7 +26,7 @@ import {
   validateOutput,
 } from '../agent/structured-output.js'
 import { callUsage } from '../utils/usage.js'
-import { acceptsSamplingParams } from '../llm/anthropic-models.js'
+import { openAIAcceptsSamplingParams } from '../llm/openai-models.js'
 
 const MAX_PROFILE_REASONS = 5
 const MAX_PROFILE_REASON_CHARS = 200
@@ -134,10 +134,11 @@ export class LLMTaskProfiler implements TaskProfiler {
     const response = await this.adapter.chat(messages, {
       model: this.model,
       maxTokens: this.maxTokens,
-      // Claude Opus 4.7, Sonnet 5, and later reject a non-default temperature
-      // with HTTP 400, so those models get the model default. Earlier Claude
-      // models keep temperature 0 for repeatable routing decisions.
-      ...(this.adapter.name === 'anthropic' && !acceptsSamplingParams(this.model)
+      // OpenAI reasoning models (GPT-5, GPT-6, o1/o3/o4) and Claude Opus 4.7 /
+      // Sonnet 5+ reject a non-default temperature with HTTP 400, so those
+      // models get the model default. Other models keep temperature 0 for
+      // repeatable routing decisions.
+      ...(!openAIAcceptsSamplingParams(this.model)
         ? {}
         : { temperature: 0 }),
       // DeepSeek V4 enables thinking by default. Profiling is a bounded
