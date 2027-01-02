@@ -524,6 +524,29 @@ describe('when nothing can be stored', () => {
     expect(llm.asked()[1]!.at(-1)).toBe('user: [all of it]')
   })
 
+  it.each(['goes on', 'is stopped once more'] as const)('makes no call twice that its tool is still at, when it %s after a stop that could not be stored', async (what) => {
+    const { passed, open } = gate()
+    const send = vi.fn(() => passed.then(() => 'sent'))
+    const llm = await lab.model((_messages, n) => (n === 0 ? use(['send']) : answer('ok')))
+    const chat = lab.program({ stopWaitMs: 10 }).openSession('a', agentFor(llm, { customTools: [tool('send', send)] }))
+    await chat.say('go')
+    await until('the tool runs', () => send.mock.calls.length === 1)
+    const disk = breakDisk(() => true)
+    await expect(chat.stop()).rejects.toMatchObject({ code: 'SESSION_STORE_FULL' })
+    disk.mend()
+    await chat.goOn()
+    await sleep(20)
+    expect(await chat.state()).toMatchObject({ doing: 'working', calls: [{ tool: 'send' }] })
+    if (what === 'is stopped once more') await chat.stop()
+    else open()
+    expect((await atRest(chat)).doing).toBe(what === 'goes on' ? 'idle' : 'stopped')
+    open()
+    await sleep(5)
+    expect(send).toHaveBeenCalledTimes(1)
+    expect(lines((await chat.history()).items)).toEqual(what === 'goes on' ? ['said go', 'tool sent', 'answer ok']
+      : ['said go', 'stopped', 'tool Tool "send" was stopped by the user before it was done. Part of its work may have been done. It did not stop when it was told to, so it may still be running.'])
+  })
+
   it('still says what became of a stopped call when starting over only works the second time', async () => {
     const llm = await lab.model((_messages, n) => (n === 0 ? use(['work']) : answer('ok')))
     const work = vi.fn((_input: unknown, { abortSignal }: { abortSignal?: AbortSignal }) => new Promise((resolve) => {

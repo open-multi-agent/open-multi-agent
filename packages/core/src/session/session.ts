@@ -16,7 +16,7 @@ import { Asks, type AsksChange, type Outcome } from './asks.js'
 import { Attempt, endOf, wordsToTake, type AttemptHost, type CommitOptions, type CutReason, type Notes } from './attempt.js'
 import { asData, copy } from './encoding.js'
 import { asAsk, asEntry } from './entries.js'
-import { asError, closedError, fromStored, stoppedError } from './errors.js'
+import { KEEPS_CRASHING, MAX_CRASHES, asError, closedError, fromStored, stoppedError } from './errors.js'
 import type { UsedUp } from './family.js'
 import { openCalls, readStart, starter, untilTold, waitForPeople, type StartArguments, type StartingCall } from './helper.js'
 import { LiveAgent, type AgentSource, type CurrentAgent } from './live-agent.js'
@@ -73,9 +73,6 @@ export interface SessionTiming {
 }
 
 type CutEvent = SessionEvent & { type: 'cut' }
-
-/** A step that took the program down this many times in a row is not tried again. */
-const MAX_CRASHES = 5
 
 /** What makes a session that is at rest go on. */
 const AWAKE: Partial<SessionState> = { stopped: false, error: null, crashes: 0 }
@@ -214,7 +211,7 @@ export class LiveSession implements Session {
     this.#nameless = nameless
     this.#sessions = sessions
     const { family } = sessions
-    this.#works = new Works({ nameless, spent: () => family.spent(name), busy: (job) => family.busy(job), isLeft: (job) => family.isLeft(job) })
+    this.#works = new Works({ nameless, spent: () => family.spent(name), busy: (job) => family.busy(job), isStopped: (job) => family.isStopped(job) })
     this.#startedBy = startedBy
     // Not taken over once and for all, because the other one may be given another.
     const source = agent ?? (startedBy && (() => this.#starter()!.agent))
@@ -1022,14 +1019,14 @@ export class LiveSession implements Session {
    */
   #nudge(kept: Mirror): NewQueued {
     const { family } = this.#sessions
-    const one = this.#works.stuck(kept)[0]!
-    const without = this.#works.without(one)
-    const ends = [...new Set(without.map(({ session }) => session))].map((name) => `Background session "${name.slice(this.name.length + 1)}" ${
+    const { id, jobs, words } = this.#works.stuck(kept)[0]!
+    const names = new Set(jobs.filter((job) => family.isLeft(job)).map(({ session }) => session))
+    const ends = [...names].map((name) => `Background session "${name.slice(this.name.length + 1)}" ${
       family.standing(name) === 'stopped' ? 'was stopped by a person before it was done' : 'has stopped before it was done'}.`)
     const several = kept.work.filter((one) => this.#works.isWanted(one)).length > 1
     return {
-      kind: 'nudge', after: true, detail: { about: one.id, without },
-      words: [...ends, NOTHING_LEFT, several ? `Finish this now, with what you have: ${one.words}` : FINISH].join(' '),
+      kind: 'nudge', after: true, detail: { about: id },
+      words: [...ends, NOTHING_LEFT, several ? `Finish this now, with what you have: ${words}` : FINISH].join(' '),
     }
   }
 
@@ -1133,7 +1130,7 @@ export class LiveSession implements Session {
     // Of an answer that was complete, and came to nothing but blanks.
     this.#drop('stopped')
     // The attempt has done this, unless there was none, as in a session just opened.
-    if (!this.#closed && !this.#broken) await this.#commit((kept) => kept.loop?.stopping || kept.loop?.left ? this.#settleCalls(kept) : undefined)
+    if (!this.#closed && !this.#broken) await this.#commit((kept) => kept.loop?.stopping ? this.#settleCalls(kept) : undefined)
   }
 
   /** It cannot go on by itself, unless somebody has seen to that in the meantime. Then this returns false. */
@@ -1462,7 +1459,6 @@ export class LiveSession implements Session {
 // Helpers
 // ---------------------------------------------------------------------------
 
-const KEEPS_CRASHING = 'SESSION_KEEPS_CRASHING'
 const MAX_TURNS = 'SESSION_MAX_TURNS'
 const BUDGET_EXCEEDED = 'TOKEN_BUDGET_EXCEEDED'
 

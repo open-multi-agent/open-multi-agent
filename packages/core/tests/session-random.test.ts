@@ -40,7 +40,8 @@ function ranAfterTheLast(history: readonly Entry[]): string[] {
   let last = false
   return history.flatMap((entry) => {
     if (entry.kind === 'nudge') last = entry.words.startsWith('last')
-    if (entry.kind === 'said' || entry.kind === 'fresh' || (entry.kind === 'answer' && !entry.midway && !entry.cut)) last = false
+    // Work that is given up takes its round along, and then the next one may begin with a report.
+    if (entry.kind === 'said' || entry.kind === 'fresh' || (entry.kind === 'report' && entry.opens) || (entry.kind === 'answer' && !entry.midway && !entry.cut)) last = false
     return last && entry.kind === 'tool' ? line(entry) : []
   })
 }

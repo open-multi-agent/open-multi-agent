@@ -244,6 +244,55 @@ describe('a helper that a tool waits for', () => {
 
 // ---------------------------------------------------------------------------
 
+describe('work that is given up', () => {
+  it('is over once those are at rest that it has sent out, and what people have agreed to there is done', async () => {
+    const { passed, open } = gate()
+    const llm = await model({ plan: [use(['out']), answer('a is out')], 'job a': [use(['send', { to: 'lin' }]), answer('asked')] })
+    const sent: unknown[] = []
+    const send = tool('send', async ({ to }) => { await passed; sent.push(to) })
+    const out = tool('out', async (_input, { start }) => void await start('a', 'job a'))
+    const { oma } = office()
+    const main = oma.openSession('main', agentFor(llm, { customTools: [out, send], onToolCall: post().asks }))
+    const unwanted = new AbortController()
+    const result = main.do('plan it', { abortSignal: unwanted.signal })
+    await oma.approve((await only(oma)).id)
+    unwanted.abort(new Error('no more'))
+    const seen = watch(result)
+    await until('a is stopped', async () => (await (await main.start('a')).state()).doing === 'stopped')
+    await sleep(20)
+    expect([seen.settled, sent]).toEqual([false, []])
+    open()
+    expect(await result).toMatchObject({ ok: false, error: { message: 'no more' } })
+    expect(sent).toEqual(['lin'])
+  })
+
+  it('does not hold up what comes next until those are at rest', async () => {
+    let thinks = false
+    const llm = await lab.model((messages): Answer => {
+      const words = shape(messages).at(-1)!.replace('user: ', '')
+      if (words === 'one') return use(['out'])
+      if (words === 'job') return use(['deaf'])
+      if (words.endsWith('two')) return answer('two is done')
+      thinks = true
+      return 'silence'
+    })
+    let atWork = false
+    const main = lab.program({ stopWaitMs: 400 }).openSession('main', agentFor(llm, {
+      customTools: [
+        tool('out', async (_input, { start }) => void await start('b', 'job')),
+        tool('deaf', async () => { atWork = true; await sleep(800) }),
+      ],
+    }))
+    const unwanted = new AbortController()
+    const first = main.do('one', { abortSignal: unwanted.signal })
+    await until('b is at work, and main thinks', () => atWork && thinks)
+    const second = main.do('two')
+    unwanted.abort()
+    expect(await Promise.race([first, second])).toMatchObject({ ok: true, output: 'two is done' })
+    expect(await first).toMatchObject({ ok: false })
+  })
+})
+
 describe('a helper that is not wanted any more', () => {
   it('goes on all the same with its part of what somebody has agreed to, which is waited for', async () => {
     const { passed, open } = gate()
@@ -628,45 +677,114 @@ describe('a piece of work', () => {
   })
 
   describe('when another one has sent out the same session, which is still at that', () => {
-    /** Two pieces of work that both have the clerk look at something. It looks at the prices until `open` is called, and has to ask somebody about the weather. */
-    async function sharing() {
+    /**
+     * Two pieces of work that both have the clerk look at something. It is busy with the
+     * prices until `open` is called, and has to ask somebody about the weather.
+     */
+    async function sharing(busy: 'using a tool' | 'thinking' | 'about to begin' = 'using a tool') {
       const looking = gate()
-      const llm = await lab.model((messages) => {
+      const llm = await lab.model(async (messages) => {
         const words = shape(messages).at(-1)!.replace('user: ', '')
-        if (words.startsWith('check')) return use(['out', { name: 'clerk', words: words.replace('check', 'look at') }])
-        if (words === 'look at the prices') return use(['look'])
-        if (words.endsWith('look at the weather')) return use(['send', { to: 'the weathermen' }])
+        if (words.startsWith('check')) {
+          const [about, more] = words.replace('check', 'look at').split(', ')
+          return use(['out', { name: 'clerk', words: about }], ...more ? [['out', { name: 'clerk', words: more }] as const] : [])
+        }
+        if (words.endsWith('look at the prices')) {
+          if (busy === 'using a tool') return use(['look'])
+          await looking.passed
+          return answer('12 a piece')
+        }
+        if (words.includes('look at the weather')) return use(['send', { to: 'the weathermen' }])
+        if (words === 'hello') return use(['finish something'])
         return answer(/12 a piece|it rains/.exec(words)?.[0] ?? 'on it')
       })
       const { oma } = office()
       const { asks } = post()
+      let finishing = false
+      const finish = tool('finish something', async () => { finishing = true; await looking.passed })
       const look = tool('look', async (_input, { abortSignal }) => {
         await Promise.race([looking.passed, new Promise((_resolve, reject) => { abortSignal!.addEventListener('abort', () => reject(abortSignal!.reason)) })])
         return '12 a piece'
       })
-      const main = oma.openSession('main', agentFor(llm, { customTools: [sending(), look, tool('send', () => 'it rains')], onToolCall: asks }))
+      const main = oma.openSession('main', agentFor(llm, { customTools: [sending(), look, finish, tool('send', () => 'it rains')], onToolCall: asks }))
+      if (busy === 'about to begin') {
+        const clerk = await main.start('clerk', 'hello')
+        await until('it finishes something', () => finishing)
+        // It does not listen, so nothing else begins before that is over.
+        void clerk.stop()
+      }
       const unwanted = new AbortController()
       const prices = main.do('check the prices', { abortSignal: unwanted.signal })
-      await until('the clerk looks', () => times(llm, 'look at') === 1)
-      const weather = main.do('check the weather')
       const clerk = await main.start('clerk')
-      await until('the clerk is to look at both', async () => (await clerk.state()).unread.length === 1)
-      return { llm, oma, prices, weather, clerk, open: looking.open, unwanted }
+      if (busy === 'about to begin') await until('the clerk is told', async () => (await clerk.state()).unread.length === 1)
+      else await until('the clerk looks', () => times(llm, 'look at') === 1)
+      return { llm, oma, main, prices, clerk, open: looking.open, unwanted }
     }
+    const waiting = (clerk: Session, lines = 1): Promise<void> => until('the clerk is to look at that, too', async () => (await clerk.state()).unread.length === lines)
+    const WHOLE = ['said look at the prices', 'answer 12 a piece', 'said look at the weather', 'answer on it', 'answer it rains']
+    const talk = async (session: Session): Promise<string[]> => (await lines(session)).filter((text) => !/^(tool|ask|report)/.test(text))
 
-    it('comes to what that says about it, and does not wait for what the other one has to ask', async () => {
-      const { oma, prices, weather, clerk, open } = await sharing()
+    it.each(['using a tool', 'thinking', 'about to begin'] as const)('comes to what that says about it, and does not wait for what the other one has to ask, when it is %s', async (busy) => {
+      const { llm, oma, main, prices, clerk, open } = await sharing(busy)
+      const weather = main.do('check the weather')
+      await waiting(clerk, busy === 'about to begin' ? 2 : 1)
       open()
       expect(await prices).toMatchObject({ ok: true, output: '12 a piece' })
       await oma.approve((await only(oma)).id)
       expect(await weather).toMatchObject({ ok: true, output: 'it rains' })
-      expect((await lines(clerk)).filter((text) => !/^(tool|ask|report)/.test(text))).toEqual([
-        'said look at the prices', 'answer 12 a piece', 'said look at the weather', 'answer on it', 'answer it rains',
-      ])
+      expect((await talk(clerk)).slice(busy === 'about to begin' ? 2 : 0)).toEqual(WHOLE)
+      // Nobody has disturbed it for what comes later.
+      expect(llm.asked().filter((messages) => messages.at(-1)!.endsWith('look at the prices'))).toHaveLength(1)
+    })
+
+    it('has all it says to it heard together, when it is its turn', async () => {
+      const { oma, main, clerk, open } = await sharing()
+      const weather = main.do('check the weather, and when it is over')
+      await waiting(clerk, 2)
+      open()
+      await oma.approve((await only(oma)).id)
+      expect(await weather).toMatchObject({ ok: true, output: 'it rains' })
+      expect((await talk(clerk)).slice(2, 5).sort()).toEqual(['answer on it', 'said and when it is over', 'said look at the weather'])
+    })
+
+    it('has it going again that somebody has stopped', async () => {
+      const { oma, main, prices, clerk } = await sharing()
+      await clerk.stop()
+      const weather = main.do('check the weather')
+      await oma.approve((await only(oma)).id)
+      expect(await weather).toMatchObject({ ok: true, output: 'it rains' })
+      expect(await prices).toMatchObject({ ok: true, output: 'on it' })
+    })
+
+    it('waits for its turn also further down, and what that has to ask holds up nobody else', async () => {
+      const looking = gate()
+      const llm = await lab.model((messages) => {
+        const words = shape(messages).at(-1)!.replace('user: ', '')
+        if (words.startsWith('check')) return use(['out', { name: 'manager', words: words.replace('check', 'see to') }])
+        if (words.startsWith('see to')) return use(['out', { name: 'clerk', words: words.replace('see to', 'look at') }])
+        if (words === 'look at the prices') return use(['look'])
+        if (words.includes('look at the weather')) return use(['send', { to: 'the weathermen' }])
+        return answer(/12 a piece|it rains/.exec(words)?.[0] ?? 'on it')
+      })
+      const { oma } = office()
+      const look = tool('look', async () => { await looking.passed; return '12 a piece' })
+      const main = oma.openSession('main', agentFor(llm, { customTools: [sending(), look, tool('send', () => 'it rains')], onToolCall: post().asks }))
+      const prices = main.do('check the prices')
+      await until('the clerk looks', () => times(llm, 'look at') === 1)
+      const weather = main.do('check the weather')
+      const clerk = await (await main.start('manager')).start('clerk')
+      await waiting(clerk)
+      looking.open()
+      expect(await prices).toMatchObject({ ok: true, output: '12 a piece' })
+      await oma.approve((await only(oma)).id)
+      expect(await weather).toMatchObject({ ok: true, output: 'it rains' })
+      expect(await talk(clerk)).toEqual(WHOLE)
     })
 
     it('can be given up, and the other one goes on', async () => {
-      const { llm, oma, prices, weather, clerk, unwanted } = await sharing()
+      const { llm, oma, main, prices, clerk, unwanted } = await sharing()
+      const weather = main.do('check the weather')
+      await waiting(clerk)
       unwanted.abort(new Error('we have them'))
       expect(await prices).toMatchObject({ ok: false, error: { message: 'we have them' } })
       await oma.approve((await only(oma)).id)
@@ -692,6 +810,25 @@ describe('a piece of work', () => {
     open()
     expect(await result).toMatchObject({ ok: true })
     expect(shown(llm, 'look at').at(-1)).toBe('user: [page 3] + of chairs')
+  })
+
+  it('is not what a session talks about that nobody waits for, which is heard at once, also when its answers have to fit a schema', async () => {
+    const { passed, open } = gate()
+    const llm = await lab.model((messages) => {
+      const words = shape(messages).at(-1)!.replace('user: ', '')
+      return words.startsWith('check') ? use(['out', { name: 'clerk', words: words.replace('check', 'look at') }]) : words === 'look at the sea' ? use(['look']) : answer('"well"')
+    })
+    const look = tool('look', async () => { await passed; return 'blue' })
+    const main = lab.program().openSession('main', { ...agentFor(llm, { customTools: [sending(), look] }), outputSchema: z.string() })
+    await main.say('check the sea')
+    await until('the clerk looks', () => times(llm, 'look at') === 1)
+    await atRest(main)
+    await main.say('check the sky')
+    const clerk = await main.start('clerk')
+    await until('the clerk is told', async () => (await clerk.state()).unread.length === 1)
+    open()
+    await atRest(clerk)
+    expect((await lines(clerk)).filter((text) => !text.startsWith('tool'))).toEqual(['said look at the sea', 'said look at the sky', 'answer "well"'])
   })
 
   it('waits for what it has told another one that is at something else, and has not seen it yet', async () => {

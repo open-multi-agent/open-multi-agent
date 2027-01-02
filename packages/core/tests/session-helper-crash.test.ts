@@ -6,7 +6,7 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { OpenMultiAgent } from '../src/session/open-multi-agent.js'
-import type { Ask, Entry, Result, SessionAgent, State, Tool } from '../src/session/types.js'
+import type { Ask, Entry, Result, SessionAgent, SessionOptions, State, Tool } from '../src/session/types.js'
 import type { LLMMessage } from '../src/types.js'
 import { atRest, tool, until } from './helpers/session-kit.js'
 import { gate } from './helpers/session-lab.js'
@@ -92,8 +92,11 @@ interface Ending {
   readonly told: boolean
 }
 
-/** Somebody who wants it planned, agrees to what is asked, and looks into the letter box when nobody knows. */
-function live(program: Program, labels: Labels): Promise<Ending | undefined> {
+/**
+ * Somebody who wants it planned, agrees to what is asked, and looks into the letter box when nobody
+ * knows. With `options` the program has its say about each answer.
+ */
+function live(program: Program, labels: Labels, options?: SessionOptions): Promise<Ending | undefined> {
   const { world } = program
   const told = world.did.includes('planned')
   let looked = 0
@@ -105,8 +108,8 @@ function live(program: Program, labels: Labels): Promise<Ending | undefined> {
     }
     const oma: OpenMultiAgent = program.oma = new OpenMultiAgent({ store: program, onAsk: (ask) => void respond(ask).catch(() => {}) })
     const agent = agentOf(program, labels)
-    for (const name of await oma.unfinished()) oma.openSession(name, agent)
-    const main = oma.openSession('main', agent)
+    for (const name of await oma.unfinished()) oma.openSession(name, agent, options)
+    const main = oma.openSession('main', agent, options)
     const result = main.do('plan it', { id: 'p-1' })
     // Those from before are not told again.
     await Promise.all((await oma.asks()).items.map(respond))
@@ -171,7 +174,7 @@ describe('at every moment there is, and then again at some', () => {
   it.each<End>(['killed', 'power cut'])('%s: nobody is asked when the tool can find out', async (how) => {
     await everyLife(how, (program) => live(program, (world) => ({
       lookBack: async (_given, { callId }) => world.times(callId) > 0 ? { done: true, result: { data: 'sent' } } : { done: false },
-    })), async (life) => {
+    }), { onTurn: () => program.moment() }), async (life) => {
       const at = await fits(life)
       expect(life.ending.looked, at).toBe(0)
     }, 50)
@@ -399,6 +402,127 @@ describe('a program that ends over and over', () => {
     }
     expect(asked).toBe(6)
   })
+})
+
+describe('a program that ends after something was given up', () => {
+  /** The writer does not get to the end of the letter in the first program. */
+  const agentOf = (sent: string[], asked: string[], writes: () => boolean): SessionAgent => ({
+    name: 'p',
+    model: 'scripted-1',
+    adapter: scripted(async function* (_n, messages) {
+      const begins = SAID.exec(textOf(messages[0]!))![1]!
+      asked.push(begins)
+      if (begins === 'plan it' && messages.length === 1) return { calls: [['send']] }
+      if (begins === 'write' && !writes()) await new Promise(() => {})
+      yield begins === 'write' ? 'Dear Lin' : 'well'
+      return {}
+    }),
+    customTools: [{
+      ...tool('send', async (_input, { start }) => {
+        const { ok, output, error } = await (await start('writer')).do('write')
+        sent.push(ok ? output : error!.message)
+      }),
+      repeatable: true,
+    }],
+    onToolCall: () => ({ action: 'suspend' }),
+  })
+
+  it('goes on with what somebody had agreed to, and has the helper of that finish its part', async () => {
+    const world = new World()
+    const [sent, asked]: string[][] = [[], []]
+    let again = false
+    const agent = agentOf(sent!, asked!, () => again)
+    const first = new Program(world, 'killed')
+    await first.start()
+    const oma = new OpenMultiAgent({ store: first, onAsk: ({ id, state }) => void (state === 'waiting' ? oma.approve(id).catch(() => {}) : undefined) })
+    const main = oma.openSession('main', agent)
+    const unwanted = new AbortController()
+    main.do('plan it', { id: 'p-1', abortSignal: unwanted.signal }).catch(() => {})
+    await until('the writer is at it', () => asked!.includes('write'))
+    unwanted.abort()
+    await until('that is stored', async () => (await main.state()).doing === 'stopped')
+    first.kill()
+
+    again = true
+    const next = new Program(world, 'killed')
+    await next.start()
+    const other = new OpenMultiAgent({ store: next, onAsk: () => {} })
+    for (const name of [...await other.unfinished(), 'main']) other.openSession(name, agent)
+    await until('it is sent', () => sent!.length === 1)
+    expect([sent, asked!.filter((begins) => begins === 'plan it').length]).toEqual([['Dear Lin'], 2])
+  })
+})
+
+it('what is given up takes its helper along, also in a program in which the tool has not come back to that yet', async () => {
+  const world = new World()
+  const asked: string[] = []
+  let [lives, atWork] = [0, 0]
+  const agent: SessionAgent = {
+    name: 'p',
+    model: 'scripted-1',
+    adapter: scripted(async function* (_n, messages) {
+      const words = textOf(messages.at(-1)!)
+      asked.push(words)
+      if (words.endsWith('plan it')) return { calls: [['read']] }
+      if (words.endsWith('read it')) await new Promise(() => {})
+      yield 'well'
+      return {}
+    }),
+    customTools: [{
+      ...tool('read', async (_input, { start, abortSignal }) => {
+        atWork++
+        if (lives > 1) await new Promise((_resolve, reject) => { abortSignal!.addEventListener('abort', () => reject(abortSignal!.reason)) })
+        await (await start('reader')).do('read it')
+      }),
+      repeatable: true,
+    }],
+    onToolCall: () => ({ action: 'allow' }),
+  }
+  const begin = async () => {
+    lives++
+    const program = new Program(world, 'killed')
+    await program.start()
+    const oma = new OpenMultiAgent({ store: program })
+    for (const name of await oma.unfinished()) oma.openSession(name, agent)
+    return { program, oma, main: oma.openSession('main', agent) }
+  }
+  const first = await begin()
+  first.main.do('plan it', { id: 'p-1' }).catch(() => {})
+  await until('it reads', () => asked.length === 2)
+  first.program.kill()
+
+  const { oma, main } = await begin()
+  const unwanted = new AbortController()
+  const result = main.do('plan it', { id: 'p-1', abortSignal: unwanted.signal })
+  const other = main.do('how is the weather?')
+  await until('it reads again, and the tool is called again', () => asked.length === 3 && atWork === 2)
+  unwanted.abort(new Error('no more'))
+  expect(await result).toMatchObject({ ok: false, error: { message: 'no more' } })
+  expect(await other).toMatchObject({ ok: true, output: 'well' })
+  expect((await oma.openSession('main/reader', agent).state()).doing).toBe('stopped')
+})
+
+it('a failure that somebody has been told of is there after a power cut, and nobody goes on', async () => {
+  const world = new World()
+  let asked = 0
+  const agent: SessionAgent = {
+    name: 'p',
+    model: 'scripted-1',
+    adapter: scripted(async function* () {
+      asked++
+      throw Object.assign(new Error('a wrong key'), { status: 401 })
+    }),
+  }
+  const program = new Program(world, 'power cut')
+  await program.start()
+  const first = new OpenMultiAgent({ store: program }).openSession('main', agent)
+  expect(await first.do('plan it', { id: 'p-1' })).toMatchObject({ ok: false, error: { message: 'a wrong key' } })
+  program.kill()
+  world.cutPower()
+  const next = new Program(world, 'killed')
+  await next.start()
+  const { doing } = await atRest(new OpenMultiAgent({ store: next }).openSession('main', agent))
+  expect([doing, asked]).toEqual(['failed', 1])
 })
 
 describe('a program that ends while something is given up', () => {

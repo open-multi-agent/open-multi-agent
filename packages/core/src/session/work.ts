@@ -71,8 +71,8 @@ export interface Work extends NewWork {
   readonly shared?: readonly string[]
   /** What others were sent out to do for it. */
   readonly jobs: readonly Job[]
-  /** Those of them that have come to rest before they were done, as far as the model has heard of that. */
-  readonly resting?: readonly Job[]
+  /** The model has been told to finish it with what it has. Until it has something else to wait for, what it says next is the last of it. */
+  readonly nudged?: boolean
 }
 
 /** What the receipt of its id says about it. That of other words says nothing. */
@@ -137,8 +137,8 @@ export interface WorksHost {
   spent(): TokenUsage
   /** That session has this left to do, and goes on with it by itself. */
   busy(job: Job): boolean
-  /** The same, or it has stopped before that was done. */
-  isLeft(job: Job): boolean
+  /** A person has stopped that session before this was done, and nobody reports that. */
+  isStopped(job: Job): boolean
 }
 
 /** What a step of the session means for its work. */
@@ -309,13 +309,9 @@ export class Works {
 
   /** The model is told these lines. From here on the round is about the work in them, and about the work they report on. */
   takeUp(kept: Mirror, lines: readonly NewEntry[]): readonly Work[] {
-    const resting = lines.flatMap(restingIn)
     return [
-      ...kept.work.map((one) => {
-        if (!lines.some((line) => isAbout(one, line))) return one
-        const its = one.jobs.filter((job) => resting.some((other) => isSame(job, other)))
-        return { ...one, inHand: true, ...(its.length > 0 ? { resting: [...one.resting ?? [], ...its] } : {}) }
-      }),
+      ...kept.work.map((one) => !lines.some((line) => isAbout(one, line)) ? one
+        : { ...one, inHand: true, ...(lines.some(({ detail }) => detail?.['about'] === one.id) ? { nudged: true } : {}) }),
       ...lines.flatMap((line) => {
         const begun = newWorkOf(line)
         return begun ? { ...begun, inHand: true, asks: [], jobs: [] } : []
@@ -380,12 +376,13 @@ export class Works {
   over(kept: Mirror, end: End): WorkChange {
     const { work } = kept
     const ended = work.filter((one) => one.inHand && (end.error !== undefined || this.#knowsAll(kept, one)))
-    return this.#end(ended, end, { state: { work: this.#putAside(kept, work.filter((one) => !ended.includes(one))) } })
-  }
-
-  /** None of these is in hand any more. Those that nobody asks for only stay for as long as they wait for something. */
-  #putAside(kept: Mirror, work: readonly Work[]): readonly Work[] {
-    return work.filter((one) => this.isWanted(one) || this.#waits(kept, one)).map((one) => one.inHand ? { ...one, inHand: false } : one)
+    return this.#end(ended, end, {
+      state: {
+        // Those that nobody asks for only stay for as long as they wait for something.
+        work: work.filter((one) => !ended.includes(one) && (this.isWanted(one) || this.#waits(kept, one)))
+          .map((one) => one.inHand ? { ...one, inHand: false } : one),
+      },
+    })
   }
 
   /**
@@ -416,14 +413,10 @@ export class Works {
     if (gone === undefined) return undefined
     const others = work.filter((other) => other !== one && this.#matters(kept, other))
     const next = queue.filter((item) => item !== line && item.kind !== 'note')
-    /** Nothing but this has the model go on from where it is. */
-    const alone = !atRest && (one === undefined
-      // It was at rest until this was handed in, and nobody has spoken since.
-      ? opens(line!) && next.every(({ after }) => after)
-      : loop === undefined ? next.every((item) => isAbout(one, item)) : one.inHand && !others.some(({ inHand }) => inHand))
+    /** Nothing but this has the model go on from where it is. Before it has begun, that is when the session was at rest until it was handed in. */
+    const alone = !atRest && (one === undefined ? opens(line!) : loop === undefined || (one.inHand && !others.some(({ inHand }) => inHand)))
     const goesOn = others.length > 0 || next.some((item) => one === undefined || !isAbout(one, item))
     const endsRound = alone && goesOn && loop !== undefined
-    const left = work.filter((other) => other !== one)
     const doing = one?.asks.filter((ask) => asks.get(ask)?.state === 'doing') ?? []
     return {
       asks: one?.asks.filter((ask) => !one.shared?.includes(ask) && !others.some((other) => other.asks.includes(ask))) ?? [],
@@ -435,7 +428,7 @@ export class Works {
       ...(alone && !goesOn ? {} : {
         endsRound,
         drop: this.#end([gone], { output: '', error: stoppedError() }, {
-          state: { work: endsRound ? this.#putAside(kept, left) : left },
+          state: { work: work.filter((other) => other !== one) },
           dequeue: queue.filter((item) => item === line || item.detail?.['about'] === id).map((item) => item.id),
         }),
       }),
@@ -530,28 +523,15 @@ export class Works {
    * would hear that it is still waiting for that.
    */
   #knowsAll(kept: Mirror, one: Work): boolean {
-    return !this.#waits(kept, one) && !(this.isWanted(one)
-      && (kept.queue.some(({ detail }) => one.asks.includes(detail?.['askId'] as string))
+    return !this.#waits(kept, one) && (one.nudged === true || !this.isWanted(one)
+      || !(kept.queue.some(({ detail }) => one.asks.includes(detail?.['askId'] as string))
         // A tool hears by itself what has come of what it has others do.
-        || this.without(one).some(({ key }) => key.startsWith(jobKey.words('')))))
-  }
-
-  /** What has come to rest before it was done, and the model has not heard of that. */
-  without({ jobs, resting = [] }: Work): readonly Job[] {
-    return jobs.filter((job) => this.host.isLeft(job) && !resting.some((other) => isSame(job, other)))
+        || one.jobs.some((job) => job.key.startsWith(jobKey.words('')) && this.host.isStopped(job))))
   }
 }
 
 export function isSame(one: Job, other: Job): boolean {
   return one.session === other.session && one.key === other.key
-}
-
-/** What the line says has come to rest before it was done. A session reports that itself only when it has failed. */
-function restingIn({ detail = {} }: NewEntry): readonly Job[] {
-  const { failed, from, jobs = [], without = [] } = detail as {
-    readonly failed?: true; readonly from?: string; readonly jobs?: readonly string[]; readonly without?: readonly Job[]
-  }
-  return failed ? jobs.map((key) => ({ session: from!, key })) : without
 }
 
 function waitingFor(
@@ -561,7 +541,8 @@ function waitingFor(
     asks: asks.filter((id) => !one.asks.includes(id)), jobs: jobs.filter((job) => !one.jobs.some((other) => isSame(job, other))),
   }
   if (more.asks.length + more.jobs.length === 0) return one
-  return { ...one, asks: [...one.asks, ...more.asks], jobs: [...one.jobs, ...more.jobs] }
+  const { nudged: _nudged, ...rest } = one
+  return { ...rest, asks: [...one.asks, ...more.asks], jobs: [...one.jobs, ...more.jobs] }
 }
 
 /**

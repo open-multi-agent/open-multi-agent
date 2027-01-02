@@ -38,6 +38,8 @@ interface Call {
   startedAt: number | 'unknown' | undefined
   /** It must not be made twice. Known when it begins. */
   once?: boolean
+  /** Settles when its tool has come back, or never began. */
+  made?: Promise<unknown>
   /** The program that made it has died, and nobody can tell how far it got. */
   unsure?: boolean
   /** The input for a screen: a copy, because the tool gets the other one. */
@@ -112,6 +114,14 @@ export class ToolCalls {
   pending(loop: LoopState): readonly PendingCall[] {
     return this.#open(loop).map((call) =>
       ({ callId: call.id, tool: call.block.name, input: call.shown ??= copy(call.block.input, 'input') }))
+  }
+
+  /**
+   * Settles once no tool is at a call any more that must not be made twice. It may be,
+   * when it did not stop as it was told to, and that could not be stored.
+   */
+  async quiet(loop: LoopState): Promise<void> {
+    await Promise.allSettled(this.#open(loop).map(({ once, made }) => once && made))
   }
 
   /**
@@ -312,6 +322,15 @@ export class SessionToolExecutor extends ToolExecutor {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
   ): Promise<ToolResult<any>> {
     const { call, about } = this.calls.take(input, context)
+    const made = this.#make(call, about, toolName, input, context, options)
+    call.made = made
+    return made
+  }
+
+  async #make(
+    call: Call, about: About, toolName: string, input: Record<string, unknown>, context: ToolUseContext, options?: ToolExecutorExecutionOptions,
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  ): Promise<ToolResult<any>> {
     const credentials = this.owner.credentials()
     const told: ToolContext = {
       ...context, ...about, ...(credentials !== undefined ? { credentials } : {}),

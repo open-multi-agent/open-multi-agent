@@ -110,6 +110,11 @@ export class Family {
     return this.#members.get(session)?.jobs.has(key) === true
   }
 
+  /** The same, and a person has stopped it. */
+  isStopped(job: Job): boolean {
+    return this.isLeft(job) && this.standing(job.session) === 'stopped'
+  }
+
   /** The same, or nobody knows, because it has not been opened yet and something is left to do. */
   mayBeLeft(job: Job): boolean {
     const member = this.#members.get(job.session)

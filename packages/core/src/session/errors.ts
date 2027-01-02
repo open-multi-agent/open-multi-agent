@@ -5,6 +5,11 @@
 import type { StructuredTraceError } from '../types.js'
 import { SessionError } from './types.js'
 
+/** What took the program down this many times in a row is not tried again until somebody says so. */
+export const MAX_CRASHES = 5
+/** The code of the error that says so. */
+export const KEEPS_CRASHING = 'SESSION_KEEPS_CRASHING'
+
 /** Whatever was thrown, as an error. */
 export function asError(thrown: unknown): Error {
   return thrown instanceof Error ? thrown : new Error(String(thrown))

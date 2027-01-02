@@ -219,11 +219,13 @@ export class Attempt {
     return this.#refused !== undefined ? failedHere(this.#refused) : failed
   }
 
-  /** Ask the tools about calls that a program which has died since may have made. */
+  /** Wait for calls that an attempt before this one has left, and ask the tools about those that a program which has died since may have made. */
   async #findOut(): Promise<void> {
     const { mirror: { loop }, calls, agents } = this.host
     const { signal } = this.#controller
-    if (loop) await calls.findOut(loop, signal, (tool, input, about) => agents.becameOf(tool, input, about, signal))
+    if (!loop) return
+    await this.#unlessCut(() => calls.quiet(loop))
+    await calls.findOut(loop, signal, (tool, input, about) => agents.becameOf(tool, input, about, signal))
   }
 
   async #run(): Promise<AgentRunResult> {
@@ -427,7 +429,7 @@ export class Attempt {
     return true
   }
 
-  /** Not waiting for the program once this attempt is cut, because it may be waiting for that itself. */
+  /** Not waiting for the program, or for a tool, once this attempt is cut, because it may be waiting for that itself. */
   async #unlessCut<T>(ask: () => T | Promise<T>): Promise<T | undefined> {
     const { signal } = this.#controller
     if (signal.aborted) return undefined
@@ -604,13 +606,13 @@ export function wordsToTake({ queue, loop, work }: Mirror): readonly StoredQueue
   if (said.some(({ after }) => !after)) taken = said.filter(({ kind, after }) => !after || kind === 'report')
   if (loop === undefined) taken = taken.length > 0 ? withWork(said, taken) : oneByOne(said, work)
   if (loop === undefined && taken.length === 0) return []
-  return queue.filter((item) => item.kind === 'note' ? !isForLater(item, said.filter((other) => !taken.includes(other)), work) : taken.includes(item))
-}
-
-/** What a person has withdrawn is told along with the nudge that the work gets for that. */
-function isForLater({ detail }: StoredQueued, later: readonly StoredQueued[], work: readonly Work[]): boolean {
-  const its = detail?.['askId'] === undefined ? undefined : work.filter(({ asks }) => asks.includes(detail['askId'] as string))
-  return later.some((nudge) => its?.some(({ id }) => id === nudge.detail?.['about']))
+  /** What a person has withdrawn is told along with the nudge that the work gets for that, unless this round has to know it, too. */
+  const isForLater = ({ detail }: StoredQueued): boolean => {
+    const its = work.filter(({ asks }) => asks.includes(detail?.['askId'] as string))
+    return its.some(({ id }) => said.some((line) => line.detail?.['about'] === id))
+      && !its.some((one) => one.inHand || taken.some((line) => isAbout(one, line)))
+  }
+  return queue.filter((item) => item.kind === 'note' ? !isForLater(item) : taken.includes(item))
 }
 
 /** What somebody has said after they handed in a piece of work may be about that, so the model has to know of it. */
